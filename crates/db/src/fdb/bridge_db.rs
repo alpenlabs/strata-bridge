@@ -499,7 +499,7 @@ mod tests {
         graph::{
             config::GraphSMCfg,
             context::GraphSMCtx,
-            state::{AbortReason, GraphState},
+            state::{AbortReason, GraphState, PayoutKind},
         },
         operator_set::{
             ConfirmedExit, ExitKind, OperatorSetEvent, OperatorSetSM, OperatorSetSignal,
@@ -1481,6 +1481,8 @@ mod tests {
             operator_idx in any::<OperatorIdx>(),
             block_height in any::<u64>(),
             txid in arb_txid(),
+            payout_txid in arb_txid(),
+            payout_kind in prop_oneof![Just(PayoutKind::Uncontested), Just(PayoutKind::Contested)],
             variant_selector in 0u8..5,
             operator_table in arb_operator_table(),
         ) {
@@ -1497,7 +1499,11 @@ mod tests {
             };
             let state = match variant_selector {
                 0 => GraphState::Created { last_block_height: block_height, awaiting_participation: false },
-                1 => GraphState::Withdrawn { claim_txid: txid, payout_txid: txid },
+                1 => GraphState::Withdrawn {
+                    claim_txid: txid,
+                    payout_txid,
+                    payout_kind,
+                },
                 2 => GraphState::Aborted {
                     claim_txid: Some(txid),
                     reason: AbortReason::PayoutConnectorSpent { spending_txid: txid },
