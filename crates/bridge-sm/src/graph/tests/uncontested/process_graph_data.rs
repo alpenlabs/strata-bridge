@@ -8,7 +8,7 @@ mod tests {
         operator_table::OperatorTable,
         types::{GraphIdx, OperatorIdx},
     };
-    use strata_bridge_test_utils::{bitcoin::generate_txid, bridge_fixtures::test_operator_table};
+    use strata_bridge_test_utils::bridge_fixtures::test_operator_table;
 
     use crate::{
         graph::{
@@ -16,7 +16,7 @@ mod tests {
             errors::GSMError,
             events::{GraphDataGeneratedEvent, GraphEvent},
             machine::GraphSM,
-            state::GraphState,
+            state::{GraphState, PayoutKind},
             tests::{
                 GraphInvalidTransition, INITIAL_BLOCK_HEIGHT, N_TEST_OPERATORS, TEST_NONPOV_IDX,
                 TEST_POV_IDX, create_nonpov_sm, create_sm, get_state, test_deposit_params,
@@ -168,8 +168,9 @@ mod tests {
     fn test_invalid_process_graph_data_from_withdrawn() {
         // Peer-provided graph data should be rejected once the graph is terminal.
         let state = GraphState::Withdrawn {
-            claim_txid: generate_txid(),
-            payout_txid: generate_txid(),
+            claim_txid: test_graph_summary().claim,
+            payout_txid: test_graph_summary().uncontested_payout,
+            payout_kind: PayoutKind::Uncontested,
         };
 
         test_graph_invalid_transition(GraphInvalidTransition {
