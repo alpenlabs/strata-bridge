@@ -1416,12 +1416,20 @@ mod tests {
             operator_idx in any::<OperatorIdx>(),
             block_height in any::<u64>(),
             txid in arb_txid(),
-            variant_selector in 0u8..4,
+            variant_selector in 0u8..5,
             operator_table in arb_operator_table(),
         ) {
             // Only includes simple variants for testing, as the more complex ones would require constructing valid GraphSMs.
             // TODO: <https://alpenlabs.atlassian.net/browse/STR-2697>
             // Implement `Arbitrary` for `GraphSM` to allow testing of all variants.
+            let outpoint = OutPoint { txid, vout: 0 };
+            let graph_data = DepositParams {
+                game_index: NonZero::new(1).unwrap(),
+                claim_funds: outpoint,
+                deposit_outpoint: outpoint,
+                adaptor_pubkeys: vec![generate_xonly_pubkey()],
+                fault_pubkeys: vec![generate_xonly_pubkey()],
+            };
             let state = match variant_selector {
                 0 => GraphState::Created { last_block_height: block_height },
                 1 => GraphState::Withdrawn { claim_txid: txid, payout_txid: txid },
@@ -1429,28 +1437,29 @@ mod tests {
                     claim_txid: Some(txid),
                     reason: AbortReason::PayoutConnectorSpent { spending_txid: txid },
                 },
-                _ => {
-                    let outpoint = OutPoint { txid, vout: 0 };
-                    GraphState::AllNackd {
-                        last_block_height: block_height,
-                        graph_data: DepositParams {
-                            game_index: NonZero::new(1).unwrap(),
-                            claim_funds: outpoint,
-                            deposit_outpoint: outpoint,
-                            adaptor_pubkeys: vec![generate_xonly_pubkey()],
-                            fault_pubkeys: vec![generate_xonly_pubkey()]
-                        },
-                        signatures: Default::default(),
-                        claim_txid: txid,
-                        fulfillment_txid: Some(txid),
-                        contest_block_height: block_height,
-                        expected_payout_txid: txid,
-                        possible_slash_txid: txid
-                    }
+                3 => GraphState::AllNackd {
+                    last_block_height: block_height,
+                    graph_data,
+                    signatures: Default::default(),
+                    claim_txid: txid,
+                    contest_txid: generate_txid(),
+                    fulfillment_txid: Some(generate_txid()),
+                    contest_block_height: block_height,
+                    expected_payout_txid: generate_txid(),
+                    possible_slash_txid: generate_txid(),
+                },
+                _ => GraphState::Acked {
+                    last_block_height: block_height,
+                    graph_data,
+                    signatures: Default::default(),
+                    contest_block_height: block_height,
+                    expected_slash_txid: generate_txid(),
+                    claim_txid: txid,
+                    contest_txid: generate_txid(),
+                    fulfillment_txid: Some(generate_txid()),
                 },
             };
 
-            let outpoint = OutPoint { txid, vout: 0 };
             let graph_sm = make_graph_sm(GraphIdx { deposit: deposit_idx, operator: operator_idx }, outpoint, operator_table, state);
 
             block_on(async {
