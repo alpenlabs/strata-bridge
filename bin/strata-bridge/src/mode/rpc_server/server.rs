@@ -336,10 +336,10 @@ impl StrataBridgeMonitoringApiServer for BridgeRpc {
             | DepositState::GraphGenerated { .. }
             | DepositState::DepositNoncesCollected { .. }
             | DepositState::DepositPartialsCollected { .. } => RpcDepositStatus::InProgress,
-            DepositState::Aborted => RpcDepositStatus::Failed {
-                reason: "Deposit request spent elsewhere".to_string(),
+            DepositState::Aborted => RpcDepositStatus::Reclaimable {
+                reason: "Deposit processing aborted".to_string(),
             },
-            DepositState::Skipped(reason) => RpcDepositStatus::Failed {
+            DepositState::Skipped(reason) => RpcDepositStatus::Reclaimable {
                 reason: reason.to_string(),
             },
             DepositState::Deposited { .. }
