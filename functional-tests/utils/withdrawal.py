@@ -13,7 +13,7 @@ from constants import (
     DT_DEPOSIT_VOUT,
 )
 from rpc.asm_types import AssignmentEntry
-from rpc.types import RpcClaimPhase, RpcPendingWithdrawalInfo
+from rpc.types import RpcClaimPhaseKind, RpcPendingWithdrawalInfo
 from utils.deposit import wait_until_utxo_spent
 from utils.utils import find_utxo_spender_txid, wait_for_tx_confirmation, wait_until
 
@@ -128,15 +128,17 @@ def wait_until_claim_posted(
     return result["active_claim"]
 
 
-def _claim_in_phase(bridge_rpc, deposit_idx: int, phase: RpcClaimPhase) -> bool:
+def _claim_in_phase(bridge_rpc, deposit_idx: int, phase: RpcClaimPhaseKind) -> bool:
     info_data = bridge_rpc.stratabridge_pendingWithdrawalInfo(deposit_idx)
     if info_data is None:
         return False
     info = RpcPendingWithdrawalInfo.from_json(info_data)
-    return info.assigned_claim is not None and info.assigned_claim.phase == phase
+    return info.assigned_claim is not None and info.assigned_claim.phase.phase == phase
 
 
-def _wait_until_claim_phase(bridge_rpc, deposit_idx: int, phase: RpcClaimPhase, timeout) -> None:
+def _wait_until_claim_phase(
+    bridge_rpc, deposit_idx: int, phase: RpcClaimPhaseKind, timeout
+) -> None:
     wait_until(
         lambda: _claim_in_phase(bridge_rpc, deposit_idx, phase),
         timeout=timeout,
@@ -146,7 +148,7 @@ def _wait_until_claim_phase(bridge_rpc, deposit_idx: int, phase: RpcClaimPhase, 
 
 
 def wait_until_bridge_proof_posted(bridge_rpc, deposit_idx: int, timeout=450) -> None:
-    _wait_until_claim_phase(bridge_rpc, deposit_idx, RpcClaimPhase.BRIDGE_PROOF_POSTED, timeout)
+    _wait_until_claim_phase(bridge_rpc, deposit_idx, RpcClaimPhaseKind.BRIDGE_PROOF_POSTED, timeout)
 
 
 def mine_until_bridge_proof_posted(
@@ -192,12 +194,12 @@ def mine_until_bridge_proof_posted(
     logging.info(f"Moho proof available at bridge proof anchor {anchor_height}")
 
     first_attempt_height = anchor_height + bury_depth
-    while not _claim_in_phase(bridge_rpc, deposit_idx, RpcClaimPhase.BRIDGE_PROOF_POSTED):
+    while not _claim_in_phase(bridge_rpc, deposit_idx, RpcClaimPhaseKind.BRIDGE_PROOF_POSTED):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError(
                 f"Claim phase for deposit {deposit_idx} did not advance to "
-                f"{RpcClaimPhase.BRIDGE_PROOF_POSTED.value} (timeout: {timeout}s)"
+                f"{RpcClaimPhaseKind.BRIDGE_PROOF_POSTED.value} (timeout: {timeout}s)"
             )
         tip = bitcoin_rpc.proxy.getblockcount()
         mine_to(first_attempt_height if tip < first_attempt_height else tip + proof_retry_blocks)
@@ -210,7 +212,9 @@ def mine_until_bridge_proof_posted(
 
 
 def wait_until_counter_proof_posted(bridge_rpc, deposit_idx: int, timeout=450) -> None:
-    _wait_until_claim_phase(bridge_rpc, deposit_idx, RpcClaimPhase.COUNTER_PROOF_POSTED, timeout)
+    _wait_until_claim_phase(
+        bridge_rpc, deposit_idx, RpcClaimPhaseKind.COUNTER_PROOF_POSTED, timeout
+    )
 
 
 def wait_until_counterproof_ack(bitcoin_rpc, contest_txid: str, timeout=600) -> str:
@@ -257,7 +261,9 @@ def wait_until_counterproof_ack(bitcoin_rpc, contest_txid: str, timeout=600) -> 
 
 
 def wait_until_bridge_proof_timedout(bridge_rpc, deposit_idx: int, timeout=600) -> None:
-    _wait_until_claim_phase(bridge_rpc, deposit_idx, RpcClaimPhase.BRIDGE_PROOF_TIMEDOUT, timeout)
+    _wait_until_claim_phase(
+        bridge_rpc, deposit_idx, RpcClaimPhaseKind.BRIDGE_PROOF_TIMEDOUT, timeout
+    )
 
 
 def wait_until_counterproof_nack(bitcoin_rpc, counterproof_txid: str, timeout=600) -> str:
@@ -289,7 +295,7 @@ def wait_until_counterproof_nack(bitcoin_rpc, counterproof_txid: str, timeout=60
 def wait_until_all_nackd(bridge_rpc, deposit_idx: int, timeout=600) -> None:
     """The state machine only enters 'all_nackd' once *every* watchtower slot's counterproof
     has been NACKed, so this is the single check that no counterproof slipped through."""
-    _wait_until_claim_phase(bridge_rpc, deposit_idx, RpcClaimPhase.ALL_NACKD, timeout)
+    _wait_until_claim_phase(bridge_rpc, deposit_idx, RpcClaimPhaseKind.ALL_NACKD, timeout)
 
 
 def assert_contested_payout_shape(
