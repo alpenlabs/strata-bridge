@@ -162,7 +162,7 @@ fn post_stf_hook_dispatch_table_for_unstaking_burn_is_exhaustive() {
         if let Some(expected) = classification.with_connector_pre_set {
             let mut state = variant.clone();
             assert!(
-                state.set_payout_connector_spent(generate_txid()),
+                state.set_payout_connector_spent(generate_txid(), None),
                 "with_connector_pre_set is `Some` but state does not carry the field: {variant}"
             );
 

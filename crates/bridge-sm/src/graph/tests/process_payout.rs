@@ -62,6 +62,7 @@ mod tests {
                 claim_block_height: CLAIM_BLOCK_HEIGHT,
                 stake_spent: None,
                 payout_connector_spent: None,
+                payout_blocker: None,
             },
             event: GraphEvent::PayoutConfirmed(PayoutConfirmedEvent { payout_txid }),
             expected_state: GraphState::Withdrawn {
@@ -160,6 +161,7 @@ mod tests {
                 bridge_proof_block_height: LATER_BLOCK_HEIGHT + 1,
                 stake_spent: None,
                 payout_connector_spent: None,
+                payout_blocker: None,
             },
             event: GraphEvent::PayoutConfirmed(PayoutConfirmedEvent { payout_txid }),
             expected_state: GraphState::Withdrawn {

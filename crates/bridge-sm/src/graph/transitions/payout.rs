@@ -8,7 +8,7 @@ use crate::{
         machine::{GSMOutput, GraphSM},
         state::{AbortReason, GraphState, PayoutKind},
     },
-    tx_classifier::is_payout_connector_spent,
+    tx_classifier::{classify_payout_blocker, is_payout_connector_spent},
 };
 
 impl GraphSM {
@@ -232,7 +232,12 @@ impl GraphSM {
         // Two-fact post-`Claimed` state with neither field set yet: record
         // the connector spend and stay. The GSM will react to a subsequent
         // stake spend.
-        if self.state.set_payout_connector_spent(spending_txid) {
+        let blocker =
+            claim_txid.and_then(|claim_txid| classify_payout_blocker(claim_txid, &event.tx));
+        if self
+            .state
+            .set_payout_connector_spent(spending_txid, blocker)
+        {
             return Ok(GSMOutput::new());
         }
 

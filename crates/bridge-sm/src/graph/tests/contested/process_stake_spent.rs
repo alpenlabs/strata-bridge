@@ -253,7 +253,7 @@ fn process_stake_spent_dispatch_table_is_exhaustive() {
             let connector_spending_txid = Txid::from_byte_array([0xcd; 32]);
             let mut state = variant.clone();
             assert!(
-                state.set_payout_connector_spent(connector_spending_txid),
+                state.set_payout_connector_spent(connector_spending_txid, None),
                 "with_connector_pre_set is `Some` but state does not carry the field: \
                  {variant}"
             );
