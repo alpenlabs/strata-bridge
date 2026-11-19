@@ -28,12 +28,13 @@ fn event_accepted() {
         expected_state: GraphState::BridgeProofTimedout {
             last_block_height: u64::MAX,
             graph_data: test_deposit_params(),
+            graph_summary: TEST_GRAPH_SUMMARY.clone(),
             signatures: vec![],
             fulfillment_txid: Some(*TEST_FULFILLMENT_TXID),
             contest_block_height: LATER_BLOCK_HEIGHT,
             expected_slash_txid: TEST_GRAPH_SUMMARY.slash,
             claim_txid: TEST_GRAPH_SUMMARY.claim,
-            graph_summary: TEST_GRAPH_SUMMARY.clone(),
+            payout_blocker: None,
         },
         expected_duties: vec![],
         expected_signals: vec![],
@@ -51,12 +52,13 @@ fn event_accepted_from_counterproof_posted_without_proof() {
         expected_state: GraphState::BridgeProofTimedout {
             last_block_height: u64::MAX,
             graph_data: test_deposit_params(),
+            graph_summary: TEST_GRAPH_SUMMARY.clone(),
             signatures: vec![],
             fulfillment_txid: Some(*TEST_FULFILLMENT_TXID),
             contest_block_height: LATER_BLOCK_HEIGHT,
             expected_slash_txid: TEST_GRAPH_SUMMARY.slash,
             claim_txid: TEST_GRAPH_SUMMARY.claim,
-            graph_summary: TEST_GRAPH_SUMMARY.clone(),
+            payout_blocker: None,
         },
         expected_duties: vec![],
         expected_signals: vec![],
@@ -191,7 +193,7 @@ fn aborts_when_stake_already_spent_in_counterproof_posted() {
 fn payout_connector_spent_alone_does_not_abort() {
     let connector_spending_txid = Txid::from_byte_array([0xcd; 32]);
     let mut from_state = contested_state();
-    assert!(from_state.set_payout_connector_spent(connector_spending_txid));
+    assert!(from_state.set_payout_connector_spent(connector_spending_txid, None));
 
     test_graph_transition(GraphTransition {
         from_state,
@@ -202,12 +204,13 @@ fn payout_connector_spent_alone_does_not_abort() {
         expected_state: GraphState::BridgeProofTimedout {
             last_block_height: u64::MAX,
             graph_data: test_deposit_params(),
+            graph_summary: TEST_GRAPH_SUMMARY.clone(),
             signatures: vec![],
             fulfillment_txid: Some(*TEST_FULFILLMENT_TXID),
             contest_block_height: LATER_BLOCK_HEIGHT,
             expected_slash_txid: TEST_GRAPH_SUMMARY.slash,
             claim_txid: TEST_GRAPH_SUMMARY.claim,
-            graph_summary: TEST_GRAPH_SUMMARY.clone(),
+            payout_blocker: None,
         },
         expected_duties: vec![],
         expected_signals: vec![],

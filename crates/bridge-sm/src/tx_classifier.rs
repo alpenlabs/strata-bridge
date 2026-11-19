@@ -18,7 +18,10 @@ use strata_bridge_tx_graph::{
 };
 use strata_l1_txfmt::{MagicBytes, ParseConfig};
 
-use crate::{graph::watchtower::watchtower_slot_to_operator_idx, state_machine::StateMachine};
+use crate::{
+    graph::{state::PayoutBlocker, watchtower::watchtower_slot_to_operator_idx},
+    state_machine::StateMachine,
+};
 
 /// Classifies raw Bitcoin transactions into typed State Machine Events.
 ///
@@ -176,6 +179,29 @@ pub fn is_payout_connector_spent(claim_txid: &Txid, tx: &Transaction) -> bool {
         input.previous_output == admin_payout_connector_outpoint
             || input.previous_output == unstaking_payout_connector_outpoint
     })
+}
+
+/// Classifies script-path spends of the claim's admin and unstaking payout connectors.
+///
+/// This is for transactions from validated Bitcoin blocks. Each connector has exactly one
+/// script leaf (its blocking path); payouts use the key path. Bitcoin validates the script
+/// commitment and witness. Missing witnesses and key-path spends remain unclassified.
+pub fn classify_payout_blocker(claim_txid: Txid, tx: &Transaction) -> Option<PayoutBlocker> {
+    let spends_blocking_path = |vout| {
+        tx.input.iter().any(|input| {
+            input.previous_output == OutPoint::new(claim_txid, vout)
+                && input.witness.taproot_leaf_script().is_some()
+        })
+    };
+    match (
+        spends_blocking_path(ClaimTx::ADMIN_PAYOUT_VOUT),
+        spends_blocking_path(ClaimTx::UNSTAKING_PAYOUT_VOUT),
+    ) {
+        (true, false) => Some(PayoutBlocker::Admin),
+        (false, true) => Some(PayoutBlocker::Unstaking),
+        (true, true) => Some(PayoutBlocker::AdminAndUnstaking),
+        (false, false) => None,
+    }
 }
 
 /// Check if `tx` consumes the operator's stake outpoint.

@@ -17,7 +17,7 @@ use crate::{
         errors::GSMError,
         events::{CounterProofNackConfirmedEvent, GraphEvent},
         machine::GraphSM,
-        state::{AbortReason, CounterproofData, GraphState},
+        state::{AbortReason, CounterproofData, GraphState, PayoutBlocker},
         tests::{
             GraphInvalidTransition, GraphTransition, LATER_BLOCK_HEIGHT, NACK_TIMELOCK,
             TEST_NONPOV_IDX, TEST_POV_IDX, build_test_graph_summary, create_nonpov_sm, get_state,
@@ -127,6 +127,7 @@ fn counter_proof_posted_state_with_nacks(nacked_idxs: &[u32]) -> GraphState {
             .collect(),
         stake_spent: None,
         payout_connector_spent: None,
+        payout_blocker: None,
     }
 }
 
@@ -171,6 +172,7 @@ fn first_nack_stays_in_counter_proof_posted() {
             counterproof_nacks: BTreeMap::from([(TEST_NONPOV_IDX, event.tx.compute_txid())]),
             stake_spent: None,
             payout_connector_spent: None,
+            payout_blocker: None,
         },
         expected_duties: vec![],
         expected_signals: vec![],
@@ -241,7 +243,9 @@ fn final_nack_aborts_when_payout_connector_spent() {
     let claim_txid = from_state
         .claim_txid()
         .expect("counterproof posted state must have claim txid");
-    assert!(from_state.set_payout_connector_spent(connector_spending_txid));
+    assert!(
+        from_state.set_payout_connector_spent(connector_spending_txid, Some(PayoutBlocker::Admin))
+    );
 
     test_graph_transition(GraphTransition {
         from_state,
@@ -383,6 +387,7 @@ fn event_rejected_when_tx_is_counterproof_ack() {
         counterproof_nacks: BTreeMap::new(),
         stake_spent: None,
         payout_connector_spent: None,
+        payout_blocker: None,
     };
 
     let event = CounterProofNackConfirmedEvent {

@@ -304,6 +304,7 @@ fn active_claim_from_state_returns_fulfilled_claim_in_claimed_state() {
         claim_block_height: 100,
         stake_spent: None,
         payout_connector_spent: None,
+        payout_blocker: None,
     };
 
     let claim = active_claim_from_state(OPERATOR_IDX, &state).expect("claim should be returned");
@@ -327,6 +328,7 @@ fn active_claim_from_state_returns_unfulfilled_claim_in_claimed_state() {
         claim_block_height: 100,
         stake_spent: None,
         payout_connector_spent: None,
+        payout_blocker: None,
     };
 
     let claim = active_claim_from_state(OPERATOR_IDX, &state).expect("claim should be returned");
@@ -368,6 +370,7 @@ fn active_claim_from_state_returns_contested_phase() {
         last_bridge_proof_attempt_height: None,
         stake_spent: None,
         payout_connector_spent: None,
+        payout_blocker: None,
     };
 
     let claim = active_claim_from_state(OPERATOR_IDX, &state).expect("claim should be returned");
@@ -947,6 +950,7 @@ fn reimbursement_status_reports_each_graph_state() {
                 claim_block_height: 100,
                 stake_spent: None,
                 payout_connector_spent: None,
+                payout_blocker: None,
             },
             RpcReimbursementStatus::InProgress {
                 claim_txid,
@@ -966,6 +970,7 @@ fn reimbursement_status_reports_each_graph_state() {
                 last_bridge_proof_attempt_height: None,
                 stake_spent: None,
                 payout_connector_spent: None,
+                payout_blocker: None,
             },
             RpcReimbursementStatus::InProgress {
                 claim_txid,
@@ -985,6 +990,7 @@ fn reimbursement_status_reports_each_graph_state() {
                 bridge_proof_block_height: 101,
                 stake_spent: None,
                 payout_connector_spent: None,
+                payout_blocker: None,
             },
             RpcReimbursementStatus::InProgress {
                 claim_txid,
@@ -1002,6 +1008,7 @@ fn reimbursement_status_reports_each_graph_state() {
                 contest_block_height: 100,
                 expected_slash_txid: graph_summary.slash,
                 claim_txid,
+                payout_blocker: None,
             },
             RpcReimbursementStatus::InProgress {
                 claim_txid,
@@ -1023,6 +1030,7 @@ fn reimbursement_status_reports_each_graph_state() {
                 counterproof_nacks: BTreeMap::new(),
                 stake_spent: None,
                 payout_connector_spent: None,
+                payout_blocker: None,
             },
             RpcReimbursementStatus::InProgress {
                 claim_txid,
@@ -1060,6 +1068,7 @@ fn reimbursement_status_reports_each_graph_state() {
                 claim_txid,
                 contest_txid: graph_summary.contest,
                 fulfillment_txid: Some(fulfillment_txid),
+                payout_blocker: None,
             },
             RpcReimbursementStatus::InProgress {
                 claim_txid,
