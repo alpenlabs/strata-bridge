@@ -80,6 +80,18 @@ pub struct CounterproofData {
     pub completed_signatures: CompletedSignatures,
 }
 
+/// What blocked the payout: the claim's payout connectors that a single transaction spent through
+/// their blocking paths.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PayoutBlocker {
+    /// The admin connector was spent through its blocking path.
+    Admin,
+    /// The unstaking connector was spent through its blocking path.
+    Unstaking,
+    /// Both connectors were spent through their blocking paths.
+    AdminAndUnstaking,
+}
+
 /// The reimbursement payout path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PayoutKind {
@@ -271,6 +283,11 @@ pub enum GraphState {
         /// Set when the payout connector is consumed by something other than
         /// the legitimate payout.
         payout_connector_spent: Option<Txid>,
+
+        /// What blocked the payout in the recorded payout connector spend, if classified.
+        // NOTE: (@krsnapaudel) this field is required purely for monitoring/introspection
+        // purposes.
+        payout_blocker: Option<PayoutBlocker>,
     },
     /// The contest transaction has been posted on chain.
     Contested {
@@ -307,6 +324,11 @@ pub enum GraphState {
         /// Set when the payout connector is consumed by something other than
         /// the legitimate payout.
         payout_connector_spent: Option<Txid>,
+
+        /// What blocked the payout in the recorded payout connector spend, if classified.
+        // NOTE: (@krsnapaudel) this field is required purely for monitoring/introspection
+        // purposes.
+        payout_blocker: Option<PayoutBlocker>,
     },
     /// The bridge proof transaction has been posted on chain.
     BridgeProofPosted {
@@ -346,6 +368,11 @@ pub enum GraphState {
         /// Set when the payout connector is consumed by something other than
         /// the legitimate payout.
         payout_connector_spent: Option<Txid>,
+
+        /// What blocked the payout in the recorded payout connector spend, if classified.
+        // NOTE: (@krsnapaudel) this field is required purely for monitoring/introspection
+        // purposes.
+        payout_blocker: Option<PayoutBlocker>,
     },
     /// The bridge proof timeout transaction has been posted on chain.
     BridgeProofTimedout {
@@ -374,6 +401,11 @@ pub enum GraphState {
 
         /// The txid of the claim transaction.
         claim_txid: Txid,
+
+        /// What blocked the payout in the recorded payout connector spend, if classified.
+        // NOTE: (@krsnapaudel) this field is required purely for monitoring/introspection
+        // purposes.
+        payout_blocker: Option<PayoutBlocker>,
     },
     /// A counterproof transaction has been posted on chain.
     CounterProofPosted {
@@ -417,6 +449,11 @@ pub enum GraphState {
         /// Set when the payout connector is consumed by something other than
         /// the legitimate payout.
         payout_connector_spent: Option<Txid>,
+
+        /// What blocked the payout in the recorded payout connector spend, if classified.
+        // NOTE: (@krsnapaudel) this field is required purely for monitoring/introspection
+        // purposes.
+        payout_blocker: Option<PayoutBlocker>,
     },
     /// All possible counterproof transactions have been NACK’d on chain.
     AllNackd {
@@ -479,6 +516,11 @@ pub enum GraphState {
         /// The txid of the fulfillment transaction (None in faulty claim cases).
         // NOTE: (@Rajil1213) this field is required purely for monitoring/introspection purposes.
         fulfillment_txid: Option<Txid>,
+
+        /// What blocked the payout in the recorded payout connector spend, if classified.
+        // NOTE: (@krsnapaudel) this field is required purely for monitoring/introspection
+        // purposes.
+        payout_blocker: Option<PayoutBlocker>,
     },
     /// The deposit output has been spent by either uncontested or contested payout.
     Withdrawn {
@@ -688,6 +730,19 @@ impl GraphState {
         }
     }
 
+    /// Returns what blocked this graph's payout, if recorded.
+    pub const fn payout_blocker(&self) -> Option<PayoutBlocker> {
+        match self {
+            Self::Claimed { payout_blocker, .. }
+            | Self::Contested { payout_blocker, .. }
+            | Self::BridgeProofPosted { payout_blocker, .. }
+            | Self::BridgeProofTimedout { payout_blocker, .. }
+            | Self::CounterProofPosted { payout_blocker, .. }
+            | Self::Acked { payout_blocker, .. } => *payout_blocker,
+            _ => None,
+        }
+    }
+
     /// Returns the txid of the slash transaction that, if confirmed, would
     /// drive this graph to [`GraphState::Slashed`]. `None` for states from
     /// which slashing is not yet realizable.
@@ -732,27 +787,36 @@ impl GraphState {
         }
     }
 
-    /// Records `payout_connector_spent`. Returns `false` if the current state
-    /// does not carry the field.
-    pub const fn set_payout_connector_spent(&mut self, txid: Txid) -> bool {
+    /// Records `payout_connector_spent` and what, if anything, in that spend blocked the payout.
+    /// Returns `false` if the current state does not carry the field.
+    pub const fn set_payout_connector_spent(
+        &mut self,
+        txid: Txid,
+        blocker: Option<PayoutBlocker>,
+    ) -> bool {
         match self {
             GraphState::Claimed {
                 payout_connector_spent,
+                payout_blocker,
                 ..
             }
             | GraphState::Contested {
                 payout_connector_spent,
+                payout_blocker,
                 ..
             }
             | GraphState::BridgeProofPosted {
                 payout_connector_spent,
+                payout_blocker,
                 ..
             }
             | GraphState::CounterProofPosted {
                 payout_connector_spent,
+                payout_blocker,
                 ..
             } => {
                 *payout_connector_spent = Some(txid);
+                *payout_blocker = blocker;
                 true
             }
             _ => false,

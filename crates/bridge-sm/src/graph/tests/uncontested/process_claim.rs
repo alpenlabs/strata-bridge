@@ -63,6 +63,7 @@ mod tests {
                 claim_block_height: CLAIM_BLOCK_HEIGHT,
                 stake_spent: None,
                 payout_connector_spent: None,
+                payout_blocker: None,
             },
             expected_duties: vec![],
             expected_signals: vec![],
@@ -212,6 +213,7 @@ mod tests {
                     claim_block_height: CLAIM_BLOCK_HEIGHT,
                     stake_spent: None,
                     payout_connector_spent: None,
+                    payout_blocker: None,
                 },
                 expected_duties: vec![GraphDuty::PublishContest {
                     contest_tx: game_graph.contest,
@@ -242,6 +244,7 @@ mod tests {
                 claim_block_height: CLAIM_BLOCK_HEIGHT,
                 stake_spent: None,
                 payout_connector_spent: None,
+                payout_blocker: None,
             };
 
             test_transition::<GraphSM, _, _, _, _, _, _, _>(

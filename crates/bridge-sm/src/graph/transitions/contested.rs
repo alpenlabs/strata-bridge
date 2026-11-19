@@ -62,6 +62,7 @@ impl GraphSM {
                     last_bridge_proof_attempt_height: None,
                     stake_spent,
                     payout_connector_spent,
+                    payout_blocker: self.state.payout_blocker(),
                 };
 
                 Ok(GSMOutput::new())
@@ -135,6 +136,7 @@ impl GraphSM {
                     proof: bridge_proof,
                     stake_spent,
                     payout_connector_spent,
+                    payout_blocker: self.state.payout_blocker(),
                 };
 
                 Ok(GSMOutput::with_duties(duties))
@@ -198,6 +200,7 @@ impl GraphSM {
                     last_bridge_proof_attempt_height,
                     stake_spent,
                     payout_connector_spent,
+                    payout_blocker: self.state.payout_blocker(),
                 };
 
                 Ok(GSMOutput::with_duties(duties))
@@ -225,6 +228,7 @@ impl GraphSM {
                 last_bridge_proof_attempt_height: _,
                 stake_spent,
                 payout_connector_spent: _,
+                payout_blocker: _,
             } => {
                 if event.bridge_proof_timeout_txid != graph_summary.bridge_proof_timeout {
                     return Err(GSMError::rejected(
@@ -245,15 +249,18 @@ impl GraphSM {
                     return Ok(GSMOutput::default());
                 }
 
+                let expected_slash_txid = graph_summary.slash;
+                let claim_txid = graph_summary.claim;
                 self.state = GraphState::BridgeProofTimedout {
                     last_block_height: event.bridge_proof_timeout_block_height,
                     graph_data,
+                    graph_summary,
                     signatures,
                     fulfillment_txid,
                     contest_block_height,
-                    expected_slash_txid: graph_summary.slash,
-                    claim_txid: graph_summary.claim,
-                    graph_summary,
+                    expected_slash_txid,
+                    claim_txid,
+                    payout_blocker: self.state.payout_blocker(),
                 };
 
                 Ok(GSMOutput::default())
@@ -284,15 +291,18 @@ impl GraphSM {
                     return Ok(GSMOutput::default());
                 }
 
+                let expected_slash_txid = graph_summary.slash;
+                let claim_txid = graph_summary.claim;
                 self.state = GraphState::BridgeProofTimedout {
                     last_block_height: event.bridge_proof_timeout_block_height,
                     graph_data,
+                    graph_summary,
                     signatures,
                     fulfillment_txid,
                     contest_block_height,
-                    expected_slash_txid: graph_summary.slash,
-                    claim_txid: graph_summary.claim,
-                    graph_summary,
+                    expected_slash_txid,
+                    claim_txid,
+                    payout_blocker: self.state.payout_blocker(),
                 };
 
                 Ok(GSMOutput::default())
@@ -325,6 +335,7 @@ impl GraphSM {
                 last_bridge_proof_attempt_height,
                 stake_spent,
                 payout_connector_spent,
+                payout_blocker: _,
             } => {
                 // Validate that the NACK tx spends the correct counterproof
                 // ACK/NACK output and is not a known counterproof ACK.
@@ -401,6 +412,7 @@ impl GraphSM {
                         last_bridge_proof_attempt_height,
                         stake_spent,
                         payout_connector_spent,
+                        payout_blocker: self.state.payout_blocker(),
                     };
                 }
 
@@ -491,6 +503,7 @@ impl GraphSM {
                     claim_txid: graph_summary.claim,
                     contest_txid: graph_summary.contest,
                     fulfillment_txid,
+                    payout_blocker: self.state.payout_blocker(),
                 };
 
                 Ok(GSMOutput::new())

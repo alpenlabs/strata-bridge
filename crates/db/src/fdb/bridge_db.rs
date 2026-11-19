@@ -487,7 +487,7 @@ mod tests {
         graph::{
             config::GraphSMCfg,
             context::GraphSMCtx,
-            state::{AbortReason, GraphState, PayoutKind},
+            state::{AbortReason, GraphState, PayoutBlocker, PayoutKind},
         },
         operator_set::{
             ConfirmedExit, ExitKind, OperatorSetEvent, OperatorSetSM, OperatorSetSignal,
@@ -1463,6 +1463,7 @@ mod tests {
                     claim_txid: txid,
                     contest_txid: generate_txid(),
                     fulfillment_txid: Some(generate_txid()),
+                    payout_blocker: Some(PayoutBlocker::AdminAndUnstaking),
                 },
             };
 
