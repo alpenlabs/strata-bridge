@@ -2098,7 +2098,7 @@ mod stake_initialization_tests {
 
     #[test]
     fn only_current_and_next_covenant_stakes_are_published() {
-        let gate = StakePublicationGate::new();
+        let gate = StakePublicationGate::new(INITIAL_BLOCK_HEIGHT);
         let mut registry = registry();
         let membership = registry.get_operator_set().unwrap().clone();
         let mut applicator = Applicator::new(&mut registry, Some(0));
@@ -2164,6 +2164,101 @@ mod stake_initialization_tests {
             gate.withholding(registry.get_operator_set().unwrap(), &unstaking),
             None,
             "Only the funding and broadcast of a stake are withheld for superseded covenants"
+        );
+    }
+
+    #[tokio::test]
+    async fn replay_publishes_only_the_live_covenant_once_it_reaches_the_publication_height() {
+        let publication_height = 103;
+        let gate = StakePublicationGate::new(publication_height);
+        let registrations = OperatorSetSchedule::new(
+            test_membership()
+                .registrations()
+                .iter()
+                .map(|op| {
+                    ScheduledOperator::new(
+                        op.index(),
+                        op.covenant_key(),
+                        op.p2p_key().clone(),
+                        op.payout_descriptor().clone(),
+                        op.activation_height(),
+                        (op.index() == 1).then_some(publication_height),
+                    )
+                    .unwrap()
+                })
+                .collect(),
+        )
+        .unwrap();
+        let table = test_membership_table();
+        let assert_held = |registry: &SMRegistry, duties: &[UnifiedDuty], step: &str| {
+            assert!(
+                !published_signing_sets(duties).is_empty(),
+                "{step} must request a stake publication"
+            );
+            for duty in duties {
+                assert_eq!(
+                    gate.withholding(registry.get_operator_set().unwrap(), duty),
+                    Some(Withholding::Premature { publication_height }),
+                    "{step} must not publish a stake before the publication height"
+                );
+            }
+        };
+
+        let mut registry = test_empty_registry();
+        let mut applicator = Applicator::new(&mut registry, Some(0));
+        applicator
+            .initialize_operator_set(registrations, INITIAL_BLOCK_HEIGHT)
+            .unwrap();
+        let bootstrap = applicator.finish().duties;
+        assert_held(&registry, &bootstrap, "Bootstrap");
+
+        let mut block = BlockEvent {
+            block: generate_block_with_height(101),
+            status: BlockStatus::Buried,
+        };
+        block.block.txdata.push(test_slash(2));
+        let (bitcoin_client, server) =
+            mock_exit_inputs(&mut block, [nn_script(&table.clone().into_public())]).await;
+        let slash = super::process_block(&bitcoin_client, &mut registry, &table, &block)
+            .await
+            .unwrap()
+            .duties;
+        server.await.unwrap();
+        assert_held(&registry, &slash, "A replayed slash");
+
+        let bitcoin_client = unavailable_bitcoin_client();
+        for height in 102..=publication_height {
+            let block = BlockEvent {
+                block: generate_block_with_height(height),
+                status: BlockStatus::Buried,
+            };
+            let batch = super::process_block(&bitcoin_client, &mut registry, &table, &block)
+                .await
+                .unwrap();
+            assert!(
+                batch.duties.is_empty(),
+                "Block {height} must not request further stakes"
+            );
+        }
+
+        let live = registry.get_operator_set().unwrap().current_covenant();
+        let retried = retry(&mut registry).duties;
+        assert_eq!(
+            published_signing_sets(&retried).len(),
+            4,
+            "The original, prepared, post-slash, and re-prepared stakes must all await their data"
+        );
+        let published: Vec<_> = retried
+            .into_iter()
+            .filter(|duty| {
+                gate.withholding(registry.get_operator_set().unwrap(), duty)
+                    .is_none()
+            })
+            .collect();
+        assert_eq!(
+            published_signing_sets(&published),
+            vec![live.aggregate_pubkey],
+            "Only the stake for the live covenant must be published after the replay"
         );
     }
 

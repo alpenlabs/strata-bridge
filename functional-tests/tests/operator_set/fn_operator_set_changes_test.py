@@ -7,9 +7,10 @@ from constants import BLOCK_GENERATION_INTERVAL_SECS
 from envs import AsmEnvConfig, BitcoinEnvConfig, OperatorSetChangeEnv, StrataLiveEnv
 from envs.base_test import StrataTestBase
 from factory.bridge_operator.config_cfg import BridgeConfigParams
+from factory.bridge_operator.params_cfg import BridgeProtocolParams
 from rpc.types import RpcCovenantId, RpcStakeStateLabel
 from utils.bridge import bridge_rpc_url
-from utils.covenant import wait_until_current_covenant
+from utils.covenant import mine_until_processed, wait_until_current_covenant
 from utils.deposit import make_deposit, wait_until_asm_deposit
 from utils.dev_cli import DevCli
 from utils.network import wait_until_p2p_connected
@@ -130,6 +131,13 @@ class OperatorSetChangesTest(StrataTestBase):
             addition_schedule.append(scheduled_operator(JOINING_OPERATOR, addition_height))
             restart_with_operator_schedule(
                 nodes, addition_schedule, deposit_index_offset=ADDITION_DEPOSIT_INDEX_OFFSET
+            )
+            # Restarted nodes publish stakes only once they process the blocks buried at startup.
+            mine_until_processed(
+                self.bitcoin_rpc,
+                mining_address,
+                list(rpcs.values()),
+                self.bitcoin_rpc.proxy.getblockcount() - BridgeProtocolParams().bury_depth,
             )
         # Until the addition activates, blocks are mined only for pending transactions, so the
         # pending-registration checks below finish well before the activation height.
