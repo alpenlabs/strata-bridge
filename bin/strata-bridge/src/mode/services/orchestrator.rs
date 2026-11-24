@@ -4,7 +4,7 @@ use std::{cmp, collections::VecDeque, num::NonZero, sync::Arc, time::Duration};
 
 use anyhow::anyhow;
 use bitcoin::{FeeRate, relative};
-use bitcoind_async_client::Client as BitcoinClient;
+use bitcoind_async_client::{Client as BitcoinClient, traits::Reader};
 use btc_tracker::{client::BtcNotifyHealthEvent, tx_driver::TxDriver};
 use jsonrpsee::http_client::HttpClient;
 use libp2p_identity::ed25519::Keypair;
@@ -32,7 +32,7 @@ use strata_bridge_orchestrator::{
     pipeline::Pipeline, sm_registry::SMConfig, stake_publication::StakePublicationGate,
 };
 use strata_bridge_p2p_service::MessageHandler;
-use strata_bridge_primitives::operator_table::OperatorTable;
+use strata_bridge_primitives::{operator_table::OperatorTable, types::BitcoinBlockHeight};
 use strata_bridge_proof::BridgeProofHost;
 use strata_bridge_sm::{
     self, deposit::config::DepositSMCfg, graph::config::GraphSMCfg, stake::config::StakeSMCfg,
@@ -275,6 +275,18 @@ where
     let nag_dedup_in_flight_timeout = config
         .nag_dedup_in_flight_timeout
         .unwrap_or(config.nag_interval);
+
+    let tip_height = btc_rpc_client
+        .get_block_count()
+        .await
+        .map_err(|e| anyhow!("failed to read the bitcoin tip height: {e}"))?;
+    let bury_depth = BitcoinBlockHeight::try_from(params.protocol.bury_depth)
+        .expect("bury depth fits in a block height");
+    // The newest block already buried at startup. Until replay reaches it, membership may still
+    // report covenants that the chain has since superseded.
+    let stake_publication_height = tip_height.saturating_sub(bury_depth);
+    info!(%stake_publication_height, "local stakes are published once membership reaches this height");
+
     let orchestrator_pipeline = Pipeline::new(
         events_mux,
         registry,
@@ -283,7 +295,7 @@ where
         btc_rpc_client,
         nag_dedup_window,
         nag_dedup_in_flight_timeout,
-        StakePublicationGate::new(),
+        StakePublicationGate::new(stake_publication_height),
     );
 
     debug!("starting orchestrator pipeline");

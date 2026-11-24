@@ -9,6 +9,32 @@ def get_current_covenant(bridge_rpc) -> RpcCurrentCovenant:
     return RpcCurrentCovenant.from_json(bridge_rpc.stratabridge_currentCovenant())
 
 
+def mine_until_processed(bitcoin_rpc, mining_address: str, bridge_rpcs: list, height: int) -> None:
+    """Mine one block per poll until every node reports `height` as processed.
+
+    A node processes blocks only as new ones arrive, so a node that starts behind the tip stays
+    behind until a block is mined. A block that reaches a node before it subscribes to blocks is
+    missed, so every poll that finds a node behind mines another.
+    """
+
+    def caught_up() -> bool:
+        reported = [rpc.stratabridge_currentCovenant() for rpc in bridge_rpcs]
+        if all(
+            current is not None and RpcCurrentCovenant.from_json(current).processed_height >= height
+            for current in reported
+        ):
+            return True
+        bitcoin_rpc.proxy.generatetoaddress(1, mining_address)
+        return False
+
+    wait_until(
+        caught_up,
+        timeout=120,
+        step=5,
+        error_msg=f"every node must process height {height}",
+    )
+
+
 def wait_until_current_covenant(
     bridge_rpcs: list,
     members: list[int],
