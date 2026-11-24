@@ -14,7 +14,7 @@ use strata_bridge_primitives::{
     types::BitcoinBlockHeight,
 };
 
-use super::{ConfirmedExit, MembershipUpdate, OperatorSetError, OperatorSetSM};
+use super::{BlockCovenant, ConfirmedExit, MembershipUpdate, OperatorSetError, OperatorSetSM};
 use crate::{
     signals::Signal,
     state_machine::{SMOutput, StateMachine},
@@ -132,6 +132,41 @@ impl OperatorSetSM {
         &self,
         activation_height: BitcoinBlockHeight,
     ) -> Result<OperatorSetOutput, OperatorSetError> {
+        Ok(stake_requests(self.project_covenant(activation_height)?))
+    }
+
+    /// Prepares the earliest pending admin activation that changes membership.
+    ///
+    /// Returns no signals when no pending operation takes effect. See
+    /// [`Self::prepare_covenant`].
+    pub fn prepare_next_covenant(&self) -> Result<OperatorSetOutput, OperatorSetError> {
+        Ok(stake_requests(self.next_covenant()?))
+    }
+
+    /// The covenant of the earliest pending admin activation that changes membership, if any.
+    pub fn next_covenant(&self) -> Result<Option<BlockCovenant>, OperatorSetError> {
+        let heights: BTreeSet<_> = self
+            .pending_updates
+            .as_slice()
+            .iter()
+            .map(|update| update.activation_height)
+            .collect();
+
+        for height in heights {
+            if let Some(covenant) = self.project_covenant(height)? {
+                return Ok(Some(covenant));
+            }
+        }
+
+        Ok(None)
+    }
+
+    /// The covenant that takes effect at `activation_height`, or `None` if no admin operation
+    /// changes membership there.
+    fn project_covenant(
+        &self,
+        activation_height: BitcoinBlockHeight,
+    ) -> Result<Option<BlockCovenant>, OperatorSetError> {
         if activation_height <= self.last_block_height {
             return Err(OperatorSetError::InvalidPreparationHeight(
                 activation_height,
@@ -144,35 +179,28 @@ impl OperatorSetSM {
             changed_at_target |= effective && update.activation_height == activation_height;
         }
         if !changed_at_target {
-            return Ok(SMOutput::new().mark_unchanged());
+            return Ok(None);
         }
-        let table = projected.current_operator_table()?;
-        let covenant = CovenantId::from_operator_table(&table, activation_height)
+        let operator_table = projected.current_operator_table()?;
+        let covenant = CovenantId::from_operator_table(&operator_table, activation_height)
             .map_err(|_| OperatorSetError::InvalidMembership)?;
-        Ok(SMOutput::with_signals(initialization_signals(covenant, table)).mark_unchanged())
+        Ok(Some(BlockCovenant {
+            covenant,
+            operator_table,
+        }))
     }
+}
 
-    /// Prepares the earliest pending admin activation that changes membership.
-    ///
-    /// Returns no signals when no pending operation takes effect. See
-    /// [`Self::prepare_covenant`].
-    pub fn prepare_next_covenant(&self) -> Result<OperatorSetOutput, OperatorSetError> {
-        let heights: BTreeSet<_> = self
-            .pending_updates
-            .as_slice()
-            .iter()
-            .map(|update| update.activation_height)
-            .collect();
-
-        for height in heights {
-            let prepared = self.prepare_covenant(height)?;
-            if !prepared.signals.is_empty() {
-                return Ok(prepared);
-            }
-        }
-
-        Ok(SMOutput::new().mark_unchanged())
-    }
+/// Requests stakes for every member of `covenant` without changing the state.
+fn stake_requests(covenant: Option<BlockCovenant>) -> OperatorSetOutput {
+    let output = match covenant {
+        Some(BlockCovenant {
+            covenant,
+            operator_table,
+        }) => SMOutput::with_signals(initialization_signals(covenant, operator_table)),
+        None => SMOutput::new(),
+    };
+    output.mark_unchanged()
 }
 
 fn initialization_signals(
