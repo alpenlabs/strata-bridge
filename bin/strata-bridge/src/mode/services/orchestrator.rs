@@ -29,7 +29,7 @@ use strata_bridge_exec::{
 };
 use strata_bridge_orchestrator::{
     duty_dispatcher::DutyDispatcher, events_mux::EventsMux, persister::Persister,
-    pipeline::Pipeline, sm_registry::SMConfig,
+    pipeline::Pipeline, sm_registry::SMConfig, stake_publication::StakePublicationGate,
 };
 use strata_bridge_p2p_service::MessageHandler;
 use strata_bridge_primitives::operator_table::OperatorTable;
@@ -283,6 +283,7 @@ where
         btc_rpc_client,
         nag_dedup_window,
         nag_dedup_in_flight_timeout,
+        StakePublicationGate::new(),
     );
 
     debug!("starting orchestrator pipeline");
