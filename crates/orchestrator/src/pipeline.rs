@@ -26,6 +26,7 @@ use crate::{
     safe_harbour_scan::safe_harbour_scan,
     sm_registry::SMRegistry,
     sm_types::UnifiedDuty,
+    stake_publication::StakePublicationGate,
 };
 
 /// The main pipeline that drives the orchestrator.
@@ -41,6 +42,7 @@ pub struct Pipeline {
     persister: Persister,
     dispatcher: DutyDispatcher,
     nag_dedup: NagDedup,
+    stake_publication: StakePublicationGate,
 }
 
 impl Pipeline {
@@ -49,6 +51,12 @@ impl Pipeline {
     /// A peer nag is dropped if a reply to the same request was sent within `nag_dedup_window`, or
     /// was dispatched within `nag_dedup_in_flight_timeout` and has not settled; a zero window
     /// disables this.
+    ///
+    /// Stake publications that `stake_publication` withholds are not dispatched.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is an independent pipeline component or setting"
+    )]
     pub fn new(
         event_mux: EventsMux,
         registry: SMRegistry,
@@ -57,6 +65,7 @@ impl Pipeline {
         bitcoin_client: BitcoinClient,
         nag_dedup_window: Duration,
         nag_dedup_in_flight_timeout: Duration,
+        stake_publication: StakePublicationGate,
     ) -> Self {
         Self {
             event_mux,
@@ -65,6 +74,7 @@ impl Pipeline {
             persister,
             dispatcher,
             nag_dedup: NagDedup::new(nag_dedup_window, nag_dedup_in_flight_timeout),
+            stake_publication,
         }
     }
 
@@ -341,6 +351,10 @@ impl Pipeline {
     /// reply to `nag_reply` are tracked so that repeat nags for it can be dropped.
     fn dispatch_duties(&self, duties: Vec<UnifiedDuty>, nag_reply: Option<&NagRequestPayload>) {
         let safe_harbour_active = self.registry.safe_harbour_active();
+        let membership = self
+            .registry
+            .get_operator_set()
+            .expect("membership is initialized before any duty is dispatched");
         for duty in duties {
             // While safe harbour is active no withdrawal advances:
             // the withdrawal-path duties are dropped here, which also covers the graph SMs and
@@ -351,6 +365,10 @@ impl Pipeline {
                     ?duty,
                     "safe harbour active; suppressing withdrawal-path duty"
                 );
+                continue;
+            }
+            if let Some(reason) = self.stake_publication.withholding(membership, &duty) {
+                debug!(%duty, %reason, "withholding stake publication");
                 continue;
             }
             match nag_reply {
@@ -693,6 +711,7 @@ mod stake_initialization_tests {
         signals_router,
         sm_registry::{RegistryInsertError, SMRegistry},
         sm_types::{SMId, UnifiedDuty},
+        stake_publication::{StakePublicationGate, Withholding},
         testing::{
             DrtBuilder, INITIAL_BLOCK_HEIGHT, N_TEST_OPERATORS, TEST_MAGIC_BYTES, TEST_POV_IDX,
             make_confirmed_stake_sm, mock_bitcoin_rpc, random_p2tr_desc, test_empty_registry,
@@ -2074,6 +2093,77 @@ mod stake_initialization_tests {
             publication_key(&retry(&mut registry).duties),
             current,
             "only the stake still missing its data is retried"
+        );
+    }
+
+    #[test]
+    fn only_current_and_next_covenant_stakes_are_published() {
+        let gate = StakePublicationGate::new();
+        let mut registry = registry();
+        let membership = registry.get_operator_set().unwrap().clone();
+        let mut applicator = Applicator::new(&mut registry, Some(0));
+        apply_signals(
+            &mut applicator,
+            membership.initialization_signals().unwrap(),
+        )
+        .unwrap();
+        let current = publication_key(&applicator.finish().duties);
+        let next = publication_key(&prepare(&mut registry).duties);
+        assert!(
+            retry(&mut registry).duties.iter().all(|duty| gate
+                .withholding(registry.get_operator_set().unwrap(), duty)
+                .is_none()),
+            "Stakes for the current and next covenant must be published"
+        );
+
+        let mut applicator = Applicator::new(&mut registry, Some(0));
+        advance_membership(&mut applicator, 101);
+        advance_membership(&mut applicator, 102);
+        applicator.finish();
+        assert_eq!(
+            registry
+                .get_operator_set()
+                .unwrap()
+                .current_covenant()
+                .aggregate_pubkey,
+            next.aggregate_pubkey,
+            "The prepared covenant must be current after its activation"
+        );
+
+        let retried = retry(&mut registry).duties;
+        assert_eq!(
+            BTreeSet::from_iter(published_signing_sets(&retried)),
+            BTreeSet::from([current.aggregate_pubkey, next.aggregate_pubkey]),
+            "Both stakes must still be awaiting their data"
+        );
+        let (published, withheld): (Vec<_>, Vec<_>) = retried.into_iter().partition(|duty| {
+            gate.withholding(registry.get_operator_set().unwrap(), duty)
+                .is_none()
+        });
+        assert_eq!(
+            published_signing_sets(&published),
+            vec![next.aggregate_pubkey],
+            "The stake for the live covenant must be published"
+        );
+        assert_eq!(
+            withheld
+                .iter()
+                .map(|duty| gate.withholding(registry.get_operator_set().unwrap(), duty))
+                .collect::<Vec<_>>(),
+            vec![Some(Withholding::Superseded)],
+            "The stake for the superseded covenant must be withheld as superseded"
+        );
+
+        let unstaking = UnifiedDuty::Stake {
+            stake_key: current,
+            duty: StakeDuty::PublishUnstakingTx {
+                signed_tx: generate_spending_tx(OutPoint::null(), &[]),
+            },
+        };
+        assert_eq!(
+            gate.withholding(registry.get_operator_set().unwrap(), &unstaking),
+            None,
+            "Only the funding and broadcast of a stake are withheld for superseded covenants"
         );
     }
 
