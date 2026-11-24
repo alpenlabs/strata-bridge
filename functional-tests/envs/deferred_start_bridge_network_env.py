@@ -4,6 +4,7 @@ from constants import BRIDGE_NETWORK_SIZE
 from factory.bridge_operator.config_cfg import BridgeConfigParams
 from factory.bridge_operator.params_cfg import BridgeProtocolParams
 from factory.mosaic import MosaicFactoryConfig
+from utils.covenant import mine_until_processed
 from utils.mosaic import get_circuit_path, get_peer_configs
 from utils.utils import wait_until_bridge_ready
 
@@ -22,9 +23,10 @@ class DeferredStartBridgeNetworkEnv(BaseEnv):
       2. Send `funding_amount` BTC to every operator's general wallet.
       3. Mine `finalization_blocks` once to confirm every funding send.
       4. Start each bridge node back up and wait for it to be ready.
+      5. Mine empty blocks until each bridge processes the blocks buried at startup.
 
     Bridges are stopped throughout steps 1–3, so they cannot emit any protocol
-    broadcasts during env setup. After step 4 they run their normal startup
+    broadcasts during env setup. After step 5 they run their normal startup
     flow — publishing stake funding transactions, stake transactions, and any
     other first-time protocol txs — and the resulting broadcasts land in the
     post-setup mempool where the test body can snapshot them deterministically.
@@ -99,5 +101,11 @@ class DeferredStartBridgeNetworkEnv(BaseEnv):
             svcs[f"bridge_node_{i}"] = bridge_node
             svcs["asm_rpc"] = asm_service
             svcs[f"mosaic_{i}"] = mosaic_service
+
+        bridge_rpcs = [bridge_node.create_rpc() for _, _, bridge_node, _, _ in created]
+        startup_tip = brpc.proxy.getblockcount()
+        mine_until_processed(
+            brpc, wallet_addr, bridge_rpcs, startup_tip - self._bridge_protocol_params.bury_depth
+        )
 
         return StrataLiveEnv(svcs, miner)
