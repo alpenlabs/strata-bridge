@@ -29,6 +29,24 @@ checked:
 strata-bridge-dbtool --config config.toml init --adopt --write
 ```
 
+When a release changes the stored layout, stop the bridge and migrate with the new release's
+tool before starting it:
+
+```bash
+strata-bridge-dbtool --config config.toml migrate          # dry run: counts and digest
+strata-bridge-dbtool --config config.toml migrate --write  # copy forward
+strata-bridge-dbtool --config config.toml status
+```
+
+`migrate` does nothing on a release without a storage change, so it is safe to run on every
+upgrade. It seals the old data and copies it into the new version's directory, leaving the old
+data in place. Compare the printed digest with the other operators before starting: it covers
+only the protocol-level state every operator must share.
+
+Until a node of the new release has started, `undo --write` deletes the migrated copy and
+unseals the old data, so the previous release can start again. Once the new release has run,
+the old data is stale and `prune --version <old> --write` deletes it.
+
 The node never creates its database and refuses to start on a missing root, a database without
 a version record, a database of another schema version, or data sealed by a migration. Each
 refusal names the command that resolves it.
@@ -53,8 +71,13 @@ change to the stored encoding fails CI.
 
 When it fails:
 
-1. Bump `SCHEMA_VERSION`.
-2. Add the migration step from the previous version.
+1. Bump `SCHEMA_VERSION`. Data of version 1 sits directly under the root; every later version
+   gets its own `vN` directory beneath it.
+2. Add the migration step from the previous version to
+   [`crates/db-migrations`](../crates/db-migrations/src/step.rs) and list it in
+   `registered_steps`. The step decodes rows with frozen copies of the previous version's types
+   (the current types are what changed), converts them, and must be deterministic. A step must
+   never change a value already committed in a signed transaction.
 3. Record the new version's golden rows. Update `GOLDEN_SCHEMA_DIR` in
    `crates/bridge-sm/src/testing/golden.rs`, then run the recorders:
 

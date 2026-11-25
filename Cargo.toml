@@ -10,6 +10,7 @@ members = [
   "crates/common",
   "crates/connectors",
   "crates/db",
+  "crates/db-migrations",
   "crates/key-deriv",
   "crates/memory_pprof",
   "crates/mosaic-client",
@@ -71,6 +72,7 @@ strata-bridge-common = { path = "crates/common" }
 strata-bridge-connectors = { path = "crates/connectors" }
 strata-bridge-counterproof = { path = "crates/proofs/bridge-counterproof" }
 strata-bridge-db = { path = "crates/db" }
+strata-bridge-db-migrations = { path = "crates/db-migrations" }
 strata-bridge-exec = { path = "crates/bridge-exec" }
 strata-bridge-key-deriv = { path = "crates/key-deriv" }
 strata-bridge-orchestrator = { path = "crates/orchestrator" }

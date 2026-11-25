@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 strata-bridge-db.workspace = true
+strata-bridge-db-migrations.workspace = true
 
 anyhow.workspace = true
 clap.workspace = true

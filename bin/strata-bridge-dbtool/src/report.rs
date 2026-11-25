@@ -115,13 +115,14 @@ pub(crate) struct Report {
     cluster_file: String,
     root_directory: String,
     root_exists: bool,
+    stored_versions: Vec<u32>,
     detected_schema: Option<String>,
     meta: MetaRecords,
     tables: Vec<TableReport>,
 }
 
 impl Report {
-    pub(crate) fn new(config: &FdbConfig, scan: Scan) -> Self {
+    pub(crate) fn new(config: &FdbConfig, scan: Scan, stored_versions: Vec<u32>) -> Self {
         let (root_exists, tables, meta) = match scan {
             Scan::RootMissing => (false, Vec::new(), MetaRecords::default()),
             Scan::Opened(tables, meta) => (true, tables, meta),
@@ -132,6 +133,7 @@ impl Report {
             cluster_file: config.cluster_file_path.display().to_string(),
             root_directory: config.root_directory.clone(),
             root_exists,
+            stored_versions,
             detected_schema: None,
             meta,
             tables,
@@ -238,6 +240,14 @@ impl Report {
             "tool:     strata-bridge-dbtool {}, schema v{}",
             self.tool_version, self.target_schema
         );
+        if !self.stored_versions.is_empty() {
+            let versions: Vec<String> = self
+                .stored_versions
+                .iter()
+                .map(|version| format!("v{version}"))
+                .collect();
+            let _ = writeln!(out, "versions: {}", versions.join(", "));
+        }
         match &self.detected_schema {
             Some(schema) => {
                 let _ = writeln!(out, "stored:   {schema}");
@@ -256,12 +266,22 @@ impl Report {
                     );
                 }
             }
-            None => {
-                let _ = writeln!(
-                    out,
-                    "stored:   nothing, the root directory does not exist (nothing was created)"
-                );
-            }
+            None => match self.stored_versions.last() {
+                Some(older) => {
+                    let _ = writeln!(
+                        out,
+                        "stored:   nothing at v{SCHEMA_VERSION}; data at older schema v{older}: \
+                         run \"strata-bridge-dbtool migrate\""
+                    );
+                }
+                None => {
+                    let _ = writeln!(
+                        out,
+                        "stored:   nothing, the root directory does not exist (nothing was \
+                         created)"
+                    );
+                }
+            },
         }
         out
     }
@@ -352,6 +372,7 @@ mod tests {
                 scan(&client).await.unwrap(),
                 read_meta(&client).await.unwrap(),
             ),
+            vec![1],
         );
         let table = |name: &str| {
             report
@@ -388,6 +409,7 @@ mod tests {
                 scan(&client).await.unwrap(),
                 read_meta(&client).await.unwrap(),
             ),
+            vec![1],
         );
         assert!(report.all_rows_strict());
         assert_eq!(

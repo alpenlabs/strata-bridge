@@ -20,6 +20,7 @@ use strata_bridge_db::{
     },
     schema::SCHEMA_VERSION,
 };
+use strata_bridge_db_migrations::{Outcome, Step};
 
 use crate::report::{Report, Scan};
 
@@ -60,6 +61,28 @@ enum Command {
         #[arg(long)]
         write: bool,
     },
+    /// Copy the stored data forward to this release's schema. Does nothing when it is already
+    /// there. Stop the bridge first.
+    Migrate {
+        /// Apply the migration. Without it, only report what it would do.
+        #[arg(long)]
+        write: bool,
+    },
+    /// Discard a migration no node has started on yet, returning to the data it copied.
+    Undo {
+        /// Apply the change. Without it, only print what would happen.
+        #[arg(long)]
+        write: bool,
+    },
+    /// Delete the data of an older schema version that a completed migration copied forward.
+    Prune {
+        /// The schema version to delete.
+        #[arg(long)]
+        version: u32,
+        /// Apply the change. Without it, only print what would happen.
+        #[arg(long)]
+        write: bool,
+    },
 }
 
 /// The part of the bridge config this tool reads.
@@ -77,8 +100,27 @@ async fn main() -> Result<ExitCode> {
         .with_context(|| format!("failed to parse {}", cli.config.display()))?;
 
     let _guard = boot_network(&config.db).map_err(|err| anyhow!("failed to boot FDB: {err}"))?;
-    let client = open(config.db.clone()).await?;
 
+    match cli.command {
+        Command::Migrate { write } => return run_migrate(&config.db, write, cli.json).await,
+        Command::Undo { write } => {
+            print_summary(
+                &strata_bridge_db_migrations::undo(&config.db, write).await?,
+                write,
+            );
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::Prune { version, write } => {
+            print_summary(
+                &strata_bridge_db_migrations::prune(&config.db, version, write).await?,
+                write,
+            );
+            return Ok(ExitCode::SUCCESS);
+        }
+        _ => {}
+    }
+
+    let client = open(config.db.clone()).await?;
     match cli.command {
         Command::Status => {
             inspect(&config.db, client.as_ref())
@@ -99,6 +141,54 @@ async fn main() -> Result<ExitCode> {
             init(config.db, client, adopt, write).await?;
             Ok(ExitCode::SUCCESS)
         }
+        Command::Migrate { .. } | Command::Undo { .. } | Command::Prune { .. } => {
+            unreachable!("handled before opening")
+        }
+    }
+}
+
+async fn run_migrate(config: &FdbConfig, write: bool, json: bool) -> Result<ExitCode> {
+    let steps = strata_bridge_db_migrations::registered_steps();
+    let steps: Vec<&dyn Step> = steps.iter().map(AsRef::as_ref).collect();
+    let outcome = strata_bridge_db_migrations::migrate(config, &steps, write).await?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    let report = match &outcome {
+        Outcome::UpToDate { version } => {
+            println!("already at schema v{version}; nothing to do");
+            return Ok(ExitCode::SUCCESS);
+        }
+        Outcome::Planned(report) | Outcome::Applied(report) => report,
+    };
+    println!(
+        "source: schema v{}   target: schema v{}",
+        report.source, report.target
+    );
+    for table in &report.tables {
+        println!(
+            "  {:<28} {:>9} read  {:>9} written",
+            table.table, table.read, table.written
+        );
+    }
+    println!("digest: {}", report.digest);
+    match outcome {
+        Outcome::Applied(_) => println!(
+            "migrated and verified; schema v{} is sealed and kept until pruned. Compare the \
+             digest with the other operators before starting the new release",
+            report.source
+        ),
+        _ => println!("dry run: nothing was written; re-run with --write to migrate"),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn print_summary(summary: &str, write: bool) {
+    if write {
+        println!("done: {summary}");
+    } else {
+        println!("would {summary}; re-run with --write to apply");
     }
 }
 
@@ -123,7 +213,10 @@ async fn inspect(config: &FdbConfig, client: Option<&FdbClient>) -> Result<Repor
         ),
         None => Scan::RootMissing,
     };
-    Ok(Report::new(config, scan))
+    let versions = FdbClient::stored_versions(config)
+        .await
+        .map_err(|err| anyhow!("failed to list stored schema versions: {err:?}"))?;
+    Ok(Report::new(config, scan, versions))
 }
 
 async fn init(

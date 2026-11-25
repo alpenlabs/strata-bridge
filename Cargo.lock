@@ -12391,6 +12391,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "strata-bridge-db-migrations"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "foundationdb",
+ "postcard",
+ "serde",
+ "sha2 0.10.9",
+ "strata-bridge-db",
+ "strata-bridge-sm",
+ "tokio",
+]
+
+[[package]]
 name = "strata-bridge-dbtool"
 version = "0.1.0"
 dependencies = [
@@ -12403,6 +12417,7 @@ dependencies = [
  "serde_json",
  "strata-asm-bridge-types 0.6.0",
  "strata-bridge-db",
+ "strata-bridge-db-migrations",
  "tokio",
  "toml 0.8.23",
 ]
