@@ -30,6 +30,7 @@ members = [
   "bin/dev-cli",
   "bin/secret-service",
   "bin/proof-datatool",
+  "bin/strata-bridge-dbtool",
 
   # test utilities
   "crates/test-utils",
