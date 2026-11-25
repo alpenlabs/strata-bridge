@@ -137,6 +137,7 @@ fi
 RUSTFLAGS="$RUSTFLAGS" cargo build --bin strata-bridge $CARGO_ARGS $BRIDGE_FEATURES
 RUSTFLAGS="$RUSTFLAGS" cargo build -p secret-service --bin secret-service $CARGO_ARGS
 cargo build --bin dev-cli $CARGO_ARGS
+cargo build -p strata-bridge-dbtool --bin strata-bridge-dbtool $CARGO_ARGS
 
 read -r MOSAIC_REF_TYPE MOSAIC_REF < <(extract_cargo_git_ref mosaic-rpc-api)
 # The feature only sets N_CIRCUITS/N_OPEN_CIRCUITS (5/3 reduced vs 181/174 full); which
