@@ -71,6 +71,10 @@ pub struct Directories {
     /// Subspace for the singleton safe-harbour latch (frozen destination address).
     pub safe_harbour: DirectorySubspace,
 
+    /// Subspace for the schema version record and migration markers. `None` for a database
+    /// written before it existed.
+    pub meta: Option<DirectorySubspace>,
+
     /// Subspaces the root lacks. Each is left at the root subspace.
     pub missing: Vec<SubSpaceId>,
 }
@@ -100,6 +104,7 @@ impl Directories {
             open_subdir(&root, txn, SubSpaceId::FulfillmentFunds).await?;
         let operator_set = open_subdir(&root, txn, SubSpaceId::OperatorSet).await?;
         let safe_harbour = open_subdir(&root, txn, SubSpaceId::SafeHarbour).await?;
+        let meta = open_subdir(&root, txn, SubSpaceId::Meta).await?;
 
         Ok(Self {
             root,
@@ -112,11 +117,13 @@ impl Directories {
             fulfillment_funds: withdrawal_funding_outpoints,
             safe_harbour,
             operator_set,
+            meta: Some(meta),
             missing: Vec::new(),
         })
     }
 
-    /// Opens the existing root directory and its subspaces without creating anything.
+    /// Opens the existing root directory and its subspaces without creating anything. The meta
+    /// subspace is optional, since databases written before it existed lack it.
     pub(crate) async fn open(
         txn: &RetryableTransaction,
         root_dir_name: &str,
@@ -130,7 +137,7 @@ impl Directories {
     }
 
     /// Opens the existing root directory and whichever of its subspaces exist without creating
-    /// anything.
+    /// anything. The meta subspace is optional, as in [`Self::open`].
     pub(crate) async fn open_partial(
         txn: &RetryableTransaction,
         root_dir_name: &str,
@@ -161,6 +168,11 @@ impl Directories {
             fulfillment_funds: open(SubSpaceId::FulfillmentFunds).await?,
             operator_set: open(SubSpaceId::OperatorSet).await?,
             safe_harbour: open(SubSpaceId::SafeHarbour).await?,
+            meta: if root.exists(txn, &[SubSpaceId::Meta.to_string()]).await? {
+                Some(open_existing_subdir(&root, txn, SubSpaceId::Meta).await?)
+            } else {
+                None
+            },
             root: root.clone(),
             missing: Vec::new(),
         };
@@ -227,6 +239,8 @@ pub enum SubSpaceId {
     OperatorSet,
     /// Subspace for the singleton safe-harbour latch.
     SafeHarbour,
+    /// Subspace for the schema version record and migration markers.
+    Meta,
 }
 
 impl From<SubSpaceId> for &'static str {
@@ -241,6 +255,7 @@ impl From<SubSpaceId> for &'static str {
             SubSpaceId::FulfillmentFunds => "fulfillment_funds",
             SubSpaceId::OperatorSet => "operator_set",
             SubSpaceId::SafeHarbour => "safe_harbour",
+            SubSpaceId::Meta => "meta",
         }
     }
 }
