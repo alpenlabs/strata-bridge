@@ -12391,6 +12391,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "strata-bridge-dbtool"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bitcoin-bosd 0.14.0",
+ "clap",
+ "foundationdb",
+ "hex",
+ "serde",
+ "serde_json",
+ "strata-asm-bridge-types 0.6.0",
+ "strata-bridge-db",
+ "tokio",
+ "toml 0.8.23",
+]
+
+[[package]]
 name = "strata-bridge-exec"
 version = "0.1.0"
 dependencies = [
