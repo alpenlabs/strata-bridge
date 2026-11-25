@@ -5,7 +5,11 @@ use std::{fmt::Write as _, ops::Not};
 use anyhow::{Result, anyhow};
 use serde::Serialize;
 use strata_bridge_db::{
-    fdb::{cfg::Config as FdbConfig, client::FdbClient},
+    fdb::{
+        cfg::Config as FdbConfig,
+        client::FdbClient,
+        row_spec::meta::{Fence, FirstOpen, SchemaRecord},
+    },
     schema::{SCHEMA_VERSION, TABLES},
 };
 
@@ -18,7 +22,33 @@ pub(crate) enum Scan {
     /// The configured root directory does not exist.
     RootMissing,
     /// The root exists and every table it holds was scanned.
-    Opened(Vec<TableReport>),
+    Opened(Vec<TableReport>, MetaRecords),
+}
+
+/// The meta records of an opened root.
+#[derive(Debug, Default, Serialize)]
+pub(crate) struct MetaRecords {
+    schema: Option<SchemaRecord>,
+    fence: Option<Fence>,
+    first_open: Option<FirstOpen>,
+}
+
+/// Reads the meta records.
+pub(crate) async fn read_meta(client: &FdbClient) -> Result<MetaRecords> {
+    Ok(MetaRecords {
+        schema: client
+            .schema_record()
+            .await
+            .map_err(|err| anyhow!("failed to read the schema record: {err:?}"))?,
+        fence: client
+            .fence()
+            .await
+            .map_err(|err| anyhow!("failed to read the fence: {err:?}"))?,
+        first_open: client
+            .first_open()
+            .await
+            .map_err(|err| anyhow!("failed to read the first-open record: {err:?}"))?,
+    })
 }
 
 /// One table's scan result.
@@ -82,14 +112,15 @@ pub(crate) struct Report {
     root_directory: String,
     root_exists: bool,
     detected_schema: Option<String>,
+    meta: MetaRecords,
     tables: Vec<TableReport>,
 }
 
 impl Report {
     pub(crate) fn new(config: &FdbConfig, scan: Scan) -> Self {
-        let (root_exists, tables) = match scan {
-            Scan::RootMissing => (false, Vec::new()),
-            Scan::Opened(tables) => (true, tables),
+        let (root_exists, tables, meta) = match scan {
+            Scan::RootMissing => (false, Vec::new(), MetaRecords::default()),
+            Scan::Opened(tables, meta) => (true, tables, meta),
         };
         let mut report = Self {
             tool_version: env!("CARGO_PKG_VERSION"),
@@ -98,17 +129,28 @@ impl Report {
             root_directory: config.root_directory.clone(),
             root_exists,
             detected_schema: None,
+            meta,
             tables,
         };
         report.detected_schema = report.detect_schema();
         report
     }
 
-    /// Without a stored version record, a root whose every row checks strictly against this
-    /// build's types is at this build's schema.
+    /// The recorded version, or without a record, this build's version when every row checks
+    /// strictly against this build's types.
     fn detect_schema(&self) -> Option<String> {
         if !self.root_exists {
             return None;
+        }
+        if let Some(record) = &self.meta.schema {
+            let origin = match record.migrated_from {
+                Some(from) => format!("migrated from v{from}"),
+                None => "written".to_string(),
+            };
+            return Some(format!(
+                "v{} ({origin} by {})",
+                record.version, record.written_by
+            ));
         }
         Some(if self.all_rows_strict() {
             format!("v{SCHEMA_VERSION} (no version record yet)")
@@ -204,6 +246,20 @@ impl Report {
         match &self.detected_schema {
             Some(schema) => {
                 let _ = writeln!(out, "stored:   {schema}");
+                if let Some(fence) = &self.meta.fence {
+                    let _ = writeln!(
+                        out,
+                        "sealed:   by {}, copied to v{}",
+                        fence.sealed_by, fence.target_version
+                    );
+                }
+                if let Some(first_open) = &self.meta.first_open {
+                    let _ = writeln!(
+                        out,
+                        "opened:   first by {} at unix {}",
+                        first_open.opened_by, first_open.unix_secs
+                    );
+                }
             }
             None => {
                 let _ = writeln!(
@@ -215,12 +271,36 @@ impl Report {
         out
     }
 
-    fn next_step(&self) -> &'static str {
-        if self.all_rows_strict() {
-            "every row checks strictly against this release's layout"
-        } else {
-            "some tables or rows do not match this release's layout: run \
-             \"strata-bridge-dbtool verify\" to list them"
+    fn next_step(&self) -> String {
+        if let Some(fence) = &self.meta.fence {
+            return format!(
+                "sealed: this data was copied to schema v{}; start the release that reads it",
+                fence.target_version
+            );
+        }
+        if !self.all_rows_strict() {
+            return "some tables or rows do not match this release's layout: run \
+                    \"strata-bridge-dbtool verify\" to list them"
+                .to_string();
+        }
+        match &self.meta.schema {
+            None => format!(
+                "every row matches schema v{SCHEMA_VERSION}, but no version is recorded: run \
+                 \"strata-bridge-dbtool init --adopt --write\" to record it"
+            ),
+            Some(record) if record.version == SCHEMA_VERSION => {
+                "ready: this release can start on this database".to_string()
+            }
+            Some(record) if record.version < SCHEMA_VERSION => format!(
+                "schema v{} is older than this release's v{SCHEMA_VERSION}: run \
+                 \"strata-bridge-dbtool migrate\"",
+                record.version
+            ),
+            Some(record) => format!(
+                "schema v{} is newer than this release's v{SCHEMA_VERSION}: use the release \
+                 that wrote it",
+                record.version
+            ),
         }
     }
 }
@@ -271,7 +351,13 @@ mod tests {
         );
         trx.commit().await.unwrap();
 
-        let report = Report::new(&config, Scan::Opened(scan(&client).await.unwrap()));
+        let report = Report::new(
+            &config,
+            Scan::Opened(
+                scan(&client).await.unwrap(),
+                read_meta(&client).await.unwrap(),
+            ),
+        );
         let table = |name: &str| {
             report
                 .tables
@@ -301,7 +387,13 @@ mod tests {
                 .unwrap(),
         );
         trx.commit().await.unwrap();
-        let report = Report::new(&config, Scan::Opened(scan(&client).await.unwrap()));
+        let report = Report::new(
+            &config,
+            Scan::Opened(
+                scan(&client).await.unwrap(),
+                read_meta(&client).await.unwrap(),
+            ),
+        );
         assert!(report.all_rows_strict());
         assert_eq!(
             report.detected_schema.as_deref(),
