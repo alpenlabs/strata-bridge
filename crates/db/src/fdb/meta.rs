@@ -1,0 +1,227 @@
+//! Reading and writing the schema version record and migration markers.
+
+use std::{
+    fmt::{self, Display},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use foundationdb::FdbBindingError;
+use terrors::OneOf;
+
+use crate::{
+    fdb::{
+        client::FdbClient,
+        errors::LayerError,
+        row_spec::meta::{
+            Fence, FenceRowSpec, FirstOpen, FirstOpenRowSpec, MetaKey, SchemaRecord,
+            SchemaRecordRowSpec,
+        },
+    },
+    schema::SCHEMA_VERSION,
+};
+
+/// Error type of the meta accessors.
+pub type MetaError = OneOf<(FdbBindingError, LayerError)>;
+
+/// Why a node may not run on the stored data.
+#[derive(Debug)]
+pub enum SchemaCheckError {
+    /// The database predates version records.
+    NoVersionRecord,
+    /// The data is at an older schema and must be migrated first.
+    Older(u32),
+    /// The data is at a newer schema, written by a later release.
+    Newer(u32),
+    /// A migration copied the data forward and sealed it.
+    Sealed(Fence),
+    /// Reading the meta records failed.
+    Db(MetaError),
+}
+
+impl Display for SchemaCheckError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoVersionRecord => write!(
+                f,
+                "the database has no schema version record: run \
+                 \"strata-bridge-dbtool init --adopt --write\" once to record it"
+            ),
+            Self::Older(stored) => write!(
+                f,
+                "the database is at schema v{stored} but this release needs \
+                 v{SCHEMA_VERSION}: run \"strata-bridge-dbtool migrate\" from this release"
+            ),
+            Self::Newer(stored) => write!(
+                f,
+                "the database is at schema v{stored}, newer than this release's \
+                 v{SCHEMA_VERSION}: run the release that wrote it"
+            ),
+            Self::Sealed(fence) => write!(
+                f,
+                "the database was sealed by {} after copying it to schema v{}: start the \
+                 release that reads v{}",
+                fence.sealed_by, fence.target_version, fence.target_version
+            ),
+            Self::Db(err) => write!(f, "failed to read the schema version record: {err:?}"),
+        }
+    }
+}
+
+impl std::error::Error for SchemaCheckError {}
+
+impl FdbClient {
+    /// Reads the schema version record, or `None` if there is none.
+    pub async fn schema_record(&self) -> Result<Option<SchemaRecord>, MetaError> {
+        if self.dirs().meta.is_none() {
+            return Ok(None);
+        }
+        self.basic_get::<SchemaRecordRowSpec>(MetaKey::Schema).await
+    }
+
+    /// Writes the schema version record.
+    pub async fn set_schema_record(&self, record: SchemaRecord) -> Result<(), MetaError> {
+        self.basic_set::<SchemaRecordRowSpec>(MetaKey::Schema, record)
+            .await
+    }
+
+    /// Reads the fence, or `None` if the data is not sealed.
+    pub async fn fence(&self) -> Result<Option<Fence>, MetaError> {
+        if self.dirs().meta.is_none() {
+            return Ok(None);
+        }
+        self.basic_get::<FenceRowSpec>(MetaKey::Fence).await
+    }
+
+    /// Reads when a node first opened this data, or `None` if none has.
+    pub async fn first_open(&self) -> Result<Option<FirstOpen>, MetaError> {
+        if self.dirs().meta.is_none() {
+            return Ok(None);
+        }
+        self.basic_get::<FirstOpenRowSpec>(MetaKey::FirstOpen).await
+    }
+
+    /// Records that a node of release `opened_by` opened this data, unless one already did.
+    pub async fn record_first_open(&self, opened_by: &str) -> Result<(), MetaError> {
+        if self.first_open().await?.is_some() {
+            return Ok(());
+        }
+        let unix_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs())
+            .unwrap_or_default();
+        self.basic_set::<FirstOpenRowSpec>(
+            MetaKey::FirstOpen,
+            FirstOpen {
+                opened_by: opened_by.to_string(),
+                unix_secs,
+            },
+        )
+        .await
+    }
+
+    /// Checks that a node of this release may run on the stored data: it must carry a version
+    /// record at [`SCHEMA_VERSION`] and must not be sealed.
+    pub async fn check_schema(&self) -> Result<SchemaRecord, SchemaCheckError> {
+        if let Some(fence) = self.fence().await.map_err(SchemaCheckError::Db)? {
+            return Err(SchemaCheckError::Sealed(fence));
+        }
+        let record = self
+            .schema_record()
+            .await
+            .map_err(SchemaCheckError::Db)?
+            .ok_or(SchemaCheckError::NoVersionRecord)?;
+        match record.version.cmp(&SCHEMA_VERSION) {
+            std::cmp::Ordering::Less => Err(SchemaCheckError::Older(record.version)),
+            std::cmp::Ordering::Greater => Err(SchemaCheckError::Newer(record.version)),
+            std::cmp::Ordering::Equal => Ok(record),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use super::*;
+    use crate::{fdb::cfg::Config, traits::BridgeDb, types::WriteBatch};
+
+    fn record(version: u32) -> SchemaRecord {
+        SchemaRecord {
+            version,
+            migrated_from: None,
+            written_by: "test".to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn nodes_run_only_on_unsealed_data_at_this_schema() {
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let (client, guard) = FdbClient::setup(Config {
+            root_directory: format!("test-schema-check-{suffix}"),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+        assert!(matches!(
+            client.check_schema().await,
+            Err(SchemaCheckError::NoVersionRecord)
+        ));
+        client
+            .set_schema_record(record(SCHEMA_VERSION + 1))
+            .await
+            .unwrap();
+        assert!(matches!(
+            client.check_schema().await,
+            Err(SchemaCheckError::Newer(_))
+        ));
+        client
+            .set_schema_record(record(SCHEMA_VERSION - 1))
+            .await
+            .unwrap();
+        assert!(matches!(
+            client.check_schema().await,
+            Err(SchemaCheckError::Older(_))
+        ));
+        client
+            .set_schema_record(record(SCHEMA_VERSION))
+            .await
+            .unwrap();
+        assert_eq!(client.check_schema().await.unwrap(), record(SCHEMA_VERSION));
+        client.persist_batch(&WriteBatch::new()).await.unwrap();
+
+        client.record_first_open("first").await.unwrap();
+        client.record_first_open("second").await.unwrap();
+        assert_eq!(
+            client.first_open().await.unwrap().unwrap().opened_by,
+            "first"
+        );
+
+        client
+            .basic_set::<FenceRowSpec>(
+                MetaKey::Fence,
+                Fence {
+                    target_version: SCHEMA_VERSION + 1,
+                    sealed_by: "test".to_string(),
+                },
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            client.check_schema().await,
+            Err(SchemaCheckError::Sealed(_))
+        ));
+        let err = client.persist_batch(&WriteBatch::new()).await.unwrap_err();
+        assert!(matches!(
+            err.narrow::<LayerError, _>(),
+            Ok(LayerError::Sealed)
+        ));
+
+        client.clear().await.unwrap().unwrap();
+        drop(client);
+        drop(guard);
+    }
+}
