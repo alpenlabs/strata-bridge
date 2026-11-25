@@ -446,7 +446,7 @@ impl FdbClient {
         subspace_fn: impl Fn(&Directories) -> &DirectorySubspace,
     ) -> Result<DecodedRows<RS>, OneOf<(FdbBindingError, LayerError)>> {
         let mut rows = Vec::new();
-        self.read_raw_pages(subspace_fn, |page| {
+        self.read_raw_pages(subspace_fn(&self.dirs).range(), |page| {
             rows.extend(self.decode_rows::<RS>(page)?);
             Ok(())
         })
@@ -457,14 +457,17 @@ impl FdbClient {
     /// Visits every stored row of a subspace as raw key and value bytes, one bounded page per
     /// transaction at independent read versions.
     ///
-    /// Pages are not a consistent snapshot of the whole subspace unless no writer runs during
-    /// the scan.
+    /// Unlike a plain subspace range, this includes a row stored at the subspace prefix itself,
+    /// which is where an empty-tuple singleton key such as the safe-harbour row lives. Pages are
+    /// not a consistent snapshot of the whole subspace unless no writer runs during the scan.
     pub async fn for_each_raw_row(
         &self,
         subspace_fn: impl Fn(&Directories) -> &DirectorySubspace,
         mut visit: impl FnMut(&[u8], &[u8]),
     ) -> Result<(), OneOf<(FdbBindingError, LayerError)>> {
-        self.read_raw_pages(subspace_fn, |page| {
+        let subspace = subspace_fn(&self.dirs);
+        let (_, end) = subspace.range();
+        self.read_raw_pages((subspace.bytes().to_vec(), end), |page| {
             for (key, value) in &page {
                 visit(key, value);
             }
@@ -475,10 +478,9 @@ impl FdbClient {
 
     async fn read_raw_pages(
         &self,
-        subspace_fn: impl Fn(&Directories) -> &DirectorySubspace,
+        (begin, end): (Vec<u8>, Vec<u8>),
         mut on_page: impl FnMut(Vec<(Vec<u8>, Vec<u8>)>) -> Result<(), LayerError>,
     ) -> Result<(), OneOf<(FdbBindingError, LayerError)>> {
-        let (begin, end) = subspace_fn(&self.dirs).range();
         let mut options = RangeOption::from((begin, end));
         options.limit = Some(64);
         options.target_bytes = 1_000_000;
