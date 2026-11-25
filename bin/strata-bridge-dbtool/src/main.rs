@@ -13,7 +13,7 @@ use foundationdb::directory::DirectoryError;
 use serde::Deserialize;
 use strata_bridge_db::fdb::{
     cfg::Config as FdbConfig,
-    client::{FdbClient, MustDrop},
+    client::{FdbClient, boot_network},
 };
 
 use crate::report::{Report, Scan};
@@ -56,8 +56,10 @@ async fn main() -> Result<ExitCode> {
     let config: BridgeConfig = toml::from_str(&raw)
         .with_context(|| format!("failed to parse {}", cli.config.display()))?;
 
+    let _guard =
+        boot_network(&config.db).map_err(|err| anyhow::anyhow!("failed to boot FDB: {err}"))?;
     let scan = match open(config.db.clone()).await? {
-        Some((client, _guard)) => Scan::Opened(report::scan(&client).await?),
+        Some(client) => Scan::Opened(report::scan(&client).await?),
         None => Scan::RootMissing,
     };
     let report = Report::new(&config.db, scan);
@@ -80,7 +82,7 @@ async fn main() -> Result<ExitCode> {
 
 /// Opens the bridge's directories without creating anything, or returns `None` when the root
 /// directory does not exist.
-async fn open(config: FdbConfig) -> Result<Option<(FdbClient, MustDrop)>> {
+async fn open(config: FdbConfig) -> Result<Option<FdbClient>> {
     match FdbClient::open_partial(config).await {
         Ok(opened) => Ok(Some(opened)),
         Err(err) => match err.narrow::<DirectoryError, _>() {
