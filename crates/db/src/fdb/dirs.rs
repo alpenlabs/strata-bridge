@@ -84,9 +84,8 @@ impl Directories {
         path: &[String],
     ) -> Result<Self, DirectoryError> {
         let dir = DirectoryLayer::default();
-        let DirectoryOutput::DirectorySubspace(root) = dir
-            .create_or_open(txn, path, None, Some(LAYER_ID))
-            .await?
+        let DirectoryOutput::DirectorySubspace(root) =
+            dir.create_or_open(txn, path, None, Some(LAYER_ID)).await?
         else {
             panic!("should receive a root subspace")
         };
@@ -127,9 +126,7 @@ impl Directories {
         path: &[String],
     ) -> Result<Self, DirectoryError> {
         let dir = DirectoryLayer::default();
-        let DirectoryOutput::DirectorySubspace(root) = dir
-            .open(txn, path, Some(LAYER_ID))
-            .await?
+        let DirectoryOutput::DirectorySubspace(root) = dir.open(txn, path, Some(LAYER_ID)).await?
         else {
             panic!("should receive a root subspace")
         };

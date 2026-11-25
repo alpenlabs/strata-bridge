@@ -220,10 +220,7 @@ impl FdbClient {
 
     /// Writes raw key/value pairs in one transaction. Keys must already carry this client's
     /// subspace prefixes.
-    pub async fn write_raw_rows(
-        &self,
-        rows: &[(Vec<u8>, Vec<u8>)],
-    ) -> Result<(), FdbBindingError> {
+    pub async fn write_raw_rows(&self, rows: &[(Vec<u8>, Vec<u8>)]) -> Result<(), FdbBindingError> {
         self.db
             .run(|trx, _| async move {
                 for (key, value) in rows {
