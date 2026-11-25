@@ -1,7 +1,8 @@
 name: Publish Bare-Metal Binaries (S3)
 
 # Builds the strata-bridge bare-metal operator binaries — bridge-client
-# (strata-bridge, built --features sp1), secret-service, and dev-cli — from a
+# (strata-bridge, built --features sp1), secret-service, dev-cli and
+# strata-bridge-dbtool — from a
 # chosen ref and publishes them, with SHA-256 checksums, to the central
 # shared-services artifact bucket so external bare-metal operators can DOWNLOAD
 # prebuilt binaries instead of building from source (~40-60 min/build). STR-3985.
@@ -9,7 +10,7 @@ name: Publish Bare-Metal Binaries (S3)
 # The bridge client is built WITH --features sp1 to match the deployed image
 # (build_matrix.py) — testnet uses Sp1Groth16 predicates, and without the feature
 # the sp1 proof backend is compiled out so an SP1 operator config can't start.
-# secret-service and dev-cli are plain (no proofs). SP1 guest ELFs are published
+# secret-service, dev-cli and strata-bridge-dbtool are plain (no proofs). SP1 guest ELFs are published
 # separately; the repo defaults already skip guest ELF compilation, so no
 # succinct toolchain is needed for the binary.
 #
@@ -33,7 +34,7 @@ name: Publish Bare-Metal Binaries (S3)
 #
 # Objects land at:
 #   s3://alpen-mosaic-artifacts/binaries/strata-bridge/<built-commit>/linux-amd64/
-#     strata-bridge  secret-service  dev-cli  (+ a .sha256 sidecar each)
+#     strata-bridge  secret-service  dev-cli  strata-bridge-dbtool  (+ a .sha256 sidecar each)
 # A COMPLETED publish (`.publish-complete` marker, written last) is write-once;
 # an interrupted upload is healed by re-running, never wedged.
 
@@ -129,7 +130,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --release --locked -p strata-bridge --features sp1
-          cargo build --release --locked -p secret-service -p dev-cli
+          cargo build --release --locked -p secret-service -p dev-cli -p strata-bridge-dbtool
 
       # NO staging / checksum step in this job. This job compiles an untrusted
       # ref, and a build.rs/proc-macro can append to $GITHUB_PATH / $GITHUB_ENV,
@@ -148,6 +149,7 @@ jobs:
             target/release/strata-bridge
             target/release/secret-service
             target/release/dev-cli
+            target/release/strata-bridge-dbtool
           if-no-files-found: error
           retention-days: 30 # environment approval can wait up to 30 days (GitHub max)
 
@@ -183,7 +185,7 @@ jobs:
       - name: Checksum binaries (clean environment)
         run: |
           set -euo pipefail
-          for b in strata-bridge secret-service dev-cli; do
+          for b in strata-bridge secret-service dev-cli strata-bridge-dbtool; do
             test -f "bin/${b}"   # exactly the declared binaries, nothing else
             ( cd bin && sha256sum "${b}" > "${b}.sha256" )
           done
@@ -221,7 +223,7 @@ jobs:
           fi
           # Explicit per-file uploads (no `--recursive` glob) — only the declared
           # binaries and their clean-computed sidecars are ever published.
-          for b in strata-bridge secret-service dev-cli; do
+          for b in strata-bridge secret-service dev-cli strata-bridge-dbtool; do
             aws s3 cp "bin/${b}"        "${DEST}/${b}"        --no-progress
             aws s3 cp "bin/${b}.sha256" "${DEST}/${b}.sha256" --no-progress
           done
@@ -238,5 +240,5 @@ jobs:
             echo ""
             echo "- ref built: \`${BUILT_REF}\` → commit \`${COMMIT}\`"
             echo "- location: \`s3://${S3_BUCKET}/${S3_PREFIX_ROOT}/${COMMIT}/${PLATFORM}/\`"
-            echo "- binaries: \`strata-bridge\`, \`secret-service\`, \`dev-cli\` (+ \`.sha256\` each)"
+            echo "- binaries: \`strata-bridge\`, \`secret-service\`, \`dev-cli\`, \`strata-bridge-dbtool\` (+ \`.sha256\` each)"
           } >> "$GITHUB_STEP_SUMMARY"
