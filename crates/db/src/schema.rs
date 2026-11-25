@@ -195,7 +195,8 @@ mod tests {
     use super::*;
     use crate::fdb::row_spec::funds::WithdrawalFundingValue;
 
-    /// Every subspace the directories open must be registered exactly once.
+    /// Every data subspace the directories open must be registered exactly once. The meta
+    /// subspace holds the version record itself and is not a table.
     #[test]
     fn every_subspace_is_registered_once() {
         let all = [
@@ -221,10 +222,16 @@ mod tests {
                 | SubSpaceId::FulfillmentFunds
                 | SubSpaceId::OperatorSet
                 | SubSpaceId::SafeHarbour => {}
+                SubSpaceId::Meta => unreachable!("meta is not a table"),
             }
             let count = TABLES.iter().filter(|table| table.subspace == id).count();
             assert_eq!(count, 1, "{id} must be registered exactly once");
         }
+        assert!(
+            TABLES
+                .iter()
+                .all(|table| table.subspace != SubSpaceId::Meta)
+        );
     }
 
     fn safe_harbour_address() -> SafeHarborAddress {

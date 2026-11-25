@@ -60,8 +60,40 @@ impl std::fmt::Debug for MustDrop {
     }
 }
 
+/// Boots the FoundationDB client network, applying the TLS settings from `config`.
+///
+/// # Panics
+///
+/// Like [`FdbClient::setup`], this can only be called once per process.
+pub fn boot_network(config: &Config) -> Result<MustDrop, FdbError> {
+    let mut network_builder = FdbApiBuilder::default()
+        .build()
+        .expect("fdb api initialized");
+
+    if let Some(tls_config) = &config.tls {
+        network_builder = network_builder
+            .set_option(NetworkOption::TLSCertPath(
+                tls_config.cert_path.to_string_lossy().to_string(),
+            ))?
+            .set_option(NetworkOption::TLSKeyPath(
+                tls_config.key_path.to_string_lossy().to_string(),
+            ))?
+            .set_option(NetworkOption::TLSCaPath(
+                tls_config.ca_path.to_string_lossy().to_string(),
+            ))?;
+        if let Some(verify_peers) = &tls_config.verify_peers {
+            network_builder = network_builder.set_option(NetworkOption::TLSVerifyPeers(
+                verify_peers.clone().into_bytes(),
+            ))?;
+        }
+    }
+
+    let guard = unsafe { network_builder.boot() }?;
+    Ok(MustDrop(guard))
+}
+
 impl FdbClient {
-    /// Sets up the database with all the correct directories.
+    /// Boots the network and sets up the database with all the correct directories.
     ///
     /// # Panics
     ///
@@ -75,52 +107,35 @@ impl FdbClient {
     pub async fn setup(
         config: Config,
     ) -> Result<(Self, MustDrop), OneOf<(FdbBindingError, FdbError, DirectoryError)>> {
+        let guard = boot_network(&config).map_err(OneOf::new)?;
+        let client = Self::create_or_open(config).await?;
+        Ok((client, guard))
+    }
+
+    /// Opens the bridge's directories, creating any that are missing. The network must already
+    /// be booted with [`boot_network`].
+    pub async fn create_or_open(
+        config: Config,
+    ) -> Result<Self, OneOf<(FdbBindingError, FdbError, DirectoryError)>> {
         Self::connect(config, DirectoryMode::CreateOrOpen).await
     }
 
-    /// Connects to the database and opens the bridge's existing directories without creating
-    /// any.
+    /// Opens the bridge's existing directories without creating any. The network must already be
+    /// booted with [`boot_network`].
     ///
-    /// Fails with [`DirectoryError::DirectoryDoesNotExists`] when the root directory or one of its
-    /// subspaces is missing, and with [`DirectoryError::IncompatibleLayer`] when the root belongs
-    /// to another layer. Like [`Self::setup`], this can only be called once per process.
+    /// Fails with [`DirectoryError::DirectoryDoesNotExists`] when the root directory or one of
+    /// its data subspaces is missing, and with [`DirectoryError::IncompatibleLayer`] when the root
+    /// belongs to another layer.
     pub async fn open_existing(
         config: Config,
-    ) -> Result<(Self, MustDrop), OneOf<(FdbBindingError, FdbError, DirectoryError)>> {
+    ) -> Result<Self, OneOf<(FdbBindingError, FdbError, DirectoryError)>> {
         Self::connect(config, DirectoryMode::OpenExisting).await
     }
 
     async fn connect(
         config: Config,
         mode: DirectoryMode,
-    ) -> Result<(Self, MustDrop), OneOf<(FdbBindingError, FdbError, DirectoryError)>> {
-        let mut network_builder = FdbApiBuilder::default()
-            .build()
-            .expect("fdb api initialized");
-
-        if let Some(tls_config) = config.tls {
-            network_builder = network_builder
-                .set_option(NetworkOption::TLSCertPath(
-                    tls_config.cert_path.to_string_lossy().to_string(),
-                ))
-                .map_err(OneOf::new)?
-                .set_option(NetworkOption::TLSKeyPath(
-                    tls_config.key_path.to_string_lossy().to_string(),
-                ))
-                .map_err(OneOf::new)?
-                .set_option(NetworkOption::TLSCaPath(
-                    tls_config.ca_path.to_string_lossy().to_string(),
-                ))
-                .map_err(OneOf::new)?;
-            if let Some(verify_peers) = tls_config.verify_peers {
-                network_builder = network_builder
-                    .set_option(NetworkOption::TLSVerifyPeers(verify_peers.into_bytes()))
-                    .map_err(OneOf::new)?;
-            }
-        }
-
-        let guard = unsafe { network_builder.boot() }.map_err(OneOf::new)?;
-
+    ) -> Result<Self, OneOf<(FdbBindingError, FdbError, DirectoryError)>> {
         let db =
             Database::new(Some(&config.cluster_file_path.to_string_lossy())).map_err(OneOf::new)?;
 
@@ -142,14 +157,11 @@ impl FdbClient {
             .await
             .map_err(OneOf::new)?
             .map_err(OneOf::new)?;
-        Ok((
-            Self {
-                db,
-                dirs,
-                transact_options: config.retry.into_transact_options(),
-            },
-            MustDrop(guard),
-        ))
+        Ok(Self {
+            db,
+            dirs,
+            transact_options: config.retry.into_transact_options(),
+        })
     }
 
     /// Returns the bridge's opened directories.
