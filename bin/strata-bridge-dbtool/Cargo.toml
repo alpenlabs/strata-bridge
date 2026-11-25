@@ -1,0 +1,27 @@
+[package]
+name = "strata-bridge-dbtool"
+version = "0.1.0"
+edition = "2024"
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "strata-bridge-dbtool"
+path = "src/main.rs"
+
+[dependencies]
+strata-bridge-db.workspace = true
+
+anyhow.workspace = true
+clap.workspace = true
+foundationdb.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["std"] }
+tokio.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+bitcoin-bosd.workspace = true
+strata-asm-bridge-types.workspace = true
