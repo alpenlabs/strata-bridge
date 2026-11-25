@@ -11,6 +11,7 @@ mod retry_tick;
 mod slash_confirmed;
 mod stake_confirmed;
 mod stake_data_received;
+mod state_encoding;
 mod tx_classifier;
 mod unstaking_confirmed;
 mod unstaking_nonces_received;

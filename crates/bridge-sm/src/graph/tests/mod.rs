@@ -14,6 +14,7 @@ mod post_processor;
 mod process_payout;
 mod process_payout_connector_spent;
 mod prop_tests;
+mod state_encoding;
 mod tx_classifier;
 
 use std::{
