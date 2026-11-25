@@ -180,6 +180,14 @@ class BridgeOperatorFactory(PortProbingFactory):
             ),
             "BRIDGE_PROOF_ASM_GENESIS_SPEC_ID": str(ASM_SPEC_ID),
         }
+        # The node no longer creates its database; initialize it like an operator would.
+        # A restarted node finds it already initialized, which is a no-op.
+        subprocess.run(
+            ["strata-bridge-dbtool", "--config", config_toml_path, "init", "--write"],
+            env=env,
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
         svc = ProcServiceWithEnv(
             props,
             cmd,

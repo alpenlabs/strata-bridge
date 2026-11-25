@@ -163,6 +163,7 @@ jobs:
           RUSTFLAGS="-Cinstrument-coverage" cargo build --locked --bin strata-bridge --target-dir "$COV_TARGET_DIR"
           RUSTFLAGS="-Cinstrument-coverage" cargo build --locked -p secret-service --bin secret-service --target-dir "$COV_TARGET_DIR"
           cargo build --locked --bin dev-cli --target-dir "$COV_TARGET_DIR"
+          cargo build --locked -p strata-bridge-dbtool --bin strata-bridge-dbtool --target-dir "$COV_TARGET_DIR"
 
       - name: Resolve external binary versions
         id: bin-versions
@@ -238,6 +239,7 @@ jobs:
             target/llvm-cov-target/debug/strata-bridge \
             target/llvm-cov-target/debug/secret-service \
             target/llvm-cov-target/debug/dev-cli \
+            target/llvm-cov-target/debug/strata-bridge-dbtool \
             target/mosaic/bin \
             target/asm/bin \
             "$openssl_rel"/bin/openssl \
@@ -347,6 +349,7 @@ jobs:
           which strata-bridge
           which secret-service
           which dev-cli
+          which strata-bridge-dbtool
           cd functional-tests
           source ./env.bash
           uv run --python "$PYTHON_VERSION" python entry.py -g "$TEST_GROUP"

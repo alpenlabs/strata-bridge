@@ -41,6 +41,7 @@ x-base-bridge-node: &base-bridge-node
     - LOG_LINE_NUM=0
     - RUST_BACKTRACE=full
     - FDB_CLUSTER_FILE=/var/fdb/fdb.cluster
+    - DB_INIT=1
   depends_on:
     - bitcoind
     - foundationdb
