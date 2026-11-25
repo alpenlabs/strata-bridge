@@ -3,11 +3,9 @@
 use super::*;
 use crate::stake::state::StakeState;
 
-/// A failure here means the enum was reordered, which needs a database migration rather
-/// than a recompile.
-#[test]
-fn stake_state_variant_indices_are_stable() {
-    let cases: [(u8, StakeState); 8] = [
+/// One state of each variant, paired with the variant index postcard encodes it as.
+fn variant_cases() -> [(u8, StakeState); 8] {
+    [
         (
             0,
             StakeState::Created {
@@ -79,14 +77,29 @@ fn stake_state_variant_indices_are_stable() {
                 preimage: None,
             },
         ),
-    ];
+    ]
+}
 
-    for (expected_index, state) in cases {
+/// A failure here means the enum was reordered, which needs a database migration rather
+/// than a recompile.
+#[test]
+fn stake_state_variant_indices_are_stable() {
+    for (expected_index, state) in variant_cases() {
         let encoded = postcard::to_allocvec(&state).expect("state must serialize");
         assert_eq!(
             encoded.first().copied(),
             Some(expected_index),
             "{state} must encode as variant index {expected_index}"
         );
+    }
+}
+
+#[test]
+#[ignore = "records golden rows; run explicitly when a schema version is added"]
+fn record_golden_stake_rows() {
+    for (index, state) in variant_cases() {
+        let name = format!("{index:02}_{state}");
+        let bytes = postcard::to_allocvec(&create_state_machine(state)).expect("must serialize");
+        crate::testing::golden::record_golden_row("stakes", &name, &bytes);
     }
 }

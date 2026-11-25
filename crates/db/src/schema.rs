@@ -43,6 +43,9 @@ pub enum Codec {
 /// Strict check of one stored row, given its full key and value bytes.
 pub type RowCheck = fn(&Directories, &[u8], &[u8]) -> Result<(), RowError>;
 
+/// Strict check of one stored value, given its bytes.
+pub type ValueCheck = fn(&[u8]) -> Result<(), RowError>;
+
 /// A table stored in its own subspace.
 #[derive(Debug, Clone, Copy)]
 pub struct Table {
@@ -54,6 +57,8 @@ pub struct Table {
     pub dir: fn(&Directories) -> &DirectorySubspace,
     /// Checks one stored row with [`check_row`].
     pub check_row: RowCheck,
+    /// Checks one stored value on its own with [`check_value`].
+    pub check_value: ValueCheck,
 }
 
 /// Every table the bridge stores, in directory setup order.
@@ -63,54 +68,63 @@ pub const TABLES: [Table; 9] = [
         codec: Codec::Raw,
         dir: |dirs| &dirs.signatures,
         check_row: check_row::<SignatureRowSpec>,
+        check_value: check_value::<SignatureRowSpec>,
     },
     Table {
         subspace: SubSpaceId::Deposits,
         codec: Codec::Postcard,
         dir: |dirs| &dirs.deposits,
         check_row: check_row::<DepositStateRowSpec>,
+        check_value: check_value::<DepositStateRowSpec>,
     },
     Table {
         subspace: SubSpaceId::Graphs,
         codec: Codec::Postcard,
         dir: |dirs| &dirs.graphs,
         check_row: check_row::<GraphStateRowSpec>,
+        check_value: check_value::<GraphStateRowSpec>,
     },
     Table {
         subspace: SubSpaceId::Stakes,
         codec: Codec::Postcard,
         dir: |dirs| &dirs.stakes,
         check_row: check_row::<StakeStateRowSpec>,
+        check_value: check_value::<StakeStateRowSpec>,
     },
     Table {
         subspace: SubSpaceId::ClaimFundingReservations,
         codec: Codec::Consensus,
         dir: |dirs| &dirs.claim_funding_reservations,
         check_row: check_row::<ClaimFundingReservationRowSpec>,
+        check_value: check_value::<ClaimFundingReservationRowSpec>,
     },
     Table {
         subspace: SubSpaceId::StakeFundingReservations,
         codec: Codec::Consensus,
         dir: |dirs| &dirs.stake_funding_reservations,
         check_row: check_row::<StakeFundingReservationRowSpec>,
+        check_value: check_value::<StakeFundingReservationRowSpec>,
     },
     Table {
         subspace: SubSpaceId::FulfillmentFunds,
         codec: Codec::Consensus,
         dir: |dirs| &dirs.fulfillment_funds,
         check_row: check_row::<WithdrawalFundingRowSpec>,
+        check_value: check_value::<WithdrawalFundingRowSpec>,
     },
     Table {
         subspace: SubSpaceId::OperatorSet,
         codec: Codec::Postcard,
         dir: |dirs| &dirs.operator_set,
         check_row: check_row::<OperatorSetRowSpec>,
+        check_value: check_value::<OperatorSetRowSpec>,
     },
     Table {
         subspace: SubSpaceId::SafeHarbour,
         codec: Codec::Postcard,
         dir: |dirs| &dirs.safe_harbour,
         check_row: check_row::<SafeHarbourRowSpec>,
+        check_value: check_value::<SafeHarbourRowSpec>,
     },
 ];
 
@@ -168,6 +182,11 @@ pub fn check_row<RS: KVRowSpec>(
     if repacked.as_ref() != key {
         return Err(RowError::KeyNotCanonical);
     }
+    decode_value_strict::<RS::Value>(value).map(|_| ())
+}
+
+/// Strictly checks one stored value of `RS` with [`decode_value_strict`].
+pub fn check_value<RS: KVRowSpec>(value: &[u8]) -> Result<(), RowError> {
     decode_value_strict::<RS::Value>(value).map(|_| ())
 }
 
@@ -274,5 +293,130 @@ mod tests {
         let value = WithdrawalFundingValue(vec![OutPoint::new(Txid::all_zeros(), 3)]);
         let bytes = value.serialize().expect("serialize");
         assert!(decode_value_strict::<WithdrawalFundingValue>(&bytes).is_ok());
+    }
+
+    /// Directory of the golden rows recorded for `version`.
+    fn golden_dir(version: u32) -> std::path::PathBuf {
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("golden")
+            .join(format!("v{version}"))
+    }
+
+    fn decode_hex(hex: &str) -> Vec<u8> {
+        let hex = hex.trim();
+        (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("golden rows are hex"))
+            .collect()
+    }
+
+    /// Every golden row recorded at [`SCHEMA_VERSION`] must still decode strictly. A failure means
+    /// the stored encoding changed: bump [`SCHEMA_VERSION`], add a migration step from the
+    /// previous version and record the new version's golden rows. Never re-record a released
+    /// version's rows to make this pass.
+    #[test]
+    fn golden_rows_decode_strictly_at_this_schema() {
+        let dir = golden_dir(SCHEMA_VERSION);
+        for table in TABLES {
+            let name: &str = table.subspace.into();
+            let table_dir = dir.join(name);
+            let mut rows: Vec<_> = std::fs::read_dir(&table_dir)
+                .unwrap_or_else(|_| panic!("no golden rows for {name} at v{SCHEMA_VERSION}"))
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            rows.sort();
+            assert!(!rows.is_empty(), "no golden rows for {name}");
+            for path in rows {
+                let bytes = decode_hex(&std::fs::read_to_string(&path).unwrap());
+                if let Err(err) = (table.check_value)(&bytes) {
+                    panic!(
+                        "golden row {} no longer decodes at schema v{SCHEMA_VERSION}: {err}",
+                        path.display()
+                    );
+                }
+            }
+        }
+    }
+
+    /// Writes a golden row unless it was already recorded.
+    fn record(table: SubSpaceId, name: &str, bytes: &[u8]) {
+        let table: &str = table.into();
+        let dir = golden_dir(SCHEMA_VERSION).join(table);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{name}.hex"));
+        if !path.exists() {
+            let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+            std::fs::write(path, hex + "\n").unwrap();
+        }
+    }
+
+    /// Records the rows of the tables this crate owns. State machine rows are recorded by the
+    /// bridge-sm crate, which has their builders.
+    #[test]
+    #[ignore = "records golden rows; run explicitly when a schema version is added"]
+    fn record_golden_db_rows() {
+        use bitcoin::{
+            Amount, ScriptBuf, Transaction, TxIn, TxOut, absolute::LockTime, transaction::Version,
+        };
+        use secp256k1::schnorr::Signature;
+
+        use crate::{
+            fdb::row_spec::funds::{ClaimFundingReservationValue, StakeFundingReservationValue},
+            types::{ClaimFundingReservation, StakeFundingReservation},
+        };
+
+        let outpoint = OutPoint::new(Txid::all_zeros(), 1);
+        let txout = TxOut {
+            value: Amount::from_sat(100_000),
+            script_pubkey: ScriptBuf::from_bytes(vec![0x51, 0x20, 0x02]),
+        };
+        let unsigned_tx = Transaction {
+            version: Version::TWO,
+            lock_time: LockTime::ZERO,
+            input: vec![TxIn {
+                previous_output: outpoint,
+                ..Default::default()
+            }],
+            output: vec![txout.clone()],
+        };
+
+        record(
+            SubSpaceId::SafeHarbour,
+            "p2tr",
+            &safe_harbour_address().serialize().unwrap(),
+        );
+        record(
+            SubSpaceId::Signatures,
+            "schnorr",
+            &Signature::from_slice(&[7u8; 64]).unwrap().serialize(),
+        );
+        record(
+            SubSpaceId::ClaimFundingReservations,
+            "reservation",
+            &ClaimFundingReservationValue(ClaimFundingReservation {
+                outpoint,
+                txout: txout.clone(),
+            })
+            .serialize()
+            .unwrap(),
+        );
+        record(
+            SubSpaceId::StakeFundingReservations,
+            "reservation",
+            &StakeFundingReservationValue(StakeFundingReservation {
+                unsigned_tx,
+                prevouts: vec![txout],
+                stake_output_vout: 0,
+            })
+            .serialize()
+            .unwrap(),
+        );
+        record(
+            SubSpaceId::FulfillmentFunds,
+            "two_outpoints",
+            &WithdrawalFundingValue(vec![outpoint, OutPoint::new(Txid::all_zeros(), 2)])
+                .serialize()
+                .unwrap(),
+        );
     }
 }

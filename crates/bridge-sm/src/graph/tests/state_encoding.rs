@@ -2,7 +2,8 @@
 
 use std::collections::BTreeSet;
 
-use super::mock_states::all_state_variants;
+use super::{create_nonpov_sm, mock_states::all_state_variants};
+use crate::testing::golden::record_golden_row;
 
 /// Variant names in declaration order, which postcard uses as the encoded variant index.
 const VARIANTS_IN_ORDER: [&str; 17] = [
@@ -48,4 +49,22 @@ fn graph_state_variant_indices_are_stable() {
 
     let expected: BTreeSet<String> = VARIANTS_IN_ORDER.iter().map(ToString::to_string).collect();
     assert_eq!(seen, expected, "every variant must be covered");
+}
+
+#[test]
+#[ignore = "records golden rows; run explicitly when a schema version is added"]
+fn record_golden_graph_rows() {
+    let mut recorded = std::collections::BTreeMap::<String, usize>::new();
+    for state in all_state_variants() {
+        let variant = state.to_string();
+        let index = VARIANTS_IN_ORDER
+            .iter()
+            .position(|name| *name == variant)
+            .expect("every variant is listed");
+        let count = recorded.entry(variant.clone()).or_default();
+        let name = format!("{index:02}_{variant}_{count}");
+        *count += 1;
+        let bytes = postcard::to_allocvec(&create_nonpov_sm(state)).expect("must serialize");
+        record_golden_row("graphs", &name, &bytes);
+    }
 }

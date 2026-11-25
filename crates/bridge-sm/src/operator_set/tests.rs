@@ -1195,3 +1195,23 @@ fn covenant_lookup_distinguishes_repeated_signing_sets_by_effective_admin_bounda
         "A no-op removal must not establish an admin boundary"
     );
 }
+
+#[test]
+#[ignore = "records golden rows; run explicitly when a schema version is added"]
+fn record_golden_operator_set_rows() {
+    let pending = OperatorSetSM::new(
+        19,
+        schedule(),
+        vec![update(20, &[2], &[]), update(30, &[], &[1])],
+    )
+    .unwrap();
+    let mut exited = OperatorSetSM::new(19, schedule(), vec![]).unwrap();
+    exited.apply_block(20, &[exit(1, 0)]).unwrap();
+    for (name, sm) in [("pending_updates", pending), ("after_exit", exited)] {
+        crate::testing::golden::record_golden_row(
+            "operator_set",
+            name,
+            &postcard::to_allocvec(&sm).unwrap(),
+        );
+    }
+}

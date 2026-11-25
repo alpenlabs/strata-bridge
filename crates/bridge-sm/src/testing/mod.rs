@@ -50,6 +50,7 @@
 //! ```
 
 pub mod fixtures;
+pub mod golden;
 pub mod proptest;
 pub mod signer;
 pub mod transition;

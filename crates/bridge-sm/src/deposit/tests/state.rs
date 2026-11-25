@@ -3,13 +3,11 @@
 mod tests {
     use crate::deposit::{state::DepositState, tests::*};
 
-    /// A failure here means the enum was reordered, which needs a database migration rather
-    /// than a recompile.
-    #[test]
-    fn deposit_state_variant_indices_are_stable() {
+    /// One state of each variant, paired with the variant index postcard encodes it as.
+    pub(in crate::deposit) fn variant_cases() -> [(u8, DepositState); 15] {
         let desc = random_p2tr_desc();
 
-        let cases: [(u8, DepositState); 15] = [
+        [
             (
                 0,
                 DepositState::Created {
@@ -129,15 +127,37 @@ mod tests {
                 },
             ),
             (14, DepositState::Skipped),
-        ];
+        ]
+    }
 
-        for (expected_index, state) in cases {
+    /// A failure here means the enum was reordered, which needs a database migration rather
+    /// than a recompile.
+    #[test]
+    fn deposit_state_variant_indices_are_stable() {
+        for (expected_index, state) in variant_cases() {
             let encoded = postcard::to_allocvec(&state).expect("state must serialize");
             assert_eq!(
                 encoded.first().copied(),
                 Some(expected_index),
                 "{state} must encode as variant index {expected_index}"
             );
+        }
+    }
+}
+
+/// Records the golden deposit rows of the current schema version.
+#[cfg(test)]
+mod golden {
+    use super::tests::variant_cases;
+    use crate::{deposit::tests::create_sm, testing::golden::record_golden_row};
+
+    #[test]
+    #[ignore = "records golden rows; run explicitly when a schema version is added"]
+    fn record_golden_deposit_rows() {
+        for (index, state) in variant_cases() {
+            let name = format!("{index:02}_{state}");
+            let bytes = postcard::to_allocvec(&create_sm(state)).expect("must serialize");
+            record_golden_row("deposits", &name, &bytes);
         }
     }
 }
