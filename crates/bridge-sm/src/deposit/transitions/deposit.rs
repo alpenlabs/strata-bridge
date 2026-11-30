@@ -15,7 +15,7 @@ use crate::{
             UserTakeBackEvent,
         },
         machine::{DSMOutput, DepositSM},
-        state::{DepositState, SkipReason},
+        state::DepositState,
     },
     signals::{DepositSignal, DepositToGraph, GraphToDeposit},
     state_machine::{SMOutput, StateMutation},
@@ -32,7 +32,7 @@ impl DepositSM {
     ) -> Result<SMOutput<DepositDuty, DepositSignal>, DSMError> {
         if matches!(
             self.state(),
-            DepositState::Aborted | DepositState::Skipped(SkipReason::DepositCap)
+            DepositState::Aborted | DepositState::Skipped(_)
         ) {
             return Err(DSMError::duplicate(self.state().clone(), takeback.into()));
         }
