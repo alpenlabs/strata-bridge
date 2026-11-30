@@ -560,7 +560,7 @@ mod tests {
         persister::Persister,
         pipeline::process_block,
         sidecar_hook::{
-            DepositParticipationRequest, ParticipationDecision, ready_participation_decisions,
+            DepositParticipationRequest, ParticipationDecision, participation_decisions_for_event,
             testing::FixedHook,
         },
         sm_registry::{SMConfig, SMRegistry},
@@ -792,7 +792,14 @@ mod tests {
         );
 
         let hook = FixedHook::default();
-        assert!(ready_participation_decisions(&registry, &hook).is_empty());
+        assert!(
+            participation_decisions_for_event(
+                &crate::events_mux::UnifiedEvent::SidecarHookDecision,
+                &registry,
+                &hook
+            )
+            .is_empty()
+        );
         assert_eq!(
             hook.asked(),
             vec![DepositParticipationRequest {
@@ -817,7 +824,21 @@ mod tests {
         };
         let hook = FixedHook::default();
         hook.decide(0, ParticipationDecision::Participate);
-        let decisions = ready_participation_decisions(&registry, &hook);
+        // A ready approval must not run at the end of an unrelated event. A queued
+        // takeback or safe-harbour observation gets its turn in the mux first.
+        assert!(
+            participation_decisions_for_event(
+                &crate::events_mux::UnifiedEvent::RetryTick,
+                &registry,
+                &hook
+            )
+            .is_empty()
+        );
+        let decisions = participation_decisions_for_event(
+            &crate::events_mux::UnifiedEvent::SidecarHookDecision,
+            &registry,
+            &hook,
+        );
         assert_eq!(decisions, vec![(0, ParticipationDecision::Participate)]);
 
         let mut applicator = Applicator::new(&mut registry, None);
@@ -861,7 +882,12 @@ mod tests {
         );
         assert_eq!(groups[0].len(), 1 + N_TEST_OPERATORS);
         assert!(
-            ready_participation_decisions(&registry, &hook).is_empty(),
+            participation_decisions_for_event(
+                &crate::events_mux::UnifiedEvent::SidecarHookDecision,
+                &registry,
+                &hook
+            )
+            .is_empty(),
             "a deposit that left ParticipationPending is not asked about again"
         );
     }
@@ -877,7 +903,7 @@ mod tests {
 
         assert_eq!(
             registry.get_deposit(&0).unwrap().state(),
-            &DepositState::Skipped
+            &DepositState::Skipped(SkipReason::Sidecar)
         );
         assert!(duties.is_empty());
         assert_eq!(
@@ -935,7 +961,14 @@ mod tests {
         registry.activate_safe_harbour(test_safe_harbour_address());
         let hook = FixedHook::default();
         hook.decide(0, ParticipationDecision::Participate);
-        assert!(ready_participation_decisions(&registry, &hook).is_empty());
+        assert!(
+            participation_decisions_for_event(
+                &crate::events_mux::UnifiedEvent::SidecarHookDecision,
+                &registry,
+                &hook
+            )
+            .is_empty()
+        );
         assert!(hook.asked().is_empty());
     }
 

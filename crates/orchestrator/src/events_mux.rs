@@ -107,6 +107,12 @@ pub struct EventsMux {
 impl EventsMux {
     /// Get the next available event, respecting the priority ordering.
     pub async fn next(&mut self) -> UnifiedEvent {
+        self.next_with_sidecar_poll(false).await
+    }
+
+    /// A local poll starts assessments for recovered or newly registered deposits. It competes
+    /// at the same priority as an external sidecar wakeup.
+    pub(crate) async fn next_with_sidecar_poll(&mut self, poll_due: bool) -> UnifiedEvent {
         // A closed gossip channel idles that branch until another branch fires, so the loop doesn't
         // spin on it.
         let mut gossip_idle = false;
@@ -182,6 +188,9 @@ impl EventsMux {
                 // observation, and a takeback or safe-harbour update already queued lands before
                 // it. It precedes the periodic ticks, which can be an hour apart.
                 Some(()) = async {
+                    if poll_due {
+                        return Some(());
+                    }
                     match self.sidecar_hook_decision_rx.as_mut() {
                         Some(decision_rx) => decision_rx.recv().await,
                         None => std::future::pending().await,

@@ -150,9 +150,20 @@ impl Pipeline {
             self.commit_batch(batch, None).await?;
         }
 
+        let mut sidecar_poll_due = self.sidecar_hook.is_some();
         loop {
             // Stage 1: Multiplex event streams
-            let event = self.event_mux.next().await;
+            let event = self
+                .event_mux
+                .next_with_sidecar_poll(sidecar_poll_due)
+                .await;
+            match &event {
+                UnifiedEvent::Block(_) | UnifiedEvent::RetryTick => {
+                    sidecar_poll_due = self.sidecar_hook.is_some();
+                }
+                UnifiedEvent::SidecarHookDecision => sidecar_poll_due = false,
+                _ => {}
+            }
 
             // Handle non-routable events (consume `event` on early exit, rebind otherwise)
             let event = match event {
@@ -211,7 +222,7 @@ impl Pipeline {
                     // buried block.
                     UnifiedEvent::SafeHarbour(_) => apply_safe_harbour_scan(&mut applicator)?,
 
-                    // Nothing to route: the commit below asks the sidecar hook for its decisions.
+                    // The selected wakeup is handled after routing, before persistence.
                     UnifiedEvent::SidecarHookDecision => {}
 
                     _ => {
@@ -280,6 +291,17 @@ impl Pipeline {
                     }
                 }
 
+                if let Some(hook) = &self.sidecar_hook {
+                    for (idx, decision) in sidecar_hook::participation_decisions_for_event(
+                        &event,
+                        applicator.registry(),
+                        hook.as_ref(),
+                    ) {
+                        applicator
+                            .apply_participation_decision(idx, decision)
+                            .map_err(ProcessError::from)?;
+                    }
+                }
                 let batch = applicator.finish();
                 self.commit_batch(batch, nag_reply.as_ref()).await?;
 
@@ -351,22 +373,7 @@ impl Pipeline {
 
     /// Persists all causal groups before dispatching any duties.
     /// If persistence fails, no duties are dispatched.
-    ///
-    /// With a sidecar hook attached, then applies the participation decisions that are ready, as
-    /// a second batch persisted before its own duties are dispatched.
     async fn commit_batch(
-        &mut self,
-        batch: BatchOutput,
-        nag_reply: Option<&NagRequestPayload>,
-    ) -> Result<(), PipelineError> {
-        self.persist_and_dispatch(batch, nag_reply).await?;
-        if let Some(batch) = self.apply_participation_decisions()? {
-            self.persist_and_dispatch(batch, None).await?;
-        }
-        Ok(())
-    }
-
-    async fn persist_and_dispatch(
         &self,
         batch: BatchOutput,
         nag_reply: Option<&NagRequestPayload>,
@@ -376,27 +383,6 @@ impl Pipeline {
             .await?;
         self.dispatch_duties(batch.duties, nag_reply);
         Ok(())
-    }
-
-    /// Asks the sidecar hook about every deposit waiting for a participation decision and
-    /// applies the decisions that are ready. Returns `None` if there are none.
-    ///
-    /// Asking also lets the hook start evaluating a deposit it has not seen yet.
-    fn apply_participation_decisions(&mut self) -> Result<Option<BatchOutput>, PipelineError> {
-        let Some(hook) = &self.sidecar_hook else {
-            return Ok(None);
-        };
-        let decisions = sidecar_hook::ready_participation_decisions(&self.registry, hook.as_ref());
-        if decisions.is_empty() {
-            return Ok(None);
-        }
-        let mut applicator = Applicator::new(&mut self.registry, None);
-        for (deposit_idx, decision) in decisions {
-            applicator
-                .apply_participation_decision(deposit_idx, decision)
-                .map_err(ProcessError::from)?;
-        }
-        Ok(Some(applicator.finish()))
     }
 
     /// Dispatches duties, dropping the suppressed ones while safe harbour is active. Duties that

@@ -152,7 +152,7 @@ fn is_graph_of_pending_or_skipped_deposit(registry: &SMRegistry, sm_id: &SMId) -
         .is_some_and(|deposit| {
             matches!(
                 deposit.state(),
-                DepositState::ParticipationPending { .. } | DepositState::Skipped
+                DepositState::ParticipationPending { .. } | DepositState::Skipped(_)
             )
         })
 }

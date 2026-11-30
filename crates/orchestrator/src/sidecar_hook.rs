@@ -14,7 +14,7 @@ use bitcoin::{Amount, OutPoint};
 use strata_bridge_primitives::{covenant::CovenantId, types::DepositIdx};
 use strata_bridge_sm::deposit::state::DepositState;
 
-use crate::sm_registry::SMRegistry;
+use crate::{events_mux::UnifiedEvent, sm_registry::SMRegistry};
 
 /// A deposit request this node is asked to take part in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,7 +40,7 @@ pub enum ParticipationDecision {
 
 /// A sidecar hook that decides whether this node takes part in a deposit.
 ///
-/// The pipeline asks after every committed batch, once for each deposit waiting for a decision,
+/// The pipeline asks on a selected sidecar event, once for each deposit waiting for a decision,
 /// so an implementation must answer from memory and must not block. One that needs I/O starts it
 /// in the background, returns `None` meanwhile, and sends on the wake-up channel given to
 /// [`Pipeline::with_sidecar_hook`](crate::pipeline::Pipeline::with_sidecar_hook) once it has an
@@ -61,11 +61,12 @@ pub trait SidecarHook: fmt::Debug + Send + Sync {
 /// decisions that are ready.
 ///
 /// Nothing is asked while safe harbour is active: the safe-harbour scan aborts held deposits.
-pub(crate) fn ready_participation_decisions(
+pub(crate) fn participation_decisions_for_event(
+    event: &UnifiedEvent,
     registry: &SMRegistry,
     hook: &dyn SidecarHook,
 ) -> Vec<(DepositIdx, ParticipationDecision)> {
-    if registry.safe_harbour_active() {
+    if !matches!(event, UnifiedEvent::SidecarHookDecision) || registry.safe_harbour_active() {
         return Vec::new();
     }
     let amount = registry.cfg().deposit.deposit_amount();
