@@ -7,7 +7,7 @@ use bitcoin::OutPoint;
 use strata_bridge_test_utils::bitcoin::generate_txid;
 
 use super::{
-    INITIAL_BLOCK_HEIGHT, TEST_DEPOSIT_IDX, create_sm, test_deposit_sm_cfg, test_deposit_txn,
+    INITIAL_BLOCK_HEIGHT, TEST_DEPOSIT_IDX, create_sm, test_deposit_txn,
 };
 use crate::{
     deposit::{
@@ -43,7 +43,7 @@ fn pending_is_durable_tracks_blocks_and_emits_no_retry_duties() {
             block_height: INITIAL_BLOCK_HEIGHT + 1,
         }),
     ] {
-        let output = sm.process_event(test_deposit_sm_cfg(), event).unwrap();
+        let output = sm.process_event((), event).unwrap();
         assert!(output.duties.is_empty());
         assert!(output.signals.is_empty());
     }
@@ -76,7 +76,7 @@ fn events_that_advance_the_deposit_are_rejected_while_pending() {
     ] {
         let mut sm = pending();
         let before = sm.state().clone();
-        let err = sm.process_event(test_deposit_sm_cfg(), event).unwrap_err();
+        let err = sm.process_event((), event).unwrap_err();
         assert!(matches!(err, DSMError::Rejected { .. }), "{err:?}");
         assert_eq!(sm.state(), &before);
     }
@@ -91,7 +91,7 @@ fn refund_and_safe_harbour_abort_cannot_be_revived_by_late_approval() {
         DepositEvent::SafeHarbourAbort(SafeHarbourAbortEvent),
     ] {
         let mut sm = pending();
-        let output = sm.process_event(test_deposit_sm_cfg(), event).unwrap();
+        let output = sm.process_event((), event).unwrap();
         assert!(output.duties.is_empty());
         assert_eq!(sm.state(), &DepositState::Aborted);
         assert!(sm.participate().is_none());
