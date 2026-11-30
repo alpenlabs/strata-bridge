@@ -4,7 +4,12 @@ mod tests {
     use std::collections::BTreeMap;
 
     use crate::{
-        deposit::{errors::DSMError, events::NewBlockEvent, state::DepositState, tests::*},
+        deposit::{
+            errors::DSMError,
+            events::NewBlockEvent,
+            state::{DepositState, SkipReason},
+            tests::*,
+        },
         signals::{DepositSignal, DepositToGraph},
         testing::fixtures::*,
     };
@@ -223,7 +228,7 @@ mod tests {
                 assignee: Some(TEST_ASSIGNEE),
             },
             DepositState::Aborted,
-            DepositState::Skipped,
+            DepositState::Skipped(SkipReason::DepositCap),
         ] {
             let mut sm = create_sm(terminal_state.clone());
             let result = sm.process_new_block(NewBlockEvent { block_height });

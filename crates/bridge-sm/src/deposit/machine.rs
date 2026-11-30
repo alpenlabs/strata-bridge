@@ -26,7 +26,7 @@ use crate::{
         duties::DepositDuty,
         errors::{DSMError, DSMResult},
         events::DepositEvent,
-        state::DepositState,
+        state::{DepositState, SkipReason},
     },
     error_policy::soften_peer_event_error,
     graph::{config::GraphSMCfg, context::GraphSMCtx},
@@ -178,7 +178,10 @@ impl DepositSM {
             deposit_transaction,
             last_block_height,
             graph_contexts,
-        } = std::mem::replace(&mut self.state, DepositState::Skipped)
+        } = std::mem::replace(
+            &mut self.state,
+            DepositState::Skipped(SkipReason::DepositCap),
+        )
         else {
             unreachable!("checked above that the deposit is pending");
         };
@@ -195,7 +198,7 @@ impl DepositSM {
         if !matches!(self.state, DepositState::ParticipationPending { .. }) {
             return false;
         }
-        self.state = DepositState::Skipped;
+        self.state = DepositState::Skipped(SkipReason::Sidecar);
         true
     }
 
@@ -259,7 +262,7 @@ impl DepositSM {
             "only a freshly created deposit request can be skipped"
         );
         DepositSM {
-            state: DepositState::Skipped,
+            state: DepositState::Skipped(SkipReason::DepositCap),
             ..self
         }
     }

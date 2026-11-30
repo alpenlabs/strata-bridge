@@ -1,7 +1,10 @@
 //! Pinning tests for [`DepositState`]'s persisted encoding.
 #[cfg(test)]
 mod tests {
-    use crate::deposit::{state::DepositState, tests::*};
+    use crate::deposit::{
+        state::{DepositState, SkipReason},
+        tests::*,
+    };
 
     /// A failure here means the enum was reordered, which needs a database migration rather
     /// than a recompile.
@@ -128,7 +131,7 @@ mod tests {
                     sweep_partials: BTreeMap::new(),
                 },
             ),
-            (14, DepositState::Skipped),
+            (14, DepositState::Skipped(SkipReason::DepositCap)),
             (
                 15,
                 DepositState::ParticipationPending {

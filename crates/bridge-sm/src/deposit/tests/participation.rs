@@ -15,7 +15,7 @@ use crate::{
             SafeHarbourAbortEvent, UserTakeBackEvent,
         },
         machine::DepositSM,
-        state::DepositState,
+        state::{DepositState, SkipReason},
     },
     signals::GraphToDeposit,
     state_machine::StateMachine,
@@ -104,7 +104,7 @@ fn declining_retains_context_and_cannot_be_reopened() {
     let context = sm.context().clone();
     assert!(sm.decline_participation());
     assert_eq!(sm.context(), &context);
-    assert_eq!(sm.state(), &DepositState::Skipped);
+    assert_eq!(sm.state(), &DepositState::Skipped(SkipReason::Sidecar));
     assert!(sm.participate().is_none());
     assert!(
         !sm.decline_participation(),

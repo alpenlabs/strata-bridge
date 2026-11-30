@@ -60,7 +60,7 @@ use crate::{
             SweepRequestedEvent, UserTakeBackEvent, WithdrawalAssignedEvent,
         },
         machine::DepositSM,
-        state::DepositState,
+        state::{DepositState, SkipReason},
     },
     signals::{DepositSignal, GraphToDeposit},
     testing::{
@@ -529,7 +529,7 @@ impl Arbitrary for DepositState {
                 assignee: Some(TEST_ASSIGNEE),
             }),
             Just(DepositState::Aborted),
-            Just(DepositState::Skipped),
+            Just(DepositState::Skipped(SkipReason::DepositCap)),
         ]
         .boxed()
     }
@@ -634,7 +634,7 @@ pub(super) fn arb_terminal_state() -> impl Strategy<Value = DepositState> {
             assignee: None,
         }),
         Just(DepositState::Aborted),
-        Just(DepositState::Skipped),
+        Just(DepositState::Skipped(SkipReason::DepositCap)),
     ]
 }
 

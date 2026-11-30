@@ -18,6 +18,15 @@ use strata_bridge_tx_graph::transactions::{
 
 use crate::graph::{config::GraphSMCfg, context::GraphSMCtx};
 
+/// Why this node skipped a deposit request.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SkipReason {
+    /// The deposit cap was reached at registration.
+    DepositCap,
+    /// The sidecar declined participation before graph creation.
+    Sidecar,
+}
+
 /// The state of a Deposit.
 ///
 /// Postcard encodes variants by declaration index: append new ones, never reorder.
@@ -218,7 +227,7 @@ pub enum DepositState {
     /// Terminal state for a deposit request skipped at the cap or declined by the sidecar.
     /// The request is registered so its index stays aligned across operators. No graph is
     /// generated and nothing is signed; the depositor can take it back after the recovery delay.
-    Skipped,
+    Skipped(SkipReason),
     /// Registered request awaiting the sidecar hook's participation decision. No graphs or
     /// signatures exist. Appended to preserve the postcard discriminants of existing states.
     ParticipationPending {
@@ -249,7 +258,7 @@ impl Display for DepositState {
             DepositState::SweepNoncesCollected { .. } => "SweepNoncesCollected".to_string(),
             DepositState::Spent { .. } => "Spent".to_string(),
             DepositState::Aborted => "Aborted".to_string(),
-            DepositState::Skipped => "Skipped".to_string(),
+            DepositState::Skipped(_) => "Skipped".to_string(),
             DepositState::ParticipationPending { .. } => "ParticipationPending".to_string(),
         };
         write!(f, "{}", display_str)
@@ -324,7 +333,7 @@ impl DepositState {
                 last_block_height: block_height,
                 ..
             } => Some(block_height),
-            DepositState::Spent { .. } | DepositState::Aborted | DepositState::Skipped => {
+            DepositState::Spent { .. } | DepositState::Aborted | DepositState::Skipped(_) => {
                 // Terminal states do not track block height
                 None
             }

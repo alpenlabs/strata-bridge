@@ -7,7 +7,7 @@ mod tests {
         duties::DepositDuty,
         errors::DSMError,
         events::{DepositEvent, SweepRequestedEvent},
-        state::DepositState,
+        state::{DepositState, SkipReason},
         tests::*,
     };
 
@@ -195,7 +195,7 @@ mod tests {
                 deposit_transaction: test_deposit_txn().as_ref().clone(),
             },
             DepositState::Aborted,
-            DepositState::Skipped,
+            DepositState::Skipped(SkipReason::DepositCap),
         ];
 
         for state in invalid_states {

@@ -35,7 +35,7 @@ use strata_bridge_rpc::{
         RpcStakeData, RpcWithdrawalStatus,
     },
 };
-use strata_bridge_sm::deposit::state::DepositState;
+use strata_bridge_sm::deposit::state::{DepositState, SkipReason};
 use strata_p2p::swarm::handle::CommandHandle;
 use strata_tasks::TaskExecutor;
 use tokio::{
@@ -339,8 +339,12 @@ impl StrataBridgeMonitoringApiServer for BridgeRpc {
             DepositState::Aborted => RpcDepositStatus::Failed {
                 reason: "Deposit request spent elsewhere".to_string(),
             },
-            DepositState::Skipped => RpcDepositStatus::Failed {
-                reason: "Deposit skipped".to_string(),
+            DepositState::Skipped(reason) => RpcDepositStatus::Failed {
+                reason: match reason {
+                    SkipReason::DepositCap => "Deposit cap reached",
+                    SkipReason::Sidecar => "Deposit skipped",
+                }
+                .to_string(),
             },
             DepositState::Deposited { .. }
             | DepositState::Assigned { .. }

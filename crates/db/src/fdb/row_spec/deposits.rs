@@ -4,7 +4,10 @@ use std::convert::Infallible;
 
 use foundationdb::tuple::PackError;
 use strata_bridge_primitives::types::DepositIdx;
-use strata_bridge_sm::deposit::machine::DepositSM;
+use strata_bridge_sm::deposit::{
+    machine::DepositSM,
+    state::{DepositState, SkipReason},
+};
 
 use super::kv::{KVRowSpec, PackableKey, SerializableValue};
 use crate::fdb::dirs::Directories;
@@ -41,7 +44,22 @@ impl SerializableValue for DepositSM {
     }
 
     fn deserialize(bytes: &[u8]) -> Result<Self, Self::DeserializeError> {
-        postcard::from_bytes(bytes)
+        match postcard::from_bytes(bytes) {
+            Err(postcard::Error::DeserializeUnexpectedEnd) => {
+                // The shipped cap state was a unit variant at index 14, the last field in a
+                // deposit row. Only that exact legacy payload is missing a reason.
+                let ((context, cfg), state) = postcard::take_from_bytes(bytes)?;
+                if state != [14] {
+                    return Err(postcard::Error::DeserializeUnexpectedEnd);
+                }
+                Ok(DepositSM {
+                    context,
+                    cfg,
+                    state: DepositState::Skipped(SkipReason::DepositCap),
+                })
+            }
+            result => result,
+        }
     }
 }
 
