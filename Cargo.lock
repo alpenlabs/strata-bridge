@@ -12653,7 +12653,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bitcoin",
- "bitcoin-bosd",
+ "bitcoin-bosd 0.14.0",
  "futures",
  "jsonrpsee",
  "serde",
