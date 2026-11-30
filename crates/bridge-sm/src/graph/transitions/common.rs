@@ -245,6 +245,7 @@ impl GraphSM {
                 contest_block_height,
                 refuted_bridge_proof,
                 counterproofs_and_confs,
+                counterproof_nacks,
                 last_bridge_proof_attempt_height,
                 ..
             } => {
@@ -322,6 +323,12 @@ impl GraphSM {
                 let Some(pov_counterproof) = counterproofs_and_confs.get(&pov_idx) else {
                     return Ok(GSMOutput::new());
                 };
+
+                // A NACK spends the same counterproof output as the ACK, so a NACKed
+                // counterproof can no longer be ACKed.
+                if counterproof_nacks.contains_key(&pov_idx) {
+                    return Ok(GSMOutput::new());
+                }
 
                 // There is no-op for non-graph owners until the NACK timelock has expired as ACK
                 // can only be posted after the NACK timelock has expired.

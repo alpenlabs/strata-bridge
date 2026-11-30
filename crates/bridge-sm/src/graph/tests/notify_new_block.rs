@@ -1211,6 +1211,69 @@ mod tests {
         );
     }
 
+    /// A NACK spends the ACK/NACK output of the counterproof, so the counterprover must not
+    /// publish an ACK for its NACKed counterproof once the nack timelock expires.
+    #[test]
+    fn counterproof_posted_nonpov_no_ack_after_its_counterproof_is_nacked() {
+        let cfg = test_graph_sm_cfg();
+        let ctx = test_graph_sm_ctx();
+        let graph_summary = test_graph_summary();
+        let contest_height = LATER_BLOCK_HEIGHT;
+        let nack_timelock = u64::from(cfg.game_graph_params.nack_timelock.value());
+        let counterproof_conf_height = contest_height + 1;
+        let new_height = counterproof_conf_height + nack_timelock + 1;
+
+        let watchtower_slot =
+            watchtower_slot_for_operator(ctx.operator_table(), TEST_POV_IDX, TEST_NONPOV_IDX)
+                .expect("non-POV operator should map to watchtower slot");
+        let counterproofs_and_confs = BTreeMap::from([(
+            TEST_NONPOV_IDX,
+            CounterproofData {
+                txid: graph_summary.counterproofs[watchtower_slot].counterproof,
+                conf_height: counterproof_conf_height,
+                completed_signatures: test_completed_signatures(),
+            },
+        )]);
+        let signatures =
+            mock_game_signatures(&generate_game_graph(&cfg, &ctx, &test_deposit_params()));
+        let nack_txid = generate_txid();
+        let with_nack = |mut state: GraphState| {
+            let GraphState::CounterProofPosted {
+                counterproof_nacks, ..
+            } = &mut state
+            else {
+                panic!("expected CounterProofPosted state");
+            };
+            counterproof_nacks.insert(TEST_NONPOV_IDX, nack_txid);
+            state
+        };
+
+        test_transition::<GraphSM, _, _, _, _, _, _, _>(
+            create_nonpov_sm,
+            get_state,
+            (),
+            GraphTransition {
+                from_state: with_nack(counter_proof_posted_state_with(
+                    contest_height,
+                    contest_height,
+                    signatures.clone(),
+                    counterproofs_and_confs.clone(),
+                )),
+                event: GraphEvent::NewBlock(NewBlockEvent {
+                    block_height: new_height,
+                }),
+                expected_state: with_nack(counter_proof_posted_state_with(
+                    new_height,
+                    contest_height,
+                    signatures,
+                    counterproofs_and_confs,
+                )),
+                expected_duties: vec![],
+                expected_signals: vec![],
+            },
+        );
+    }
+
     /// ACK not allowed exactly at nack timelock boundary.
     #[test]
     fn counterproof_posted_nonpov_ack_not_viable_at_nack_timeout_boundary() {
