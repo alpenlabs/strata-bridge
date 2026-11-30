@@ -446,7 +446,6 @@ impl Pipeline {
         }
     }
 
-
     /// Dispatches duties, dropping the suppressed ones while safe harbour is active. Duties that
     /// reply to `nag_reply` are tracked so that repeat nags for it can be dropped.
     fn dispatch_duties(&self, duties: Vec<UnifiedDuty>, nag_reply: Option<&NagRequestPayload>) {

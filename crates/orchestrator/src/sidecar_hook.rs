@@ -89,8 +89,8 @@ pub enum FulfillmentDecision {
 /// A sidecar hook that decides whether this node takes part in a deposit and whether it pays a
 /// withdrawal assigned to it.
 ///
-/// The pipeline asks about deposits on a selected sidecar event and about withdrawals before dispatch about each action waiting for a decision, so
-/// an implementation must answer from memory and must not block. One that needs I/O starts it
+/// Deposit questions run on a selected sidecar event. Withdrawal questions run before dispatch.
+/// The hook must answer from memory without blocking. One that needs I/O starts it
 /// in the background, returns `None` meanwhile, and sends on the wake-up channel given to
 /// [`Pipeline::with_sidecar_hook`](crate::pipeline::Pipeline::with_sidecar_hook) once it has an
 /// answer. Asking again for a request it is already evaluating must not start a second
@@ -287,7 +287,7 @@ fn fulfillment_request(
             destination: recipient_desc.clone(),
             amount: cfg.deposit_amount(),
             assignee: *assignee,
-            operator_fee: registry.cfg().deposit.operator_fee(),
+            operator_fee: cfg.operator_fee(),
         })
 }
 
@@ -438,6 +438,23 @@ mod tests {
                 DepositDuty::FulfillWithdrawalRequest { deposit_idx: 0, .. }
             )]
         )
+    }
+
+    #[test]
+    fn fulfillment_uses_amount_and_fee_from_the_persisted_duty() {
+        let recipient = random_p2tr_desc();
+        let registry = assigned(TEST_POV_IDX, DEADLINE, &recipient);
+        let mut duty = fulfillment(DEADLINE, &recipient);
+        let UnifiedDuty::Deposit(DepositDuty::FulfillWithdrawalRequest { cfg, .. }) = &mut duty
+        else {
+            unreachable!()
+        };
+        let frozen = std::sync::Arc::make_mut(cfg);
+        frozen.operator_fee += Amount::from_sat(17);
+        frozen.deposit_amount += Amount::from_sat(200);
+        let (fee, amount) = (frozen.operator_fee, frozen.deposit_amount);
+        let req = fulfillment_request(&duty, &registry).unwrap();
+        assert_eq!((req.operator_fee, req.amount), (fee, amount));
     }
 
     #[test]
