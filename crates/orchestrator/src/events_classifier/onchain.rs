@@ -872,7 +872,7 @@ mod tests {
 
         assert_eq!(
             registry.get_deposit(&0).unwrap().state(),
-            &DepositState::ParticipationDeclined
+            &DepositState::Skipped
         );
         assert!(duties.is_empty());
         assert_eq!(

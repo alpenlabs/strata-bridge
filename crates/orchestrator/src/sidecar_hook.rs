@@ -34,7 +34,7 @@ pub struct DepositParticipationRequest {
 pub enum ParticipationDecision {
     /// Take part: build this deposit's graphs and sign.
     Participate,
-    /// Do not take part. The deposit becomes [`DepositState::ParticipationDeclined`].
+    /// Do not take part. The deposit becomes [`DepositState::Skipped`].
     Decline,
 }
 
