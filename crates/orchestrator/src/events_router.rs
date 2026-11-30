@@ -120,9 +120,9 @@ fn route_gossipsub_msg(
         vec![sm_id]
     } else {
         if let UnsignedGossipsubMsg::NagRequestExchange(nag_request) = unsigned_gossip_msg {
-            if is_graph_of_held_or_declined_deposit(registry, &sm_id) {
-                // Peers keep nagging for the graphs of a deposit this node is holding or declined
-                // to take part in; it has none, by its own choice.
+            if is_graph_of_pending_or_skipped_deposit(registry, &sm_id) {
+                // Peers keep nagging for graphs of a pending or skipped deposit; this node has
+                // none.
                 debug!(
                     target_sm = %sm_id,
                     payload = ?nag_request.payload,
@@ -141,9 +141,9 @@ fn route_gossipsub_msg(
     }
 }
 
-/// Whether `sm_id` is a graph of a deposit held for a local participation decision or declined
-/// by it. Such a deposit has no graphs on this node.
-fn is_graph_of_held_or_declined_deposit(registry: &SMRegistry, sm_id: &SMId) -> bool {
+/// Whether `sm_id` is a graph of a pending or skipped deposit. Such a deposit has no
+/// graphs on this node.
+fn is_graph_of_pending_or_skipped_deposit(registry: &SMRegistry, sm_id: &SMId) -> bool {
     let SMId::Graph(graph_idx) = sm_id else {
         return false;
     };
@@ -152,7 +152,7 @@ fn is_graph_of_held_or_declined_deposit(registry: &SMRegistry, sm_id: &SMId) -> 
         .is_some_and(|deposit| {
             matches!(
                 deposit.state(),
-                DepositState::ParticipationPending { .. } | DepositState::ParticipationDeclined
+                DepositState::ParticipationPending { .. } | DepositState::Skipped
             )
         })
 }
@@ -485,7 +485,7 @@ mod tests {
     }
 
     #[test]
-    fn graph_nags_of_a_held_or_declined_deposit_are_expected_drops() {
+    fn graph_nags_of_a_pending_or_skipped_deposit_are_expected_drops() {
         use crate::testing::insert_deposit_activated_at;
 
         let graph = SMId::Graph(GraphIdx {
@@ -494,18 +494,18 @@ mod tests {
         });
         let mut registry = test_empty_registry();
         assert!(
-            !is_graph_of_held_or_declined_deposit(&registry, &graph),
+            !is_graph_of_pending_or_skipped_deposit(&registry, &graph),
             "a graph of an unknown deposit is unexpected"
         );
 
         insert_deposit_activated_at(&mut registry, 0, 100);
-        assert!(!is_graph_of_held_or_declined_deposit(&registry, &graph));
+        assert!(!is_graph_of_pending_or_skipped_deposit(&registry, &graph));
 
         let deposit = registry.get_deposit_mut(&0).unwrap();
         *deposit = deposit.clone().into_participation_pending(vec![]);
-        assert!(is_graph_of_held_or_declined_deposit(&registry, &graph));
+        assert!(is_graph_of_pending_or_skipped_deposit(&registry, &graph));
         assert!(
-            !is_graph_of_held_or_declined_deposit(&registry, &SMId::Deposit(0)),
+            !is_graph_of_pending_or_skipped_deposit(&registry, &SMId::Deposit(0)),
             "the deposit itself exists and is routed as usual"
         );
         assert!(
@@ -530,7 +530,7 @@ mod tests {
                 .unwrap()
                 .decline_participation()
         );
-        assert!(is_graph_of_held_or_declined_deposit(&registry, &graph));
+        assert!(is_graph_of_pending_or_skipped_deposit(&registry, &graph));
     }
 }
 

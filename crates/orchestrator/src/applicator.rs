@@ -172,7 +172,7 @@ impl<'a> Applicator<'a> {
         match decision {
             ParticipationDecision::Decline => {
                 if sm.decline_participation() {
-                    info!(%deposit_idx, "sidecar hook declined participation in the deposit");
+                    info!(%deposit_idx, reason = "sidecar_declined", "sidecar hook declined participation in the deposit");
                     self.tracker.record(SMId::Deposit(deposit_idx));
                 }
             }

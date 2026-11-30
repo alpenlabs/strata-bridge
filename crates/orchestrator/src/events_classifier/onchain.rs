@@ -367,6 +367,7 @@ fn try_register_deposit(
         warn!(
             %drt_txid,
             %deposit_idx,
+            reason = "deposit_cap_reached",
             "deposit cap reached; registering deposit request as skipped"
         );
         applicator.insert_deposit(deposit_idx, dsm.into_skipped())?;
