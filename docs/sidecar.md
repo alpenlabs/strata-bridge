@@ -32,6 +32,8 @@ A decision controls only this node's own action. The node keeps processing every
 
 A pending deposit counts against `max_active_deposits`. Nothing is asked while safe harbour is active: the safe-harbour scan aborts pending deposits.
 
+`Skipped` also covers a request refused under the deposit cap. The monitoring RPC reports `Deposit skipped` for either cause; structured bridge logs record `sidecar_declined` or `deposit_cap_reached` when the skip is applied. The persisted state does not contain a skip reason.
+
 ## Withdrawals, end to end
 
 1. ASM assigns a withdrawal to this node. The deposit state machine emits the payment duty (`FulfillWithdrawalRequest`) whenever ASM re-delivers the assignment (in practice every buried block) and on every retry tick.
