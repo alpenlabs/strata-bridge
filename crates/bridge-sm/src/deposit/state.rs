@@ -4,7 +4,7 @@
 //! with respect to the multisig. Each state represents a specific point in the process
 //! of handling a deposit, from the initial request to the final spend.
 
-use std::{collections::BTreeMap, fmt::Display};
+use std::{collections::BTreeMap, fmt::Display, sync::Arc};
 
 use bitcoin::{Transaction, Txid};
 use bitcoin_bosd::Descriptor;
@@ -16,7 +16,7 @@ use strata_bridge_tx_graph::transactions::{
     prelude::{CooperativePayoutTx, SweepTx},
 };
 
-use crate::graph::context::GraphSMCtx;
+use crate::graph::{config::GraphSMCfg, context::GraphSMCtx};
 
 /// The state of a Deposit.
 ///
@@ -226,12 +226,9 @@ pub enum DepositState {
         deposit_transaction: DepositTx,
         /// Latest observed Bitcoin height; observation continues while no decision is available.
         last_block_height: BitcoinBlockHeight,
-        /// Original covenant/stake bindings, retained while the decision is pending and across
-        /// restart.
-        ///
-        /// Persisted in the deposit row. A change to how [`GraphSMCtx`] encodes must migrate these
-        /// rows as well as the graph rows that already store it.
-        graph_contexts: Vec<GraphSMCtx>,
+        /// Original covenant/stake bindings and graph configuration, retained across restart.
+        /// The configuration includes the stake amount of each binding at registration.
+        graph_contexts: Vec<(GraphSMCtx, Arc<GraphSMCfg>)>,
     },
     /// Reserved terminal variant from the initial sidecar draft. New sidecar declines use
     /// [`Self::Skipped`]. Retained so persisted enum discriminants remain stable.

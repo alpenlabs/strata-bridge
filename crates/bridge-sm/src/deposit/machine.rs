@@ -29,7 +29,7 @@ use crate::{
         state::DepositState,
     },
     error_policy::soften_peer_event_error,
-    graph::context::GraphSMCtx,
+    graph::{config::GraphSMCfg, context::GraphSMCtx},
     signals::DepositSignal,
     state_machine::{SMOutput, StateMachine},
 };
@@ -169,7 +169,7 @@ impl DepositSM {
     ///
     /// Returns `None` and changes nothing unless the deposit is pending, so a late decision cannot
     /// revive a deposit that was taken back, aborted or already decided.
-    pub fn participate(&mut self) -> Option<Vec<GraphSMCtx>> {
+    pub fn participate(&mut self) -> Option<Vec<(GraphSMCtx, Arc<GraphSMCfg>)>> {
         if !matches!(self.state, DepositState::ParticipationPending { .. }) {
             return None;
         }
@@ -275,7 +275,10 @@ impl DepositSM {
     ///
     /// If the deposit is not freshly created: not in [`DepositState::Created`], or with graphs
     /// already linked.
-    pub fn into_participation_pending(self, graph_contexts: Vec<GraphSMCtx>) -> Self {
+    pub fn into_participation_pending(
+        self,
+        graph_contexts: Vec<(GraphSMCtx, Arc<GraphSMCfg>)>,
+    ) -> Self {
         let DepositState::Created {
             deposit_transaction,
             last_block_height,

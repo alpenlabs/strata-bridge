@@ -6,9 +6,7 @@ use std::collections::BTreeMap;
 use bitcoin::OutPoint;
 use strata_bridge_test_utils::bitcoin::generate_txid;
 
-use super::{
-    INITIAL_BLOCK_HEIGHT, TEST_DEPOSIT_IDX, create_sm, test_deposit_txn,
-};
+use super::{INITIAL_BLOCK_HEIGHT, TEST_DEPOSIT_IDX, create_sm, test_deposit_txn};
 use crate::{
     deposit::{
         errors::DSMError,
