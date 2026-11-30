@@ -261,7 +261,8 @@ fn fulfillment_request(
         deposit_idx,
         deadline,
         recipient_desc,
-        deposit_amount,
+        cfg,
+        ..
     }) = duty
     else {
         return None;
@@ -284,7 +285,7 @@ fn fulfillment_request(
             covenant: sm.context().covenant(),
             deadline: *deadline,
             destination: recipient_desc.clone(),
-            amount: *deposit_amount,
+            amount: cfg.deposit_amount(),
             assignee: *assignee,
             operator_fee: registry.cfg().deposit.operator_fee(),
         })
@@ -372,7 +373,7 @@ mod tests {
     use super::{testing::FixedHook, *};
     use crate::testing::{
         TEST_DEPOSIT_AMOUNT, TEST_POV_IDX, insert_deposit_activated_at, random_p2tr_desc,
-        test_empty_registry, test_safe_harbour_address,
+        test_deposit_sm_cfg, test_empty_registry, test_safe_harbour_address,
     };
 
     const DEADLINE: BitcoinBlockHeight = 1_000;
@@ -408,7 +409,8 @@ mod tests {
             deposit_idx: 0,
             deadline,
             recipient_desc: recipient.clone(),
-            deposit_amount: TEST_DEPOSIT_AMOUNT,
+            watchtowers: BTreeSet::new(),
+            cfg: test_deposit_sm_cfg(),
         })
     }
 
