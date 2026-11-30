@@ -215,10 +215,9 @@ pub enum DepositState {
         /// The partial signatures, indexed by operator, for signing the sweep transaction.
         sweep_partials: BTreeMap<OperatorIdx, PartialSignature>,
     },
-    /// This represents the terminal state for a deposit request this node declined to take part
-    /// in because its deposit cap was reached. The request is registered so the deposit index
-    /// stays aligned across operators, but no graph is generated and nothing is signed; the
-    /// depositor takes the request back after the recovery delay.
+    /// Terminal state for a deposit request skipped at the cap or declined by the sidecar.
+    /// The request is registered so its index stays aligned across operators. No graph is
+    /// generated and nothing is signed; the depositor can take it back after the recovery delay.
     Skipped,
     /// Registered request awaiting the sidecar hook's participation decision. No graphs or
     /// signatures exist. Appended to preserve the postcard discriminants of existing states.
@@ -234,9 +233,8 @@ pub enum DepositState {
         /// rows as well as the graph rows that already store it.
         graph_contexts: Vec<GraphSMCtx>,
     },
-    /// Terminal: the sidecar hook declined this node's participation in the deposit. Like
-    /// [`Self::Skipped`], the deposit index stays allocated and nothing is signed, but the reason
-    /// is the hook's decision, not the deposit cap.
+    /// Reserved terminal variant from the initial sidecar draft. New sidecar declines use
+    /// [`Self::Skipped`]. Retained so persisted enum discriminants remain stable.
     ParticipationDeclined,
 }
 

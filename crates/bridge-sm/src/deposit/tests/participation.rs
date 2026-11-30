@@ -106,7 +106,7 @@ fn declining_retains_context_and_cannot_be_reopened() {
     let context = sm.context().clone();
     assert!(sm.decline_participation());
     assert_eq!(sm.context(), &context);
-    assert_eq!(sm.state(), &DepositState::ParticipationDeclined);
+    assert_eq!(sm.state(), &DepositState::Skipped);
     assert!(sm.participate().is_none());
     assert!(
         !sm.decline_participation(),

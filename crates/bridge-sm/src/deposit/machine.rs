@@ -178,7 +178,7 @@ impl DepositSM {
             deposit_transaction,
             last_block_height,
             graph_contexts,
-        } = std::mem::replace(&mut self.state, DepositState::ParticipationDeclined)
+        } = std::mem::replace(&mut self.state, DepositState::Skipped)
         else {
             unreachable!("checked above that the deposit is pending");
         };
@@ -188,14 +188,14 @@ impl DepositSM {
 
     /// Declines a deposit held in [`DepositState::ParticipationPending`].
     ///
-    /// The state becomes the terminal [`DepositState::ParticipationDeclined`]: the deposit index
+    /// The state becomes the terminal [`DepositState::Skipped`]: the deposit index
     /// stays allocated and nothing is ever signed for it. Returns whether the state changed; a
     /// late decision leaves any other state alone.
     pub fn decline_participation(&mut self) -> bool {
         if !matches!(self.state, DepositState::ParticipationPending { .. }) {
             return false;
         }
-        self.state = DepositState::ParticipationDeclined;
+        self.state = DepositState::Skipped;
         true
     }
 

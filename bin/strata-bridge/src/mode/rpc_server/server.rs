@@ -343,7 +343,7 @@ impl StrataBridgeMonitoringApiServer for BridgeRpc {
                 reason: "Participation declined".to_string(),
             },
             DepositState::Skipped => RpcDepositStatus::Failed {
-                reason: "Deposit cap reached".to_string(),
+                reason: "Deposit skipped".to_string(),
             },
             DepositState::Deposited { .. }
             | DepositState::Assigned { .. }
