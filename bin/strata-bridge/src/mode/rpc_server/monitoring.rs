@@ -232,8 +232,7 @@ pub(super) const fn withdrawal_status(deposit_state: &DepositState) -> Option<Rp
             ..
         }
         | DepositState::Aborted
-        | DepositState::Skipped
-        | DepositState::ParticipationDeclined => None,
+        | DepositState::Skipped => None,
     }
 }
 

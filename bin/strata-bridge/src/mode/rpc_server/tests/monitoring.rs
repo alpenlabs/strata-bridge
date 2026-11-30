@@ -407,11 +407,6 @@ fn bridge_duties_for_deposit_reports_each_deposit_state() {
             no_duties.clone(),
         ),
         (
-            "ParticipationDeclined",
-            DepositState::ParticipationDeclined,
-            no_duties.clone(),
-        ),
-        (
             "Created",
             DepositState::Created {
                 deposit_transaction: test_deposit_tx(),
@@ -687,7 +682,6 @@ fn withdrawal_status_reports_each_deposit_state() {
                 graph_contexts: vec![],
             },
         ),
-        ("ParticipationDeclined", DepositState::ParticipationDeclined),
         (
             "Created",
             DepositState::Created {

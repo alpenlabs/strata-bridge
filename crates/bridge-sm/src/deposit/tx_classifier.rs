@@ -95,7 +95,7 @@ impl TxClassifier for DepositSM {
             // terminal states expect no txs
             DepositState::Spent { .. } => None,
             DepositState::Aborted => None,
-            DepositState::Skipped | DepositState::ParticipationDeclined => None,
+            DepositState::Skipped => None,
         }
     }
 }

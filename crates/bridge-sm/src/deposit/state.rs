@@ -230,9 +230,6 @@ pub enum DepositState {
         /// The configuration includes the stake amount of each binding at registration.
         graph_contexts: Vec<(GraphSMCtx, Arc<GraphSMCfg>)>,
     },
-    /// Reserved terminal variant from the initial sidecar draft. New sidecar declines use
-    /// [`Self::Skipped`]. Retained so persisted enum discriminants remain stable.
-    ParticipationDeclined,
 }
 
 impl Display for DepositState {
@@ -254,7 +251,6 @@ impl Display for DepositState {
             DepositState::Aborted => "Aborted".to_string(),
             DepositState::Skipped => "Skipped".to_string(),
             DepositState::ParticipationPending { .. } => "ParticipationPending".to_string(),
-            DepositState::ParticipationDeclined => "ParticipationDeclined".to_string(),
         };
         write!(f, "{}", display_str)
     }
@@ -328,10 +324,7 @@ impl DepositState {
                 last_block_height: block_height,
                 ..
             } => Some(block_height),
-            DepositState::Spent { .. }
-            | DepositState::Aborted
-            | DepositState::Skipped
-            | DepositState::ParticipationDeclined => {
+            DepositState::Spent { .. } | DepositState::Aborted | DepositState::Skipped => {
                 // Terminal states do not track block height
                 None
             }

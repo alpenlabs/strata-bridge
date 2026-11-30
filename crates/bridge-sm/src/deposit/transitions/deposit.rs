@@ -30,10 +30,7 @@ impl DepositSM {
         &mut self,
         takeback: UserTakeBackEvent,
     ) -> Result<SMOutput<DepositDuty, DepositSignal>, DSMError> {
-        if matches!(
-            self.state(),
-            DepositState::Aborted | DepositState::Skipped | DepositState::ParticipationDeclined
-        ) {
+        if matches!(self.state(), DepositState::Aborted | DepositState::Skipped) {
             return Err(DSMError::duplicate(self.state().clone(), takeback.into()));
         }
 
@@ -174,13 +171,12 @@ impl DepositSM {
                         Ok(DSMOutput::new())
                     }
 
-                    // An abort can preempt graph generation, and a skipped, pending or declined
+                    // An abort can preempt graph generation, and a skipped or pending
                     // deposit never starts it; drop late links rather than escalate
                     // (GraphMessage is not softened).
                     DepositState::Aborted
                     | DepositState::Skipped
-                    | DepositState::ParticipationPending { .. }
-                    | DepositState::ParticipationDeclined => Err(DSMError::rejected(
+                    | DepositState::ParticipationPending { .. } => Err(DSMError::rejected(
                         self.state().clone(),
                         DepositEvent::GraphMessage(graph_msg),
                         "deposit has no graphs in this state; graph links are not collected",

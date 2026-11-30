@@ -85,14 +85,7 @@ impl DepositSM {
                 return Err(DSMError::rejected(
                     self.state.clone(),
                     assignment.into(),
-                    "deposit request skipped under the deposit cap",
-                ));
-            }
-            DepositState::ParticipationDeclined => {
-                return Err(DSMError::rejected(
-                    self.state.clone(),
-                    assignment.into(),
-                    "this node declined to take part in the deposit",
+                    "deposit request skipped",
                 ));
             }
 
@@ -650,7 +643,7 @@ impl DepositSM {
             | DepositState::DepositPartialsCollected { .. }
             | DepositState::Aborted
             | DepositState::Skipped
-            | DepositState::ParticipationDeclined => {
+            => {
                 return Err(DSMError::invalid_event(
                     self.state().clone(),
                     payout_confirmed.clone().into(),

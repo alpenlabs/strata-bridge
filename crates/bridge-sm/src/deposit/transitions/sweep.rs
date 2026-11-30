@@ -62,7 +62,7 @@ impl DepositSM {
 
             // The per-block scan re-emits the abort until the deposit leaves the safe window; a
             // skipped deposit never receives one and has nothing to abort.
-            DepositState::Aborted | DepositState::Skipped | DepositState::ParticipationDeclined => {
+            DepositState::Aborted | DepositState::Skipped => {
                 Err(DSMError::duplicate(self.state().clone(), abort.into()))
             }
 
@@ -147,8 +147,7 @@ impl DepositSM {
             | DepositState::DepositNoncesCollected { .. }
             | DepositState::DepositPartialsCollected { .. }
             | DepositState::Aborted
-            | DepositState::Skipped
-            | DepositState::ParticipationDeclined => {
+            | DepositState::Skipped => {
                 return Err(DSMError::invalid_event(
                     self.state().clone(),
                     sweep_request.into(),

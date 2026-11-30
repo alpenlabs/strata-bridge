@@ -9,7 +9,7 @@ mod tests {
     fn deposit_state_variant_indices_are_stable() {
         let desc = random_p2tr_desc();
 
-        let cases: [(u8, DepositState); 17] = [
+        let cases: [(u8, DepositState); 16] = [
             (
                 0,
                 DepositState::Created {
@@ -137,7 +137,6 @@ mod tests {
                     graph_contexts: vec![],
                 },
             ),
-            (16, DepositState::ParticipationDeclined),
         ];
 
         for (expected_index, state) in cases {
