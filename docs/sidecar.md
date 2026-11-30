@@ -28,7 +28,7 @@ A decision controls only this node's own action. The node keeps processing every
 4. After every committed batch, the pipeline asks the sidecar about each pending deposit. The first ask starts a call in the background.
 5. When the answer arrives, the client wakes the pipeline (`SidecarHookDecision`), which asks again and applies it:
    - `proceed`: the deposit returns to `Created` and its graphs are registered, in one causal group persisted before any duty runs;
-   - `decline`: the deposit becomes the terminal `ParticipationDeclined`.
+   - `decline`: the deposit becomes the terminal `Skipped`.
 
 A pending deposit counts against `max_active_deposits`. Nothing is asked while safe harbour is active: the safe-harbour scan aborts pending deposits.
 
@@ -104,7 +104,7 @@ The retry interval (2 s), the longest answer lifetime (300 s) and the number of 
 
 - `crates/sidecar-api`: the wire types, the request ID, the freshness rule and the JSON-RPC method.
 - `crates/sidecar-client`: the HTTP client, the in-memory answers, the background worker and wake-ups, and `SidecarHook` for `SidecarClient`.
-- `crates/bridge-sm`: the `ParticipationPending` and `ParticipationDeclined` deposit states. No sidecar dependency.
+- `crates/bridge-sm`: the `ParticipationPending` deposit state and `Skipped` decision path. No sidecar dependency.
 - `crates/orchestrator`: the `SidecarHook` trait, the `SidecarHookDecision` event, applying deposit decisions, and holding withdrawal duties. No sidecar dependency.
 - `bin/strata-bridge`: the `[sidecar]` configuration and its wiring.
 - `crates/bridge-exec`: unchanged.
