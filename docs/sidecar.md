@@ -25,21 +25,21 @@ A decision controls only this node's own action. The node keeps processing every
 1. A buried block carries a deposit request. The node registers it and allocates its deposit index exactly as without a sidecar.
 2. With a sidecar attached, the deposit enters `ParticipationPending`. It keeps the unsigned deposit transaction and the stake bindings of that block, so a late approval cannot bind it to a newer covenant or stake.
 3. While pending, the deposit still processes new blocks, a takeback by the depositor and a safe-harbour abort. Peer messages for it are rejected and recovered through nags once the node takes part.
-4. After every committed batch, the pipeline asks the sidecar about each pending deposit. The first ask starts a call in the background.
+4. The mux selects a sidecar poll after higher-priority observations. The pipeline then asks about each pending deposit. Startup, buried blocks, retry ticks and client wakeups make a poll eligible. The first ask starts a call in the background.
 5. When the answer arrives, the client wakes the pipeline (`SidecarHookDecision`), which asks again and applies it:
    - `proceed`: the deposit returns to `Created` and its graphs are registered, in one causal group persisted before any duty runs;
    - `decline`: the deposit becomes the terminal `Skipped`.
 
 A pending deposit counts against `max_active_deposits`. Nothing is asked while safe harbour is active: the safe-harbour scan aborts pending deposits.
 
-`Skipped` also covers a request refused under the deposit cap. The monitoring RPC reports `Deposit skipped` for either cause; structured bridge logs record `sidecar_declined` or `deposit_cap_reached` when the skip is applied. The persisted state does not contain a skip reason.
+`Skipped` also covers a request refused under the deposit cap. The skip reason is persisted. The monitoring RPC reports `Deposit cap reached` for a cap refusal and `Deposit skipped` for a sidecar decline, including after restart. Structured logs record `deposit_cap_reached` and `sidecar_declined`, respectively.
 
 ## Withdrawals, end to end
 
 1. ASM assigns a withdrawal to this node. The deposit state machine emits the payment duty (`FulfillWithdrawalRequest`) whenever ASM re-delivers the assignment (in practice every buried block) and on every retry tick.
 2. Before dispatch, the pipeline checks that the duty still matches the deposit's assignment (this node, the same deadline and destination). A duty that does not match is dropped, never paid.
 3. If the sidecar approves the exact request, the duty is dispatched. Otherwise it is held in memory and dispatched once the sidecar approves it.
-4. **A payment this node already funded is not held.** The executor records its funding inputs before it signs. When such a record exists, the duty passes without asking, so the executor can resume fee bumps for a payment that is already public, for example after a restart.
+4. **A payment this node already funded is not held.** The executor records its funding inputs before it signs. The record is keyed by deposit index. For a current duty, the executor continues spending those same reserved inputs to the original recipient and amount, including after restart. A later assignment back to this operator can have a new deadline. The funding record identifies the payment, and stores no assignment deadline.
 5. Under safe harbour nothing is asked or held; the dispatcher suppresses withdrawal duties as before.
 
 ## The wire

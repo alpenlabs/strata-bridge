@@ -108,7 +108,8 @@ mod tests {
             loop {
                 wakeups.recv().await.expect("wake-up channel open");
                 if client.deposit_participation(&deposit).is_some()
-                    && client.withdrawal_fulfillment(&withdrawal).is_some()
+                    && client.withdrawal_fulfillment(&withdrawal)
+                        == Some(FulfillmentDecision::Fulfill)
                 {
                     break;
                 }
@@ -122,8 +123,20 @@ mod tests {
         );
         assert_eq!(
             client.withdrawal_fulfillment(&withdrawal),
-            Some(FulfillmentDecision::Fulfill)
+            None,
+            "a second dispatch must wait for another withdrawal assessment"
         );
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                wakeups.recv().await.unwrap();
+                if client.withdrawal_fulfillment(&withdrawal) == Some(FulfillmentDecision::Fulfill)
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("a fresh assessment authorizes the second dispatch");
         server.abort();
     }
 

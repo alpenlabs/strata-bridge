@@ -321,7 +321,24 @@ impl SidecarClient {
             && self.shared.usable(result, &request)
             && result.decision != Decision::Defer
         {
-            return result.decision;
+            let decision = result.decision;
+            if decision == Decision::Proceed
+                && matches!(
+                    request.action,
+                    strata_bridge_sidecar_api::Action::WithdrawalRequest { .. }
+                )
+            {
+                // Consume under the cache lock: a second dispatch needs a new assessment.
+                record.assessment = None;
+                if let Some(delay) = record.retry_at.checked_duration_since(Instant::now()) {
+                    let shared = self.shared.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(delay).await;
+                        shared.wake();
+                    });
+                }
+            }
+            return decision;
         }
         if record.in_flight || Instant::now() < record.retry_at {
             return Decision::Defer;
