@@ -183,8 +183,8 @@ impl<'a> Applicator<'a> {
                 info!(%deposit_idx, "sidecar hook approved participation in the deposit");
                 self.tracker.record(SMId::Deposit(deposit_idx));
                 let height = height.expect("a pending deposit tracks its block height");
-                for graph_context in graph_contexts {
-                    let (graph, duty) = GraphSM::new(graph_context, height);
+                for (graph_context, graph_cfg) in graph_contexts {
+                    let (graph, duty) = GraphSM::new(graph_cfg, graph_context, height);
                     self.insert_graph(graph.context().graph_idx(), graph)?;
                     if let Some(duty) = duty {
                         self.duties.push(duty.into());

@@ -585,7 +585,7 @@ mod covenant_storage_tests {
         insert_deposit_with_graphs(&mut originals, 7);
         let graph_contexts: Vec<_> = originals
             .graphs()
-            .map(|(_, graph)| graph.context().clone())
+            .map(|(_, graph)| (graph.context().clone(), graph.cfg().clone()))
             .collect();
         let held = originals
             .get_deposit(&7)
@@ -627,13 +627,17 @@ mod covenant_storage_tests {
             recovered.get_deposit(&7).unwrap().state(),
             DepositState::Created { .. }
         ));
-        for graph_context in graph_contexts {
+        for (graph_context, graph_cfg) in graph_contexts {
             assert_eq!(
                 recovered
                     .get_graph(&graph_context.graph_idx)
                     .unwrap()
                     .context(),
                 &graph_context
+            );
+            assert_eq!(
+                recovered.get_graph(&graph_context.graph_idx).unwrap().cfg(),
+                &graph_cfg
             );
         }
         drop(persister);

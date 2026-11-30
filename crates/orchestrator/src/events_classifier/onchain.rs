@@ -831,7 +831,7 @@ mod tests {
             registry.get_deposit(&0).unwrap().state(),
             DepositState::Created { .. }
         ));
-        for graph_context in &graph_contexts {
+        for (graph_context, graph_cfg) in &graph_contexts {
             assert_eq!(
                 registry
                     .get_graph(&graph_context.graph_idx)
@@ -839,6 +839,10 @@ mod tests {
                     .context(),
                 graph_context,
                 "each graph is built from the bindings frozen at registration"
+            );
+            assert_eq!(
+                registry.get_graph(&graph_context.graph_idx).unwrap().cfg(),
+                graph_cfg
             );
         }
         assert!(
