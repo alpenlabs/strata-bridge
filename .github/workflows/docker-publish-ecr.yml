@@ -32,8 +32,11 @@ env:
 permissions:
   contents: read
 
+# One publish at a time, whatever ref was dispatched: two refs pointing at the
+# same commit resolve to the same tag, and the write-once check is
+# check-then-push.
 concurrency:
-  group: docker-publish-ecr-${{ inputs.ref || github.ref }}
+  group: docker-publish-ecr
   cancel-in-progress: false
 
 jobs:
@@ -343,6 +346,45 @@ jobs:
           sarif_category: bridge-ecr-${{ matrix.component }}
           artifact_name: trivy-${{ matrix.component }}-${{ needs.plan.outputs.image_tag }}
           trivyignores: .trivyignore.yaml
+
+      # ECR Public has no tag immutability, and a rebuild is not byte-identical,
+      # so re-pushing would silently move a tag that deployments pin. Short-SHA
+      # tags are therefore write-once. The lookup uses the anonymous registry
+      # API, so it needs no AWS permissions, and it runs before either push.
+      - name: Refuse to overwrite a published ${{ matrix.display_name }} tag
+        env:
+          IMAGE_TAG: ${{ needs.plan.outputs.image_tag }}
+          PUBLIC_REPOSITORY: ${{ matrix.public_repository }}
+        run: |
+          set -euo pipefail
+          repo="${PUBLIC_ECR_NAMESPACE}/${PUBLIC_REPOSITORY}"
+          public_image_ref="${PUBLIC_ECR_REGISTRY}/${repo}:${IMAGE_TAG}"
+          token="$(curl -fsS --retry 3 \
+            "https://${PUBLIC_ECR_REGISTRY}/token/?scope=repository:${repo}:pull" \
+            | jq -r '.token // empty')"
+          if [[ -z "${token}" ]]; then
+            echo "::error::could not get an anonymous pull token for ${repo}"
+            exit 1
+          fi
+          headers="$(mktemp)"
+          status="$(curl -sS --retry 3 -o /dev/null -D "${headers}" -w '%{http_code}' --head \
+            -H "Authorization: Bearer ${token}" \
+            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
+            "https://${PUBLIC_ECR_REGISTRY}/v2/${repo}/manifests/${IMAGE_TAG}")"
+          case "${status}" in
+            404)
+              echo "${public_image_ref} is not published yet"
+              ;;
+            200)
+              existing="$(awk -F': ' 'tolower($1) == "docker-content-digest" { print $2 }' "${headers}" | tr -d '\r')"
+              echo "::error::${public_image_ref} is already published (${existing:-unknown digest}); publish a new commit instead of rebuilding this one"
+              exit 1
+              ;;
+            *)
+              echo "::error::could not check whether ${public_image_ref} exists (HTTP ${status})"
+              exit 1
+              ;;
+          esac
 
       # Push only reaches this step if the hard gate scan above passed.
       - name: Tag and push ${{ matrix.display_name }}
