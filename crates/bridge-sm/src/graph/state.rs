@@ -540,10 +540,10 @@ pub enum GraphState {
         /// The txid of the claim transaction associated with this reimbursement path.
         claim_txid: Txid,
 
-        /// The txid of the contest transaction spent by the slash.
+        /// The txid of the contest transaction spent by the slash, if recorded.
         // NOTE: (@krsnapaudel) this field is required purely for monitoring/introspection
         // purposes.
-        contest_txid: Txid,
+        contest_txid: Option<Txid>,
 
         /// The txid of the slash transaction.
         slash_txid: Txid,

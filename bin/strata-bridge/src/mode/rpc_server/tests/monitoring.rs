@@ -1197,12 +1197,12 @@ fn reimbursement_status_reports_each_graph_state() {
             "Slashed",
             GraphState::Slashed {
                 claim_txid,
-                contest_txid: graph_summary.contest,
+                contest_txid: Some(graph_summary.contest),
                 slash_txid: graph_summary.slash,
             },
             RpcReimbursementStatus::Slashed {
                 claim_txid,
-                contest_txid: graph_summary.contest,
+                contest_txid: Some(graph_summary.contest),
                 slash_txid: graph_summary.slash,
             },
         ),

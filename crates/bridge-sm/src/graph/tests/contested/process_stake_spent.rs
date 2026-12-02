@@ -350,7 +350,7 @@ fn direct_slash_records_contest_txid_and_roundtrips() {
     assert!(output.signals.is_empty());
     let expected = GraphState::Slashed {
         claim_txid: summary.claim,
-        contest_txid: summary.contest,
+        contest_txid: Some(summary.contest),
         slash_txid: summary.slash,
     };
     assert_eq!(sm.state, expected);

@@ -81,8 +81,8 @@ pub enum RpcReimbursementStatus {
         /// Transaction ID of the slashed reimbursement claim transaction.
         claim_txid: Txid,
 
-        /// Transaction ID of the contest transaction.
-        contest_txid: Txid,
+        /// Transaction ID of the contest transaction, if recorded.
+        contest_txid: Option<Txid>,
 
         /// Transaction ID of the slash transaction.
         slash_txid: Txid,

@@ -2698,7 +2698,7 @@ mod recovery_height_tests {
         for sm in registry.graphs.values_mut() {
             sm.state = GraphState::Slashed {
                 claim_txid: Txid::from_byte_array([1; 32]),
-                contest_txid: Txid::from_byte_array([2; 32]),
+                contest_txid: Some(Txid::from_byte_array([2; 32])),
                 slash_txid: Txid::from_byte_array([3; 32]),
             };
         }

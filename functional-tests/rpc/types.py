@@ -179,7 +179,7 @@ class RpcReimbursementStatusSlashed:
     """Operator was slashed for this reimbursement claim."""
 
     claim_txid: str
-    contest_txid: str
+    contest_txid: str | None
     slash_txid: str
     status: str = field(init=False, default="slashed")
 

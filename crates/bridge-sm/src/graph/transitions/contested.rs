@@ -572,7 +572,7 @@ impl GraphSM {
                     .state
                     .claim_txid()
                     .expect("slashing states must have a claim txid"),
-                contest_txid,
+                contest_txid: Some(contest_txid),
                 slash_txid: spend_txid,
             };
             return Ok(GSMOutput::new());
