@@ -55,6 +55,9 @@ pub enum Codec {
 /// Strict check of one stored row, given its full key and value bytes.
 pub type RowCheck = fn(&Directories, &[u8], &[u8]) -> Result<(), RowError>;
 
+/// Strict check of one stored value, given its bytes.
+pub type ValueCheck = fn(&[u8]) -> Result<(), RowError>;
+
 /// A table stored in its own subspace.
 #[derive(Debug, Clone, Copy)]
 pub struct Table {
@@ -66,6 +69,8 @@ pub struct Table {
     pub dir: fn(&Directories) -> &DirectorySubspace,
     /// Checks one stored row with [`check_row`].
     pub check_row: RowCheck,
+    /// Checks one stored value on its own with [`check_value`].
+    pub check_value: ValueCheck,
 }
 
 /// Every table the bridge stores, in directory setup order.
@@ -75,54 +80,63 @@ pub const TABLES: [Table; 9] = [
         codec: Codec::Raw,
         dir: |dirs| &dirs.signatures,
         check_row: check_row::<SignatureRowSpec>,
+        check_value: check_value::<SignatureRowSpec>,
     },
     Table {
         subspace: SubSpaceId::Deposits,
         codec: Codec::Postcard,
         dir: |dirs| &dirs.deposits,
         check_row: check_row::<DepositStateRowSpec>,
+        check_value: check_value::<DepositStateRowSpec>,
     },
     Table {
         subspace: SubSpaceId::Graphs,
         codec: Codec::Postcard,
         dir: |dirs| &dirs.graphs,
         check_row: check_row::<GraphStateRowSpec>,
+        check_value: check_value::<GraphStateRowSpec>,
     },
     Table {
         subspace: SubSpaceId::Stakes,
         codec: Codec::Postcard,
         dir: |dirs| &dirs.stakes,
         check_row: check_row::<StakeStateRowSpec>,
+        check_value: check_value::<StakeStateRowSpec>,
     },
     Table {
         subspace: SubSpaceId::ClaimFundingReservations,
         codec: Codec::Consensus,
         dir: |dirs| &dirs.claim_funding_reservations,
         check_row: check_row::<ClaimFundingReservationRowSpec>,
+        check_value: check_value::<ClaimFundingReservationRowSpec>,
     },
     Table {
         subspace: SubSpaceId::StakeFundingReservations,
         codec: Codec::Consensus,
         dir: |dirs| &dirs.stake_funding_reservations,
         check_row: check_row::<StakeFundingReservationRowSpec>,
+        check_value: check_value::<StakeFundingReservationRowSpec>,
     },
     Table {
         subspace: SubSpaceId::FulfillmentFunds,
         codec: Codec::Consensus,
         dir: |dirs| &dirs.fulfillment_funds,
         check_row: check_row::<WithdrawalFundingRowSpec>,
+        check_value: check_value::<WithdrawalFundingRowSpec>,
     },
     Table {
         subspace: SubSpaceId::OperatorSet,
         codec: Codec::Postcard,
         dir: |dirs| &dirs.operator_set,
         check_row: check_row::<OperatorSetRowSpec>,
+        check_value: check_value::<OperatorSetRowSpec>,
     },
     Table {
         subspace: SubSpaceId::SafeHarbour,
         codec: Codec::Postcard,
         dir: |dirs| &dirs.safe_harbour,
         check_row: check_row::<SafeHarbourRowSpec>,
+        check_value: check_value::<SafeHarbourRowSpec>,
     },
 ];
 
@@ -180,6 +194,11 @@ pub fn check_row<RS: KVRowSpec>(
     if repacked.as_ref() != key {
         return Err(RowError::KeyNotCanonical);
     }
+    decode_value_strict::<RS::Value>(value).map(|_| ())
+}
+
+/// Strictly checks one stored value of `RS` with [`decode_value_strict`].
+pub fn check_value<RS: KVRowSpec>(value: &[u8]) -> Result<(), RowError> {
     decode_value_strict::<RS::Value>(value).map(|_| ())
 }
 
