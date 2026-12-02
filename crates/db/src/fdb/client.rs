@@ -815,8 +815,8 @@ mod tests {
         let opened = client
             .db
             .run(|trx, _| {
-                let root = root.clone();
-                async move { Ok(Directories::open(&trx, &[root]).await) }
+                let path = client.path.clone();
+                async move { Ok(Directories::open(&trx, &path).await) }
             })
             .await
             .unwrap()

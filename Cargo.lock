@@ -12396,13 +12396,19 @@ name = "strata-bridge-db-migrations"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bitcoin",
+ "bitcoin-bosd 0.14.0",
  "foundationdb",
+ "musig2",
  "postcard",
  "serde",
  "sha2 0.10.9",
  "strata-bridge-db",
+ "strata-bridge-primitives",
  "strata-bridge-sm",
+ "strata-bridge-tx-graph",
  "tokio",
+ "zkaleido",
 ]
 
 [[package]]

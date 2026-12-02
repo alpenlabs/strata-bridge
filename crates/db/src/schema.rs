@@ -26,7 +26,7 @@ use crate::fdb::{
 };
 
 /// Version of the stored layout this build reads and writes.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// Directory path holding the data of schema `version` under the configured `root`.
 ///

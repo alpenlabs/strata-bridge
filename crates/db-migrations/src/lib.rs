@@ -8,6 +8,7 @@
 mod digest;
 mod runner;
 mod step;
+mod v1_to_v2;
 
 pub use digest::digest_rows;
 pub use runner::{
@@ -261,5 +262,65 @@ mod tests {
             source.fence().await.unwrap().is_none(),
             "nothing was sealed"
         );
+    }
+
+    /// The v1 golden rows, written as a node did before version records existed.
+    async fn seed_unversioned_v1(config: &Config) -> (FdbClient, u64) {
+        let source = FdbClient::create_version(config.clone(), 1).await.unwrap();
+        let seeded = write_golden_rows(&source, 1).await;
+        (source, seeded)
+    }
+
+    #[tokio::test]
+    async fn v1_data_is_checked_then_migrated_by_the_registered_steps() {
+        let config = test_config("test-migrate-v1");
+        let _guard = boot_network(&config).unwrap();
+        let (source, seeded) = seed_unversioned_v1(&config).await;
+
+        let checks = check_version(&source, 1, STEPS).await.unwrap();
+        assert_eq!(checks.iter().map(|check| check.rows).sum::<u64>(), seeded);
+        assert!(checks.iter().all(|check| check.failures.is_empty()));
+
+        let err = migrate(&config, STEPS, true).await.unwrap_err();
+        assert!(err.to_string().contains("init --adopt --write"), "{err}");
+
+        source
+            .set_schema_record(SchemaRecord {
+                version: 1,
+                migrated_from: None,
+                written_by: "test".to_string(),
+            })
+            .await
+            .unwrap();
+        let Outcome::Applied(applied) = migrate(&config, STEPS, true).await.unwrap() else {
+            panic!("a write migrates");
+        };
+        assert_eq!((applied.source, applied.target), (1, SCHEMA_VERSION));
+        assert_eq!(written(&applied), seeded);
+        let current = FdbClient::open_existing(config.clone()).await.unwrap();
+        assert_eq!(current.check_schema().await.unwrap().migrated_from, Some(1));
+    }
+
+    #[tokio::test]
+    async fn checking_a_version_lists_the_rows_that_do_not_migrate() {
+        let config = test_config("test-check-v1");
+        let _guard = boot_network(&config).unwrap();
+        let (source, _) = seed_unversioned_v1(&config).await;
+        let deposits = TABLES
+            .iter()
+            .find(|entry| entry.subspace == SubSpaceId::Deposits)
+            .unwrap();
+        let mut bad = (deposits.dir)(source.dirs()).bytes().to_vec();
+        bad.extend(pack(&(999u32,)));
+        source.write_raw_rows(&[(bad, vec![0xff])]).await.unwrap();
+
+        let checks = check_version(&source, 1, STEPS).await.unwrap();
+        let failing: Vec<_> = checks
+            .iter()
+            .filter(|check| !check.failures.is_empty())
+            .collect();
+        assert_eq!(failing.len(), 1);
+        assert_eq!(failing[0].table, "deposits");
+        assert_eq!(failing[0].failures.len(), 1);
     }
 }

@@ -8,7 +8,7 @@ use std::{fs, path::PathBuf};
 
 /// Directory of the schema version being recorded. Keep in step with `SCHEMA_VERSION` in the
 /// db crate: after a version bump, record the new version's rows before the old ones change.
-const GOLDEN_SCHEMA_DIR: &str = "v1";
+const GOLDEN_SCHEMA_DIR: &str = "v2";
 
 /// Writes `bytes` as the golden row `name` of `table`, unless that row was already recorded.
 pub(crate) fn record_golden_row(table: &str, name: &str, bytes: &[u8]) {

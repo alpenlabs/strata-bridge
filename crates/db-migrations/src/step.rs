@@ -38,7 +38,7 @@ pub trait Step: Send + Sync {
 
 /// Every migration step this build ships, in version order. A build at schema version N
 /// carries the steps from each supported older version up to N.
-pub const STEPS: &[&dyn Step] = &[];
+pub const STEPS: &[&dyn Step] = &[&crate::v1_to_v2::V1ToV2];
 
 /// Selects the contiguous chain of steps from `source` to `target`.
 pub(crate) fn chain<'a>(

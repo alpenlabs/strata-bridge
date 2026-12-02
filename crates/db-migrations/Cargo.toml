@@ -8,13 +8,19 @@ workspace = true
 
 [dependencies]
 strata-bridge-db.workspace = true
+strata-bridge-primitives.workspace = true
 strata-bridge-sm.workspace = true
+strata-bridge-tx-graph.workspace = true
 
 anyhow.workspace = true
+bitcoin.workspace = true
+bitcoin-bosd.workspace = true
 foundationdb.workspace = true
+musig2.workspace = true
 postcard.workspace = true
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 sha2.workspace = true
+zkaleido.workspace = true
 
 [dev-dependencies]
 tokio.workspace = true
