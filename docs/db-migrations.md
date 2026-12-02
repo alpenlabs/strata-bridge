@@ -75,7 +75,7 @@ When it fails:
    gets its own `vN` directory beneath it.
 2. Add the migration step from the previous version to
    [`crates/db-migrations`](../crates/db-migrations/src/step.rs) and list it in
-   `registered_steps`. The step decodes rows with frozen copies of the previous version's types
+   `STEPS`. The step decodes rows with frozen copies of the previous version's types
    (the current types are what changed), converts them, and must be deterministic. A step must
    never change a value already committed in a signed transaction.
 3. Record the new version's golden rows. Update `GOLDEN_SCHEMA_DIR` in

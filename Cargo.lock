@@ -12412,7 +12412,6 @@ dependencies = [
  "bitcoin-bosd 0.14.0",
  "clap",
  "foundationdb",
- "hex",
  "serde",
  "serde_json",
  "strata-asm-bridge-types 0.6.0",

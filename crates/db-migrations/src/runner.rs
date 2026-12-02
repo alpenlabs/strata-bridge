@@ -1,6 +1,6 @@
 //! Copying stored data forward to this build's schema version.
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Result, anyhow, bail};
 use serde::Serialize;
 use strata_bridge_db::{
     fdb::{
@@ -14,7 +14,7 @@ use strata_bridge_db::{
 
 use crate::{
     digest::digest_rows,
-    step::{Step, chain},
+    step::{MigratedRow, Step, chain},
 };
 
 /// Rows written per transaction, matching the page size of the reads.
@@ -93,7 +93,7 @@ pub async fn migrate(config: &Config, steps: &[&dyn Step], write: bool) -> Resul
         .ok_or_else(|| {
             anyhow!(
                 "schema v{source} has no version record: record it with \
-                 \"strata-bridge-dbtool init --adopt --write\" using the release that wrote it"
+                 \"strata-bridge-dbtool init --adopt --write\" first"
             )
         })?;
     if record.version != source {
@@ -245,6 +245,78 @@ pub async fn prune(config: &Config, version: u32, write: bool) -> Result<String>
 /// A migrated row: table, key without its subspace prefix, and value at the target schema.
 type Row = (SubSpaceId, Vec<u8>, Vec<u8>);
 
+/// One table's rows at an older schema version, checked by migrating each.
+#[derive(Debug)]
+pub struct TableCheck {
+    /// Table name.
+    pub table: &'static str,
+    /// Rows stored.
+    pub rows: u64,
+    /// Rows that do not migrate, as hex key and reason, in key order.
+    pub failures: Vec<(String, String)>,
+}
+
+/// Checks every row stored at schema `version` strictly once converted through `steps` to
+/// [`SCHEMA_VERSION`], writing nothing.
+pub async fn check_version(
+    source: &FdbClient,
+    version: u32,
+    steps: &[&dyn Step],
+) -> Result<Vec<TableCheck>> {
+    let chain = chain(steps, version, SCHEMA_VERSION).map_err(|err| anyhow!("{err}"))?;
+    let mut checks = Vec::with_capacity(TABLES.len());
+    for table in TABLES {
+        let name: &'static str = table.subspace.into();
+        let prefix = (table.dir)(source.dirs()).bytes().to_vec();
+        let mut check = TableCheck {
+            table: name,
+            rows: 0,
+            failures: Vec::new(),
+        };
+        source
+            .for_each_raw_row(table.dir, |key, value| {
+                check.rows += 1;
+                let result =
+                    convert_row(table.subspace, &prefix, key, value, &chain).and_then(|row| {
+                        let Some((suffix, value)) = row else {
+                            return Ok(());
+                        };
+                        let key = [prefix.as_slice(), &suffix].concat();
+                        (table.check_row)(source.dirs(), &key, &value)
+                            .map_err(|err| err.to_string())
+                    });
+                if let Err(err) = result {
+                    check.failures.push((hex(key), err));
+                }
+            })
+            .await
+            .map_err(|err| anyhow!("failed to read {name}: {err:?}"))?;
+        checks.push(check);
+    }
+    Ok(checks)
+}
+
+/// Converts one stored row through `chain`.
+fn convert_row(
+    table: SubSpaceId,
+    prefix: &[u8],
+    key: &[u8],
+    value: &[u8],
+    chain: &[&dyn Step],
+) -> Result<MigratedRow, String> {
+    let suffix = key
+        .strip_prefix(prefix)
+        .ok_or_else(|| "row outside its subspace".to_string())?;
+    let mut row = Some((suffix.to_vec(), value.to_vec()));
+    for step in chain {
+        let Some((key, value)) = row else { break };
+        row = step
+            .migrate_row(table, &key, &value)
+            .map_err(|err| err.to_string())?;
+    }
+    Ok(row)
+}
+
 /// Reads every row of `source` and converts it through `chain`, checking each result strictly
 /// against this build's types.
 async fn convert(source: &FdbClient, chain: &[&dyn Step]) -> Result<(Vec<Row>, Vec<TableCount>)> {
@@ -267,18 +339,9 @@ async fn convert(source: &FdbClient, chain: &[&dyn Step]) -> Result<(Vec<Row>, V
             written: 0,
         };
         for (key, value) in raw {
-            let suffix = key
-                .strip_prefix(prefix.as_slice())
-                .with_context(|| format!("{name} row outside its subspace"))?
-                .to_vec();
-            let mut row = Some((suffix, value));
-            for step in chain {
-                let Some((key, value)) = row else { break };
-                row = step
-                    .migrate_row(table.subspace, &key, &value)
-                    .map_err(|err| anyhow!("{name} row {}: {err}", hex(&key)))?;
-            }
-            let Some((key, value)) = row else { continue };
+            let row = convert_row(table.subspace, &prefix, &key, &value, chain)
+                .map_err(|err| anyhow!("{name} row {}: {err}", hex(&key)))?;
+            let Some((suffix, value)) = row else { continue };
             (table.check_value)(&value).map_err(|err| {
                 anyhow!(
                     "{name} row {} does not match schema v{SCHEMA_VERSION} after migrating: {err}",
@@ -286,7 +349,7 @@ async fn convert(source: &FdbClient, chain: &[&dyn Step]) -> Result<(Vec<Row>, V
                 )
             })?;
             count.written += 1;
-            rows.push((table.subspace, key, value));
+            rows.push((table.subspace, suffix, value));
         }
         counts.push(count);
     }

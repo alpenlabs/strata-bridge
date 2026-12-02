@@ -38,9 +38,7 @@ pub trait Step: Send + Sync {
 
 /// Every migration step this build ships, in version order. A build at schema version N
 /// carries the steps from each supported older version up to N.
-pub fn registered_steps() -> Vec<Box<dyn Step>> {
-    Vec::new()
-}
+pub const STEPS: &[&dyn Step] = &[];
 
 /// Selects the contiguous chain of steps from `source` to `target`.
 pub(crate) fn chain<'a>(

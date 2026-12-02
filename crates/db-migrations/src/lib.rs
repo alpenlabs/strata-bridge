@@ -10,8 +10,10 @@ mod runner;
 mod step;
 
 pub use digest::digest_rows;
-pub use runner::{MigrationReport, Outcome, TableCount, migrate, prune, undo};
-pub use step::{MigratedRow, Step, StepError, registered_steps};
+pub use runner::{
+    MigrationReport, Outcome, TableCheck, TableCount, check_version, migrate, prune, undo,
+};
+pub use step::{MigratedRow, STEPS, Step, StepError};
 
 #[cfg(test)]
 mod tests {
@@ -58,10 +60,22 @@ mod tests {
         }
     }
 
-    fn golden_rows(table: &str) -> Vec<Vec<u8>> {
+    fn test_config(name: &str) -> Config {
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        Config {
+            root_directory: format!("{name}-{suffix}"),
+            ..Default::default()
+        }
+    }
+
+    /// The golden rows of `table` recorded at schema `version`, with their file stems.
+    pub(crate) fn golden_rows(version: u32, table: &str) -> Vec<(String, Vec<u8>)> {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../db/golden")
-            .join(format!("v{SCHEMA_VERSION}"))
+            .join(format!("v{version}"))
             .join(table);
         let mut paths: Vec<_> = fs::read_dir(dir)
             .unwrap()
@@ -71,14 +85,40 @@ mod tests {
         paths
             .into_iter()
             .map(|path| {
+                let stem = path.file_stem().unwrap().to_str().unwrap().to_string();
                 let hex = fs::read_to_string(path).unwrap();
                 let hex = hex.trim();
-                (0..hex.len())
+                let bytes = (0..hex.len())
                     .step_by(2)
                     .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
-                    .collect()
+                    .collect();
+                (stem, bytes)
             })
             .collect()
+    }
+
+    /// Writes the golden deposit, graph, operator set and safe harbour rows of `version` into
+    /// `target`. Returns how many rows were written.
+    async fn write_golden_rows(target: &FdbClient, version: u32) -> u64 {
+        let table_dir = |table: SubSpaceId| {
+            let entry = TABLES.iter().find(|entry| entry.subspace == table).unwrap();
+            (entry.dir)(target.dirs()).bytes().to_vec()
+        };
+        let first = |table| golden_rows(version, table).remove(0).1;
+        let mut rows = Vec::new();
+        for (idx, (_, value)) in golden_rows(version, "deposits").into_iter().enumerate() {
+            let key = pack(&(idx as u32,));
+            rows.push(([table_dir(SubSpaceId::Deposits), key].concat(), value));
+        }
+        for (idx, (_, value)) in golden_rows(version, "graphs").into_iter().enumerate() {
+            let key = pack(&(idx as u32, 0u32));
+            rows.push(([table_dir(SubSpaceId::Graphs), key].concat(), value));
+        }
+        let operator_set = [table_dir(SubSpaceId::OperatorSet), pack(&(1u32,))].concat();
+        rows.push((operator_set, first("operator_set")));
+        rows.push((table_dir(SubSpaceId::SafeHarbour), first("safe_harbour")));
+        target.write_raw_rows(&rows).await.unwrap();
+        rows.len() as u64
     }
 
     /// Writes golden rows of the current layout into a directory recorded as the previous
@@ -104,29 +144,7 @@ mod tests {
         let source = FdbClient::create_version(config.clone(), SCHEMA_VERSION - 1)
             .await
             .unwrap();
-        let table_dir = |table: SubSpaceId| {
-            let entry = TABLES.iter().find(|entry| entry.subspace == table).unwrap();
-            (entry.dir)(source.dirs()).bytes().to_vec()
-        };
-        let mut rows = Vec::new();
-        for (idx, value) in golden_rows("deposits").into_iter().enumerate() {
-            rows.push((
-                [table_dir(SubSpaceId::Deposits), pack(&(idx as u32,))].concat(),
-                value,
-            ));
-        }
-        for (idx, value) in golden_rows("graphs").into_iter().enumerate() {
-            let key = pack(&(idx as u32, 0u32));
-            rows.push(([table_dir(SubSpaceId::Graphs), key].concat(), value));
-        }
-        let operator_set = golden_rows("operator_set").remove(0);
-        rows.push((
-            [table_dir(SubSpaceId::OperatorSet), pack(&(1u32,))].concat(),
-            operator_set,
-        ));
-        let safe_harbour = golden_rows("safe_harbour").remove(0);
-        rows.push((table_dir(SubSpaceId::SafeHarbour), safe_harbour));
-        source.write_raw_rows(&rows).await.unwrap();
+        let seeded = write_golden_rows(&source, SCHEMA_VERSION).await;
         source
             .set_schema_record(SchemaRecord {
                 version: SCHEMA_VERSION - 1,
@@ -135,7 +153,7 @@ mod tests {
             })
             .await
             .unwrap();
-        rows.len() as u64
+        seeded
     }
 
     fn written(report: &MigrationReport) -> u64 {
@@ -144,14 +162,7 @@ mod tests {
 
     #[tokio::test]
     async fn migrating_copies_forward_seals_the_source_and_prunes() {
-        let suffix = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let config = Config {
-            root_directory: format!("test-migrate-{suffix}"),
-            ..Default::default()
-        };
+        let config = test_config("test-migrate");
         let _guard = boot_network(&config).unwrap();
         let seeded = seed_previous_version(&config).await;
         let steps: [&dyn Step; 1] = [&Unchanged];
@@ -199,14 +210,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_interrupted_migration_completes_when_run_again() {
-        let suffix = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let config = Config {
-            root_directory: format!("test-migrate-resume-{suffix}"),
-            ..Default::default()
-        };
+        let config = test_config("test-migrate-resume");
         let _guard = boot_network(&config).unwrap();
         let seeded = seed_previous_version(&config).await;
         let steps: [&dyn Step; 1] = [&Unchanged];
@@ -244,14 +248,7 @@ mod tests {
 
     #[tokio::test]
     async fn migrating_without_a_step_fails_before_writing() {
-        let suffix = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let config = Config {
-            root_directory: format!("test-migrate-nostep-{suffix}"),
-            ..Default::default()
-        };
+        let config = test_config("test-migrate-nostep");
         let _guard = boot_network(&config).unwrap();
         seed_previous_version(&config).await;
 

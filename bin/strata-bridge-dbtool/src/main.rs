@@ -20,7 +20,7 @@ use strata_bridge_db::{
     },
     schema::SCHEMA_VERSION,
 };
-use strata_bridge_db_migrations::{Outcome, Step};
+use strata_bridge_db_migrations::{Outcome, STEPS};
 
 use crate::report::{Report, Scan};
 
@@ -53,8 +53,8 @@ enum Command {
     /// Create a fresh database at this release's schema, or record the schema of an existing
     /// database written before version records existed.
     Init {
-        /// Record the version of an existing database instead of creating a new one. Every row
-        /// must first check strictly against this release's layout.
+        /// Record the version of an existing database written before version records existed,
+        /// instead of creating a new one. Every row must first check strictly.
         #[arg(long)]
         adopt: bool,
         /// Apply the change. Without it, only print what would happen.
@@ -120,16 +120,13 @@ async fn main() -> Result<ExitCode> {
         _ => {}
     }
 
-    let client = open(config.db.clone()).await?;
     match cli.command {
         Command::Status => {
-            inspect(&config.db, client.as_ref())
-                .await?
-                .print_status(cli.json)?;
+            inspect(&config.db).await?.print_status(cli.json)?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Verify => {
-            let report = inspect(&config.db, client.as_ref()).await?;
+            let report = inspect(&config.db).await?;
             report.print_verify(cli.json)?;
             Ok(if report.all_rows_strict() {
                 ExitCode::SUCCESS
@@ -138,7 +135,7 @@ async fn main() -> Result<ExitCode> {
             })
         }
         Command::Init { adopt, write } => {
-            init(config.db, client, adopt, write).await?;
+            init(config.db, adopt, write).await?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Migrate { .. } | Command::Undo { .. } | Command::Prune { .. } => {
@@ -148,9 +145,7 @@ async fn main() -> Result<ExitCode> {
 }
 
 async fn run_migrate(config: &FdbConfig, write: bool, json: bool) -> Result<ExitCode> {
-    let steps = strata_bridge_db_migrations::registered_steps();
-    let steps: Vec<&dyn Step> = steps.iter().map(AsRef::as_ref).collect();
-    let outcome = strata_bridge_db_migrations::migrate(config, &steps, write).await?;
+    let outcome = strata_bridge_db_migrations::migrate(config, STEPS, write).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&outcome)?);
         return Ok(ExitCode::SUCCESS);
@@ -205,54 +200,34 @@ async fn open(config: FdbConfig) -> Result<Option<FdbClient>> {
     }
 }
 
-async fn inspect(config: &FdbConfig, client: Option<&FdbClient>) -> Result<Report> {
-    let scan = match client {
-        Some(client) => Scan::Opened(
-            report::scan(client).await?,
-            report::read_meta(client).await?,
-        ),
+/// Scans the data of this release's schema, or else of the newest older one.
+async fn inspect(config: &FdbConfig) -> Result<Report> {
+    let versions = stored_versions(config).await?;
+    let scan = match versions
+        .iter()
+        .rev()
+        .find(|version| **version <= SCHEMA_VERSION)
+    {
+        Some(&version) => {
+            let client = open_version(config, version).await?;
+            Scan::Opened(
+                version,
+                report::scan(&client, version).await?,
+                report::read_meta(&client).await?,
+            )
+        }
         None => Scan::RootMissing,
     };
-    let versions = FdbClient::stored_versions(config)
-        .await
-        .map_err(|err| anyhow!("failed to list stored schema versions: {err:?}"))?;
     Ok(Report::new(config, scan, versions))
 }
 
-async fn init(
-    config: FdbConfig,
-    existing: Option<FdbClient>,
-    adopt: bool,
-    write: bool,
-) -> Result<()> {
+async fn init(config: FdbConfig, adopt: bool, write: bool) -> Result<()> {
+    if adopt {
+        return adopt_v1(&config, write).await;
+    }
     let root = config.root_directory.clone();
-    let record = SchemaRecord {
-        version: SCHEMA_VERSION,
-        migrated_from: None,
-        written_by: WRITTEN_BY.to_string(),
-    };
-
-    let Some(existing) = existing else {
-        if adopt {
-            bail!("root directory {root} does not exist, so there is nothing to adopt");
-        }
-        if !write {
-            println!("would create root directory {root} at schema v{SCHEMA_VERSION}");
-            println!("re-run with --write to apply");
-            return Ok(());
-        }
-        let client = FdbClient::create_or_open(config)
-            .await
-            .map_err(|err| anyhow!("failed to create directories: {err:?}"))?;
-        set_record(&client, record).await?;
-        println!("created root directory {root} at schema v{SCHEMA_VERSION}");
-        return Ok(());
-    };
-
-    if let Some(stored) = existing
-        .schema_record()
-        .await
-        .map_err(|err| anyhow!("failed to read the schema record: {err:?}"))?
+    if let Some(client) = open(config.clone()).await?
+        && let Some(stored) = read_record(&client).await?
     {
         println!(
             "root directory {root} is already initialized at schema v{}; nothing to do",
@@ -260,42 +235,86 @@ async fn init(
         );
         return Ok(());
     }
-
-    if !adopt {
+    if !stored_versions(&config).await?.is_empty() {
         bail!(
-            "root directory {root} exists but has no schema version record, so it was written \
-             before version records existed. Check it with \"strata-bridge-dbtool status\", then \
-             record its version with \"strata-bridge-dbtool init --adopt --write\""
-        );
-    }
-
-    let report = inspect(&config, Some(&existing)).await?;
-    if !report.all_rows_strict() {
-        bail!(
-            "some rows do not match schema v{SCHEMA_VERSION}, so this database cannot be adopted \
-             as v{SCHEMA_VERSION}: run \"strata-bridge-dbtool verify\" to list them"
+            "root directory {root} already holds data: run \"strata-bridge-dbtool status\" to \
+             see how to prepare it"
         );
     }
     if !write {
-        println!(
-            "every row matches schema v{SCHEMA_VERSION}; would record schema v{SCHEMA_VERSION} \
-             for root directory {root}"
-        );
+        println!("would create root directory {root} at schema v{SCHEMA_VERSION}");
         println!("re-run with --write to apply");
         return Ok(());
     }
-    // Opening with creation only adds the missing meta subspace; the data subspaces exist.
     let client = FdbClient::create_or_open(config)
         .await
-        .map_err(|err| anyhow!("failed to create the meta subspace: {err:?}"))?;
-    set_record(&client, record).await?;
-    println!("recorded schema v{SCHEMA_VERSION} for root directory {root}");
+        .map_err(|err| anyhow!("failed to create directories: {err:?}"))?;
+    set_record(&client, SCHEMA_VERSION).await?;
+    println!("created root directory {root} at schema v{SCHEMA_VERSION}");
     Ok(())
 }
 
-async fn set_record(client: &FdbClient, record: SchemaRecord) -> Result<()> {
+/// Records schema v1 for data written before version records existed, once every row checks.
+async fn adopt_v1(config: &FdbConfig, write: bool) -> Result<()> {
+    let root = &config.root_directory;
+    if !stored_versions(config).await?.contains(&1) {
+        bail!("root directory {root} holds no schema v1 data, so there is nothing to adopt");
+    }
+    let client = open_version(config, 1).await?;
+    if let Some(stored) = read_record(&client).await? {
+        println!(
+            "root directory {root} is already recorded at schema v{}; nothing to do",
+            stored.version
+        );
+        return Ok(());
+    }
+    let checks = strata_bridge_db_migrations::check_version(&client, 1, STEPS).await?;
+    if checks.iter().any(|check| !check.failures.is_empty()) {
+        bail!(
+            "some rows do not match schema v1, so this database cannot be adopted: run \
+             \"strata-bridge-dbtool verify\" to list them"
+        );
+    }
+    if !write {
+        println!("every row matches schema v1; would record schema v1 for root directory {root}");
+        println!("re-run with --write to apply");
+        return Ok(());
+    }
+    // Creating only adds the missing meta subspace; the data subspaces exist.
+    let client = FdbClient::create_version(config.clone(), 1)
+        .await
+        .map_err(|err| anyhow!("failed to create the meta subspace: {err:?}"))?;
+    set_record(&client, 1).await?;
+    println!("recorded schema v1 for root directory {root}");
+    Ok(())
+}
+
+async fn open_version(config: &FdbConfig, version: u32) -> Result<FdbClient> {
+    FdbClient::open_version(config.clone(), version)
+        .await
+        .map_err(|err| anyhow!("failed to open the v{version} directories: {err:?}"))
+}
+
+async fn read_record(client: &FdbClient) -> Result<Option<SchemaRecord>> {
     client
-        .set_schema_record(record)
+        .schema_record()
+        .await
+        .map_err(|err| anyhow!("failed to read the schema record: {err:?}"))
+}
+
+async fn stored_versions(config: &FdbConfig) -> Result<Vec<u32>> {
+    FdbClient::stored_versions(config)
+        .await
+        .map_err(|err| anyhow!("failed to list stored schema versions: {err:?}"))
+}
+
+async fn set_record(client: &FdbClient, version: u32) -> Result<()> {
+    client
+        .set_schema_record(SchemaRecord {
+            version,
+            migrated_from: None,
+            written_by: WRITTEN_BY.to_string(),
+        })
         .await
         .map_err(|err| anyhow!("failed to write the schema record: {err:?}"))
 }
@@ -308,54 +327,54 @@ mod tests {
 
     use super::*;
 
-    /// A database written before version records existed has every data subspace but no meta.
-    #[tokio::test]
-    async fn init_adopts_an_unversioned_database_only_when_asked() {
+    fn test_config(name: &str) -> FdbConfig {
         let suffix = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let config = FdbConfig {
-            root_directory: format!("test-dbtool-adopt-{suffix}"),
+        FdbConfig {
+            root_directory: format!("test-dbtool-{name}-{suffix}"),
             ..Default::default()
-        };
-        let (client, guard) = FdbClient::setup(config.clone()).await.unwrap();
+        }
+    }
+
+    /// Creates v1 data as written before version records existed: every data subspace directly
+    /// under the root, and no meta.
+    async fn create_unversioned_v1(config: &FdbConfig) {
+        let client = FdbClient::create_version(config.clone(), 1).await.unwrap();
         let trx = client.create_transaction().unwrap();
         DirectoryLayer::default()
             .remove(&trx, &[config.root_directory.clone(), "meta".to_string()])
             .await
             .unwrap();
         trx.commit().await.unwrap();
+    }
 
-        let unversioned = FdbClient::open_existing(config.clone()).await.unwrap();
-        assert!(unversioned.dirs().meta.is_none());
-        assert!(
-            init(config.clone(), Some(unversioned), false, true)
-                .await
-                .is_err()
-        );
+    #[tokio::test]
+    async fn init_adopts_unversioned_v1_data_only_when_asked() {
+        let config = test_config("adopt");
+        let guard = boot_network(&config).unwrap();
+        create_unversioned_v1(&config).await;
 
-        let unversioned = FdbClient::open_existing(config.clone()).await.unwrap();
-        init(config.clone(), Some(unversioned), true, false)
-            .await
-            .unwrap();
-        let still_unversioned = FdbClient::open_existing(config.clone()).await.unwrap();
-        assert!(
-            still_unversioned.dirs().meta.is_none(),
-            "a dry run writes nothing"
-        );
+        let err = init(config.clone(), false, true).await.unwrap_err();
+        assert!(err.to_string().contains("status"), "{err}");
+        assert_eq!(FdbClient::stored_versions(&config).await.unwrap(), vec![1]);
 
-        init(config.clone(), Some(still_unversioned), true, true)
-            .await
-            .unwrap();
-        let adopted = FdbClient::open_existing(config.clone()).await.unwrap();
-        assert_eq!(
-            adopted.check_schema().await.unwrap().version,
-            SCHEMA_VERSION
-        );
+        init(config.clone(), true, false).await.unwrap();
+        let v1 = FdbClient::open_version(config.clone(), 1).await.unwrap();
+        assert!(v1.dirs().meta.is_none(), "a dry run writes nothing");
 
-        drop(client);
-        drop(adopted);
+        init(config.clone(), true, true).await.unwrap();
+        let v1 = FdbClient::open_version(config.clone(), 1).await.unwrap();
+        let record = v1.schema_record().await.unwrap().unwrap();
+        assert_eq!((record.version, record.migrated_from), (1, None));
+        assert_eq!(FdbClient::stored_versions(&config).await.unwrap(), vec![1]);
+
+        let report = inspect(&config).await.unwrap();
+        assert_eq!(report.scanned_schema, Some(1));
+        assert!(report.all_rows_strict());
+
+        drop(v1);
         drop(guard);
     }
 }
