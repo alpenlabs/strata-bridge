@@ -51,4 +51,15 @@ ignore = [
   # decompresses. The SP1 guests target RISC-V, which has no AVX-512 backend.
   # Remove once Cargo.lock no longer resolves curve25519-dalek below 5.1.0.
   "RUSTSEC-2026-0620",
+
+  # snow 0.10.0 via libp2p-noise 0.47.0 -> libp2p. A failed
+  # HandshakeState::read_message does not roll back the cipher state, so a
+  # caller that keeps using the handshake after an error can be desynced or
+  # leak a sealed static key. Fixed in 0.10.2, which is younger than the
+  # 14-day min-publish-age cooldown in .cargo/config.toml. libp2p-noise
+  # propagates every handshake read error with `?` and drops the state, so a
+  # tampered message only closes that one connection, which an on-path
+  # attacker can already do.
+  # Remove once 0.10.2 clears the cooldown and Cargo.lock is bumped.
+  "RUSTSEC-2026-0626",
 ]
