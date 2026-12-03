@@ -115,6 +115,8 @@ impl DepositSM {
             Ok(DSMOutput::with_duties(vec![
                 DepositDuty::FulfillWithdrawalRequest {
                     deposit_idx: self.context.deposit_idx(),
+                    covenant: self.context.covenant(),
+                    assignee: assignment.assignee,
                     watchtowers: self.context.watchtower_idxs(assignment.assignee),
                     deadline: assignment.deadline,
                     recipient_desc: assignment.recipient_desc,
