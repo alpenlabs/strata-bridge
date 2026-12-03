@@ -1,10 +1,11 @@
 import flexitest
 
-from constants import STAKE_VOUT
+from constants import CLAIM_CONTEST_VOUT, STAKE_VOUT
 from envs import BridgeNetworkEnv
 from envs.base_test import StrataTestBase
 from factory.bridge_operator.config_cfg import BridgeConfigParams
 from factory.bridge_operator.params_cfg import BridgeProtocolParams
+from rpc.asm_types import AssignmentEntry
 from rpc.types import RpcDepositStatusComplete
 from utils.bridge import bridge_rpc_url, get_bridge_nodes_and_rpcs
 from utils.covenant import get_current_covenant, wait_until_current_covenant
@@ -29,14 +30,17 @@ from utils.utils import (
     wait_until_bridge_ready,
 )
 from utils.withdrawal import (
+    assert_contest_shape,
     fulfill_withdrawal,
-    wait_until_active_valid_claim,
     wait_until_bridge_proof_timedout,
     wait_until_paid_out,
 )
 
 # The successor starts its deposit sequence clear of the genesis covenant's indices.
 POST_SLASH_DEPOSIT_INDEX_OFFSET = 100
+
+# Operator that posts the faulty claim and gets slashed.
+CLAIMER_IDX = 1
 
 
 @flexitest.register
@@ -46,13 +50,14 @@ class BridgeProofTimeoutTest(StrataTestBase):
 
     Steps:
     1. Complete a deposit
-    2. Wait for an active claim
-    3. Shut down the assigned operator's bridge node so it can't post the bridge proof
-    4. Publish a contest against the claim
-    5. Wait for the claim phase to transition to bridge_proof_timedout
-    6. Verify the assigned operator is slashed and its stake output is spent
-    7. Verify the survivors move to a ready successor covenant without the slashed operator
-    8. Verify ASM records a deposit to the successor, which is then withdrawn and paid out
+    2. Shut down the claimer's bridge node so it can neither fulfill nor post a bridge proof
+    3. Assign the withdrawal to the claimer
+    4. Post a faulty claim (no fulfillment) from the claimer via dev-cli
+    5. Wait for a watchtower to contest the claim
+    6. Wait for the claim phase to transition to bridge_proof_timedout
+    7. Verify the claimer is slashed and its stake output is spent
+    8. Verify the survivors move to a ready successor covenant without the slashed operator
+    9. Verify ASM records a deposit to the successor, which is then withdrawn and paid out
     """
 
     def __init__(self, ctx: flexitest.InitContext):
@@ -105,74 +110,57 @@ class BridgeProofTimeoutTest(StrataTestBase):
         deposit_txid = deposit_info.get("status").get("deposit_txid")
         self.logger.info(f"Deposit txid: {deposit_txid}")
 
-        # Post mock checkpoint so that a withdrawal is assigned
+        claimer_stake_txid = confirmed_stake_txid_for_operator(
+            bridge_rpc,
+            bitcoin_rpc,
+            CLAIMER_IDX,
+        )
+        self.logger.info(f"Recorded claimer {CLAIMER_IDX} stake txid: {claimer_stake_txid}")
+
+        # Shut down the claimer's node so it can neither fulfill the withdrawal nor post the
+        # bridge proof
+        self.logger.info(f"Stopping claimer {CLAIMER_IDX}")
+        bridge_nodes[CLAIMER_IDX].stop()
+
+        survivors = [idx for idx in range(num_operators) if idx != CLAIMER_IDX]
+        monitor_rpc = bridge_rpcs[survivors[0]]
+
+        # Assign the withdrawal to the claimer so its claim is the pending withdrawal's claim
         recent_block_hash = bitcoin_rpc.proxy.getblockhash(bitcoin_rpc.proxy.getblockcount())
         ckp_l1_txn = dev_cli.send_mock_checkpoint_from_tip(
             asm_rpc,
             recent_block_hash,
             num_ol_slots=1,
+            assignee_node_idx=CLAIMER_IDX,
         )
         ckp_block_hash = wait_for_tx_confirmation(bitcoin_rpc, ckp_l1_txn)
         self.logger.info(f"Checkpoint tx {ckp_l1_txn} included in block {ckp_block_hash}")
 
-        # Wait for ASM to process the checkpoint, then wait for an active claim
         wait_until(
             lambda: len(asm_rpc.strata_asm_getAssignments(ckp_block_hash)) > 0,
             timeout=300,
             error_msg="ASM did not produce assignment",
         )
+        assignment = AssignmentEntry.from_dict(asm_rpc.strata_asm_getAssignments(ckp_block_hash)[0])
+        assert (assignment.deposit_entry.deposit_idx, assignment.current_assignee) == (
+            deposit_id,
+            CLAIMER_IDX,
+        ), f"expected deposit {deposit_id} to be assigned to claimer {CLAIMER_IDX}: {assignment}"
 
-        active_claim = wait_until_active_valid_claim(bridge_rpc)
-        self.logger.info(
-            "Active claim %s for deposit %s assigned to operator %s",
-            active_claim.claim_txid,
-            active_claim.deposit_idx,
-            active_claim.assigned_operator,
+        # Post a faulty claim: the claimer is down, so fetch its graph data from a survivor
+        proxy_node = bridge_nodes[survivors[0]]
+        claim_txid = dev_cli.send_claim(
+            deposit_idx=deposit_id,
+            operator_idx=CLAIMER_IDX,
+            bridge_node_url=f"http://127.0.0.1:{proxy_node.props['rpc_port']}",
+            seed=read_operator_key(CLAIMER_IDX).SEED,
         )
+        claim_block_hash = wait_for_tx_confirmation(bitcoin_rpc, claim_txid, timeout=300)
+        self.logger.info(f"Faulty claim tx {claim_txid} confirmed in block {claim_block_hash}")
 
-        claim_block_hash = wait_for_tx_confirmation(
-            bitcoin_rpc,
-            active_claim.claim_txid,
-            timeout=300,
-        )
-        self.logger.info(
-            f"Claim tx {active_claim.claim_txid} confirmed in block {claim_block_hash}"
-        )
-
-        assigned_idx = active_claim.assigned_operator
-        assigned_stake_txid = confirmed_stake_txid_for_operator(
-            bridge_rpc,
-            bitcoin_rpc,
-            assigned_idx,
-        )
-        self.logger.info(
-            f"Recorded assigned operator {assigned_idx} stake txid: {assigned_stake_txid}"
-        )
-
-        contester_idx = (assigned_idx + 1) % num_operators
-        monitor_rpc = bridge_rpcs[contester_idx]
-
-        # Shut down the assigned operator's node so it can't publish the bridge proof
-        self.logger.info(
-            f"Stopping assigned operator {assigned_idx} to prevent bridge proof submission"
-        )
-        bridge_nodes[assigned_idx].stop()
-
-        # Use a different operator's node to publish a contest
-        contester_node = bridge_nodes[contester_idx]
-        contester_rpc_url = f"http://127.0.0.1:{contester_node.props['rpc_port']}"
-
-        self.logger.info(f"Contesting with operator {contester_idx} via {contester_rpc_url}")
-        contester_seed = read_operator_key(contester_idx).SEED
-
-        contest_txid = dev_cli.send_contest(
-            deposit_idx=active_claim.deposit_idx,
-            operator_idx=active_claim.assigned_operator,
-            bridge_node_url=contester_rpc_url,
-            contester_node_idx=contester_idx,
-            seed=contester_seed,
-        )
-        self.logger.info(f"Broadcasted contest_txid: {contest_txid}")
+        # A watchtower contests the faulty claim on its own
+        wait_until_utxo_spent(bitcoin_rpc, claim_txid, vout=CLAIM_CONTEST_VOUT, timeout=300)
+        contest_txid = assert_contest_shape(bitcoin_rpc, claim_txid, num_operators - 1)
         contest_block_hash = wait_for_tx_confirmation(
             bitcoin_rpc,
             contest_txid,
@@ -181,24 +169,25 @@ class BridgeProofTimeoutTest(StrataTestBase):
         self.logger.info(f"Contest tx {contest_txid} confirmed in block {contest_block_hash}")
 
         # Wait for the contest-proof connector (vout 0) to be spent.
-        # The assigned operator is shut down, so only the proof-timeout tx can spend it.
+        # The claimer is shut down, so only the proof-timeout tx can spend it.
         wait_until_utxo_spent(bitcoin_rpc, contest_txid, vout=0, timeout=600)
         self.logger.info("Contest-proof connector spent (bridge proof timed out)")
-        wait_until_bridge_proof_timedout(monitor_rpc, active_claim.deposit_idx)
+        wait_until_bridge_proof_timedout(monitor_rpc, deposit_id)
         self.logger.info("Claim phase reached bridge_proof_timedout")
 
-        slashed_stake = wait_until_operator_slashed(monitor_rpc, assigned_idx)
-        assert slashed_stake.slash_txid is not None
-        assert_slash_spends_stake(bitcoin_rpc, assigned_stake_txid, slashed_stake.slash_txid)
+        slashed_stake = wait_until_operator_slashed(monitor_rpc, CLAIMER_IDX)
+        assert slashed_stake.slash_txid is not None, (
+            f"claimer {CLAIMER_IDX} is slashed without a slash txid: {slashed_stake}"
+        )
+        assert_slash_spends_stake(bitcoin_rpc, claimer_stake_txid, slashed_stake.slash_txid)
         self.logger.info(
-            "Assigned operator %s slashed by tx %s, spending stake output %s:%s",
-            assigned_idx,
+            "Claimer %s slashed by tx %s, spending stake output %s:%s",
+            CLAIMER_IDX,
             slashed_stake.slash_txid,
-            assigned_stake_txid,
+            claimer_stake_txid,
             STAKE_VOUT,
         )
 
-        survivors = [idx for idx in range(num_operators) if idx != assigned_idx]
         successor = wait_until_current_covenant([bridge_rpcs[idx] for idx in survivors], survivors)
         assert successor.activation_height == genesis_covenant.activation_height, (
             f"a slash must keep the covenant's activation height: {successor} after "
