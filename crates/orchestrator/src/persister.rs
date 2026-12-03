@@ -10,7 +10,7 @@ use std::{
 
 use strata_asm_bridge_types::SafeHarborAddress;
 use strata_bridge_db::{fdb::client::FdbClient, traits::BridgeDb, types::WriteBatch};
-use strata_bridge_sm::graph::config::GraphSMCfg;
+use strata_bridge_sm::{deposit::state::DepositState, graph::config::GraphSMCfg};
 use thiserror::Error;
 use tracing::{error, info};
 
@@ -238,7 +238,13 @@ impl Persister {
         let live_graph_cfg = config.graph.clone();
         let mut registry = SMRegistry::new(config);
 
-        for (deposit_idx, deposit_sm) in persisted.deposits {
+        for (deposit_idx, mut deposit_sm) in persisted.deposits {
+            if let DepositState::ParticipationPending { graph_contexts, .. } = &mut deposit_sm.state
+            {
+                for (_, cfg) in graph_contexts {
+                    *cfg = with_local_proof_cfg(cfg, &live_graph_cfg);
+                }
+            }
             registry.insert_deposit(deposit_idx, deposit_sm)?;
         }
         for (graph_idx, mut graph_sm) in persisted.graphs {
@@ -932,7 +938,17 @@ mod sm_config_tests {
     async fn recovered_graphs_take_the_live_bridge_proof_settings() {
         let (persister, db, guard) = persister().await;
         let registry = test_populated_registry(1);
+        let graph_sm = registry.get_graph(&graph(0, 0)).unwrap();
+        let ctx = graph_sm.context().clone();
+        let mut frozen = (*graph_sm.cfg).clone();
+        frozen.game_graph_params.stake_amount += Amount::from_sat(123);
         persist_all(&persister, &registry).await;
+        let pending = registry
+            .get_deposit(&0)
+            .unwrap()
+            .clone()
+            .into_participation_pending(vec![(ctx, Arc::new(frozen.clone()))]);
+        db.set_deposit_state(0, pending).await.unwrap();
         let original = registry.cfg().clone();
 
         let mut graph_cfg = (*with_changed_params(&original).graph).clone();
@@ -952,6 +968,15 @@ mod sm_config_tests {
             ..(*original.graph).clone()
         };
         assert_ne!(expected, *original.graph);
+        let contexts = restored
+            .get_deposit(&0)
+            .unwrap()
+            .clone()
+            .participate()
+            .unwrap();
+        let mut expected_pending = expected.clone();
+        expected_pending.game_graph_params.stake_amount = frozen.game_graph_params.stake_amount;
+        assert_eq!(*contexts[0].1, expected_pending);
         assert_ne!(expected, graph_cfg);
         assert_eq!(**restored.get_graph(&graph(0, 0)).unwrap().cfg(), expected);
 

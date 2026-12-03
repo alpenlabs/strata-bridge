@@ -9,7 +9,7 @@ mod tests {
         duties::DepositDuty,
         errors::DSMError,
         events::{DepositEvent, WithdrawalAssignedEvent},
-        state::DepositState,
+        state::{DepositState, SkipReason},
         tests::*,
     };
 
@@ -248,7 +248,7 @@ mod tests {
     #[test]
     fn test_assignment_in_skipped_is_rejected() {
         test_deposit_invalid_transition(DepositInvalidTransition {
-            from_state: DepositState::Skipped,
+            from_state: DepositState::Skipped(SkipReason::DepositCap),
             event: DepositEvent::WithdrawalAssigned(WithdrawalAssignedEvent {
                 assignee: TEST_ASSIGNEE,
                 deadline: LATER_BLOCK_HEIGHT,

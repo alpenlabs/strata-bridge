@@ -9,7 +9,7 @@ mod tests {
         deposit::{
             duties::{DepositDuty, NagDuty},
             events::{DepositEvent, NagTickEvent},
-            state::DepositState,
+            state::{DepositState, SkipReason},
             tests::*,
         },
         testing::fixtures::test_operator_table,
@@ -468,7 +468,7 @@ mod tests {
                 assignee: Some(TEST_ASSIGNEE),
             },
             DepositState::Aborted,
-            DepositState::Skipped,
+            DepositState::Skipped(SkipReason::DepositCap),
         ];
 
         for state in non_naggable_states {

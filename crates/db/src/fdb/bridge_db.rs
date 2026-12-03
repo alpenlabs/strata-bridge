@@ -643,6 +643,35 @@ mod tests {
         }
     }
 
+    #[test]
+    fn reads_legacy_cap_row_and_both_current_skip_reasons() {
+        use strata_bridge_sm::deposit::state::SkipReason;
+
+        use crate::fdb::row_spec::kv::SerializableValue;
+        let mut sm = make_deposit_sm(
+            0,
+            OutPoint::null(),
+            test_operator_table(3, 0),
+            DepositState::Skipped(SkipReason::DepositCap),
+        );
+        let mut legacy = postcard::to_allocvec(&(&sm.context, &sm.cfg)).unwrap();
+        legacy.push(14);
+        assert_eq!(
+            <DepositSM as SerializableValue>::deserialize(&legacy).unwrap(),
+            sm
+        );
+        *legacy.last_mut().unwrap() = 15;
+        assert!(<DepositSM as SerializableValue>::deserialize(&legacy).is_err());
+        for reason in [SkipReason::DepositCap, SkipReason::Sidecar] {
+            sm.state = DepositState::Skipped(reason);
+            let bytes = <DepositSM as SerializableValue>::serialize(&sm).unwrap();
+            assert_eq!(
+                <DepositSM as SerializableValue>::deserialize(&bytes).unwrap(),
+                sm
+            );
+        }
+    }
+
     /// Builds a [`SweepTx`] for exercising the round-trip of the Psbt-carrying sweep states.
     fn make_sweep_tx(deposit_outpoint: OutPoint) -> SweepTx {
         let deposit_connector = NOfNConnector::new(
