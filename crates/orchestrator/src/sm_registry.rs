@@ -22,7 +22,8 @@ use strata_bridge_primitives::{
 use strata_bridge_sm::{
     cross_sm_context::CrossSmContext,
     deposit::{
-        config::DepositSMCfg, events::DepositEvent, machine::DepositSM, state::DepositState,
+        config::DepositSMCfg, duties::DepositDuty, events::DepositEvent, machine::DepositSM,
+        state::DepositState,
     },
     errors::BridgeSMError,
     graph::{config::GraphSMCfg, events::GraphEvent, machine::GraphSM},
@@ -33,7 +34,7 @@ use strata_bridge_sm::{
 };
 use strata_bridge_tx_graph::transactions::stake::StakeTx;
 use thiserror::Error;
-use tracing::{debug, debug_span, error, info};
+use tracing::{debug, debug_span, error, info, warn};
 
 use crate::{
     current_covenant::{self, CurrentCovenant, CurrentCovenantError},
@@ -670,6 +671,21 @@ impl SMRegistry {
                         let mut out = out;
                         out.duties
                             .extend(sm.run_post_stf_hook(&(), &cross_sm_context));
+                        // Anyone holding the POV's unstaking preimage can burn the claim that
+                        // would reimburse a fulfillment.
+                        if cross_sm_context.unstaking_preimage().is_some() {
+                            out.duties.retain(|duty| {
+                                let is_fulfillment =
+                                    matches!(duty, DepositDuty::FulfillWithdrawalRequest { .. });
+                                if is_fulfillment {
+                                    warn!(
+                                        deposit_idx = %idx,
+                                        "dropping withdrawal fulfillment: the POV's unstaking preimage is revealed"
+                                    );
+                                }
+                                !is_fulfillment
+                            });
+                        }
                         applied_process_outcome(out, UnifiedDuty::Deposit)
                     })
                     .or_else(|err| process_result_from_sm_error(id, event, err))
@@ -739,8 +755,36 @@ impl SMRegistry {
     fn resolve_cross_sm_context(&self, id: &SMId) -> CrossSmContext {
         match id {
             SMId::Graph(graph_idx) => self.resolve_graph_cross_sm_context(graph_idx),
-            SMId::Deposit(_) | SMId::Stake(_) | SMId::OperatorSet => CrossSmContext::default(),
+            SMId::Deposit(deposit_idx) => self.resolve_deposit_cross_sm_context(deposit_idx),
+            SMId::Stake(_) | SMId::OperatorSet => CrossSmContext::default(),
         }
+    }
+
+    /// Resolves context needed by a deposit state machine from the POV operator's stake state
+    /// machine in the deposit's covenant.
+    fn resolve_deposit_cross_sm_context(&self, deposit_idx: &DepositIdx) -> CrossSmContext {
+        let Some(deposit_sm) = self.deposits.get(deposit_idx) else {
+            return CrossSmContext::default();
+        };
+        let deposit_ctx = deposit_sm.context();
+        let pov_stake_key = StakeKey::new(
+            deposit_ctx.covenant(),
+            deposit_ctx.operator_table().pov_idx(),
+        );
+
+        self.stakes
+            .get(&pov_stake_key)
+            .filter(|stake_sm| {
+                stake_sm
+                    .context()
+                    .operator_table()
+                    .has_same_membership(deposit_ctx.operator_table())
+            })
+            .and_then(|stake_sm| stake_sm.state().preimage())
+            .map_or_else(
+                CrossSmContext::default,
+                CrossSmContext::with_unstaking_preimage,
+            )
     }
 
     /// Resolves context needed by a graph state machine from its owner's stake state machine.
@@ -1466,6 +1510,90 @@ mod tests {
 
         let context = registry.resolve_cross_sm_context(&SMId::Graph(graph_idx));
         assert_eq!(context.unstaking_preimage(), None);
+    }
+
+    #[test]
+    fn deposit_cross_sm_context_includes_pov_unstaking_preimage() {
+        let mut registry = test_populated_registry(1);
+        let table = test_operator_table(N_TEST_OPERATORS, TEST_POV_IDX);
+        let preimage = [0x42; 32];
+
+        registry
+            .insert_stake(preimage_revealed_stake_sm(TEST_POV_IDX, table, preimage))
+            .unwrap();
+
+        let context = registry.resolve_cross_sm_context(&SMId::Deposit(0));
+        assert_eq!(
+            context.unstaking_preimage(),
+            Some(preimage),
+            "a deposit sees the revealed preimage of the POV's own stake"
+        );
+    }
+
+    #[test]
+    fn deposit_cross_sm_context_does_not_use_other_operator_preimage() {
+        let mut registry = test_populated_registry(1);
+        let table = test_operator_table(N_TEST_OPERATORS, TEST_POV_IDX);
+
+        registry
+            .insert_stake(preimage_revealed_stake_sm(
+                TEST_POV_IDX + 1,
+                table,
+                [0x24; 32],
+            ))
+            .unwrap();
+
+        let context = registry.resolve_cross_sm_context(&SMId::Deposit(0));
+        assert_eq!(
+            context.unstaking_preimage(),
+            None,
+            "another operator's revealed preimage does not concern the POV's fulfillments"
+        );
+    }
+
+    /// Anyone holding the POV's unstaking preimage can burn the claim that would reimburse a
+    /// fulfillment, so the registry drops the fulfillment duty after assignment and on retry.
+    #[test]
+    fn process_event_drops_fulfillment_after_pov_preimage_reveal() {
+        use strata_bridge_sm::deposit::events::{RetryTickEvent, WithdrawalAssignedEvent};
+        use strata_bridge_test_utils::bridge_fixtures::random_p2tr_desc;
+
+        let mut registry = test_populated_registry(1);
+        let table = test_operator_table(N_TEST_OPERATORS, TEST_POV_IDX);
+        registry
+            .insert_stake(preimage_revealed_stake_sm(TEST_POV_IDX, table, [0x42; 32]))
+            .unwrap();
+        registry.deposits.get_mut(&0).unwrap().state = DepositState::Deposited {
+            last_block_height: INITIAL_BLOCK_HEIGHT,
+        };
+
+        for event in [
+            DepositEvent::WithdrawalAssigned(WithdrawalAssignedEvent {
+                assignee: TEST_POV_IDX,
+                deadline: INITIAL_BLOCK_HEIGHT + 100,
+                recipient_desc: random_p2tr_desc(),
+            }),
+            DepositEvent::RetryTick(RetryTickEvent),
+        ] {
+            let ProcessOutcome::Applied(output) = registry
+                .process_event(&SMId::Deposit(0), event.into())
+                .unwrap()
+            else {
+                panic!("assignment and retry must apply");
+            };
+            assert!(
+                output.duties.is_empty(),
+                "no fulfillment may be emitted after the POV's preimage is revealed, got {:?}",
+                output.duties
+            );
+        }
+        assert!(
+            matches!(
+                registry.get_deposit(&0).unwrap().state(),
+                DepositState::Assigned { assignee, .. } if *assignee == TEST_POV_IDX
+            ),
+            "the assignment is still recorded"
+        );
     }
 
     // ===== process_event error tests =====

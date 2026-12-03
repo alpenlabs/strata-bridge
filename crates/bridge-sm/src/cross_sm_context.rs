@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 /// Cross-state-machine context available to a state transition.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CrossSmContext {
-    /// Revealed unstaking preimage for the graph owner, if known.
+    /// Revealed unstaking preimage of the stake that the destination state machine's duties
+    /// rely on, if known.
     unstaking_preimage: Option<[u8; 32]>,
 }
 
