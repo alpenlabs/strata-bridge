@@ -38,6 +38,8 @@ mod tests {
             },
             expected_duties: vec![DepositDuty::FulfillWithdrawalRequest {
                 deposit_idx: TEST_DEPOSIT_IDX,
+                covenant: test_sm_ctx().covenant(),
+                assignee: TEST_POV_IDX,
                 watchtowers: BTreeSet::from([1, 2]),
                 deadline: LATER_BLOCK_HEIGHT,
                 recipient_desc: desc,
@@ -103,6 +105,8 @@ mod tests {
             },
             expected_duties: vec![DepositDuty::FulfillWithdrawalRequest {
                 deposit_idx: TEST_DEPOSIT_IDX,
+                covenant: test_sm_ctx().covenant(),
+                assignee: TEST_POV_IDX,
                 watchtowers: BTreeSet::from([1, 2]),
                 deadline: REASSIGNMENT_DEADLINE,
                 recipient_desc: desc,
