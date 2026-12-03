@@ -112,6 +112,44 @@ impl Directories {
         })
     }
 
+    /// Opens the existing root directory and its subspaces without creating anything.
+    pub(crate) async fn open(
+        txn: &RetryableTransaction,
+        root_dir_name: &str,
+    ) -> Result<Self, DirectoryError> {
+        let dir = DirectoryLayer::default();
+        let DirectoryOutput::DirectorySubspace(root) = dir
+            .open(txn, &[root_dir_name.to_string()], Some(LAYER_ID))
+            .await?
+        else {
+            panic!("should receive a root subspace")
+        };
+
+        Ok(Self {
+            signatures: open_existing_subdir(&root, txn, SubSpaceId::Signatures).await?,
+            deposits: open_existing_subdir(&root, txn, SubSpaceId::Deposits).await?,
+            graphs: open_existing_subdir(&root, txn, SubSpaceId::Graphs).await?,
+            stakes: open_existing_subdir(&root, txn, SubSpaceId::Stakes).await?,
+            claim_funding_reservations: open_existing_subdir(
+                &root,
+                txn,
+                SubSpaceId::ClaimFundingReservations,
+            )
+            .await?,
+            stake_funding_reservations: open_existing_subdir(
+                &root,
+                txn,
+                SubSpaceId::StakeFundingReservations,
+            )
+            .await?,
+            fulfillment_funds: open_existing_subdir(&root, txn, SubSpaceId::FulfillmentFunds)
+                .await?,
+            operator_set: open_existing_subdir(&root, txn, SubSpaceId::OperatorSet).await?,
+            safe_harbour: open_existing_subdir(&root, txn, SubSpaceId::SafeHarbour).await?,
+            root,
+        })
+    }
+
     /// Clears all data stored in the directories. Only available in test mode.
     #[cfg(test)]
     pub async fn clear(&self, txn: &RetryableTransaction) -> Result<bool, DirectoryError> {
@@ -130,6 +168,20 @@ async fn open_subdir(
     let DirectoryOutput::DirectorySubspace(sub) = parent
         .create_or_open(txn, &[id.to_string()], None, Some(LAYER_ID))
         .await?
+    else {
+        panic!("should receive a subspace for {id}")
+    };
+    Ok(sub)
+}
+
+/// Opens an existing named subdirectory under `parent` without creating it.
+async fn open_existing_subdir(
+    parent: &DirectorySubspace,
+    txn: &RetryableTransaction,
+    id: SubSpaceId,
+) -> Result<DirectorySubspace, DirectoryError> {
+    let DirectoryOutput::DirectorySubspace(sub) =
+        parent.open(txn, &[id.to_string()], Some(LAYER_ID)).await?
     else {
         panic!("should receive a subspace for {id}")
     };

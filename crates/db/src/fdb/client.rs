@@ -39,6 +39,13 @@ impl std::fmt::Debug for FdbClient {
     }
 }
 
+/// Whether connecting creates missing directories.
+#[derive(Debug, Clone, Copy)]
+enum DirectoryMode {
+    CreateOrOpen,
+    OpenExisting,
+}
+
 /// A struct that must be dropped before the program exits.
 /// This is not required if the program aborts.
 ///
@@ -67,6 +74,25 @@ impl FdbClient {
     /// reuse the [`FdbClient`] instance returned from the first call.
     pub async fn setup(
         config: Config,
+    ) -> Result<(Self, MustDrop), OneOf<(FdbBindingError, FdbError, DirectoryError)>> {
+        Self::connect(config, DirectoryMode::CreateOrOpen).await
+    }
+
+    /// Connects to the database and opens the bridge's existing directories without creating
+    /// any.
+    ///
+    /// Fails with [`DirectoryError::DirectoryDoesNotExists`] when the root directory or one of its
+    /// subspaces is missing, and with [`DirectoryError::IncompatibleLayer`] when the root belongs
+    /// to another layer. Like [`Self::setup`], this can only be called once per process.
+    pub async fn open_existing(
+        config: Config,
+    ) -> Result<(Self, MustDrop), OneOf<(FdbBindingError, FdbError, DirectoryError)>> {
+        Self::connect(config, DirectoryMode::OpenExisting).await
+    }
+
+    async fn connect(
+        config: Config,
+        mode: DirectoryMode,
     ) -> Result<(Self, MustDrop), OneOf<(FdbBindingError, FdbError, DirectoryError)>> {
         let mut network_builder = FdbApiBuilder::default()
             .build()
@@ -102,7 +128,16 @@ impl FdbClient {
         let dirs = db
             .run(|trx, _| {
                 let root_directory = root_directory.clone();
-                async move { Ok(Directories::setup(&trx, &root_directory).await) }
+                async move {
+                    Ok(match mode {
+                        DirectoryMode::CreateOrOpen => {
+                            Directories::setup(&trx, &root_directory).await
+                        }
+                        DirectoryMode::OpenExisting => {
+                            Directories::open(&trx, &root_directory).await
+                        }
+                    })
+                }
             })
             .await
             .map_err(OneOf::new)?
@@ -115,6 +150,11 @@ impl FdbClient {
             },
             MustDrop(guard),
         ))
+    }
+
+    /// Returns the bridge's opened directories.
+    pub const fn dirs(&self) -> &Directories {
+        &self.dirs
     }
 
     /// Clears the database using the root directory.
@@ -405,12 +445,46 @@ impl FdbClient {
         &self,
         subspace_fn: impl Fn(&Directories) -> &DirectorySubspace,
     ) -> Result<DecodedRows<RS>, OneOf<(FdbBindingError, LayerError)>> {
-        let (begin, end) = subspace_fn(&self.dirs).range();
+        let mut rows = Vec::new();
+        self.read_raw_pages(subspace_fn(&self.dirs).range(), |page| {
+            rows.extend(self.decode_rows::<RS>(page)?);
+            Ok(())
+        })
+        .await?;
+        Ok(rows)
+    }
+
+    /// Visits every stored row of a subspace as raw key and value bytes, one bounded page per
+    /// transaction at independent read versions.
+    ///
+    /// Unlike a plain subspace range, this includes a row stored at the subspace prefix itself,
+    /// which is where an empty-tuple singleton key such as the safe-harbour row lives. Pages are
+    /// not a consistent snapshot of the whole subspace unless no writer runs during the scan.
+    pub async fn for_each_raw_row(
+        &self,
+        subspace_fn: impl Fn(&Directories) -> &DirectorySubspace,
+        mut visit: impl FnMut(&[u8], &[u8]),
+    ) -> Result<(), OneOf<(FdbBindingError, LayerError)>> {
+        let subspace = subspace_fn(&self.dirs);
+        let (_, end) = subspace.range();
+        self.read_raw_pages((subspace.bytes().to_vec(), end), |page| {
+            for (key, value) in &page {
+                visit(key, value);
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    async fn read_raw_pages(
+        &self,
+        (begin, end): (Vec<u8>, Vec<u8>),
+        mut on_page: impl FnMut(Vec<(Vec<u8>, Vec<u8>)>) -> Result<(), LayerError>,
+    ) -> Result<(), OneOf<(FdbBindingError, LayerError)>> {
         let mut options = RangeOption::from((begin, end));
         options.limit = Some(64);
         options.target_bytes = 1_000_000;
         options.mode = StreamingMode::WantAll;
-        let mut rows = Vec::new();
         loop {
             let page = self
                 .transact(options.clone(), |trx, options| {
@@ -429,9 +503,9 @@ impl FdbClient {
             // Resume strictly after the last returned key, including when FDB returns fewer
             // rows than requested. Each page has its own retry and read-version lifetime.
             options.begin = KeySelector::first_greater_than(last_key.clone());
-            rows.extend(self.decode_rows::<RS>(page).map_err(OneOf::new)?);
+            on_page(page).map_err(OneOf::new)?;
         }
-        Ok(rows)
+        Ok(())
     }
 
     /// Decodes rows outside the transaction's read-version lifetime.
@@ -588,6 +662,98 @@ mod tests {
             assert_eq!(attempts.load(Ordering::SeqCst), expected_attempts);
             assert_eq!(result.is_ok(), expected_attempts == 2);
         }
+        client.clear().await.unwrap().unwrap();
+        drop(client);
+        drop(guard);
+    }
+
+    #[tokio::test]
+    async fn opening_existing_directories_never_creates_them() {
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = format!("test-open-existing-{suffix}");
+        let (client, guard) = FdbClient::setup(Config {
+            root_directory: root.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+        let opened = client
+            .db
+            .run(|trx, _| {
+                let root = root.clone();
+                async move { Ok(Directories::open(&trx, &root).await) }
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(opened.deposits.bytes(), client.dirs.deposits.bytes());
+
+        let missing = format!("{root}-missing");
+        let result = client
+            .db
+            .run(|trx, _| {
+                let missing = missing.clone();
+                async move { Ok(Directories::open(&trx, &missing).await.map(|_| ())) }
+            })
+            .await
+            .unwrap();
+        assert!(
+            matches!(result, Err(DirectoryError::DirectoryDoesNotExists)),
+            "{result:?}"
+        );
+        let created = client
+            .db
+            .run(|trx, _| {
+                let missing = missing.clone();
+                async move {
+                    Ok(foundationdb::directory::Directory::exists(
+                        &foundationdb::directory::DirectoryLayer::default(),
+                        &trx,
+                        &[missing],
+                    )
+                    .await)
+                }
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!created, "opening a missing root must not create it");
+
+        client.clear().await.unwrap().unwrap();
+        drop(client);
+        drop(guard);
+    }
+
+    #[tokio::test]
+    async fn raw_scan_visits_every_row_across_pages() {
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let (client, guard) = FdbClient::setup(Config {
+            root_directory: format!("test-raw-scan-{suffix}"),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let trx = client.create_transaction().unwrap();
+        for deposit_idx in 0..200 {
+            let key = DepositStateKey { deposit_idx }.pack(&client.dirs).unwrap();
+            trx.set(&key, &[deposit_idx as u8]);
+        }
+        trx.commit().await.unwrap();
+
+        let mut seen = Vec::new();
+        client
+            .for_each_raw_row(|dirs| &dirs.deposits, |_, value| seen.push(value[0]))
+            .await
+            .unwrap();
+        assert_eq!(seen, (0..200).map(|idx| idx as u8).collect::<Vec<_>>());
+
         client.clear().await.unwrap().unwrap();
         drop(client);
         drop(guard);
