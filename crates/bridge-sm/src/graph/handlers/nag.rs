@@ -134,6 +134,12 @@ impl GraphSM {
         cfg: &Arc<GraphSMCfg>,
         event: &NagReceivedEvent,
     ) -> GSMResult<Vec<GraphDuty>> {
+        if self.context().graph_idx().operator != self.context().operator_table().pov_idx() {
+            return Err(
+                self.reject_nag(event, "GraphData nag rejected: POV does not own the graph")
+            );
+        }
+
         match self.state() {
             GraphState::Created { .. }
             | GraphState::GraphGenerated { .. }
