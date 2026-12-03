@@ -15,14 +15,14 @@ mod tests {
         state::GraphState,
         tests::{
             GraphHandlerOutput, GraphInvalidTransition, INITIAL_BLOCK_HEIGHT, LATER_BLOCK_HEIGHT,
-            TEST_ASSIGNEE, TEST_NONPOV_IDX,
+            TEST_ASSIGNEE, TEST_NONPOV_IDX, create_nonpov_sm,
             mock_states::{
                 adaptors_verified_state, all_state_variants, nonces_collected_state,
                 test_graph_generated_state,
             },
-            test_deposit_params, test_graph_data, test_graph_invalid_transition, test_graph_sm_cfg,
-            test_graph_sm_ctx, test_graph_summary, test_pov_owned_handler_output,
-            test_recipient_desc,
+            test_deposit_params, test_graph_data, test_graph_invalid_transition,
+            test_graph_invalid_transition_with, test_graph_sm_cfg, test_graph_sm_ctx,
+            test_graph_summary, test_pov_owned_handler_output, test_recipient_desc,
             utils::build_nonce_context,
         },
     };
@@ -343,6 +343,40 @@ mod tests {
                     )
                 },
             });
+        }
+    }
+
+    #[test]
+    fn test_nag_received_graph_data_rejected_for_non_owner() {
+        let cfg = test_graph_sm_cfg();
+        let (deposit_params, graph) = test_graph_data(&cfg);
+        let generating_states = [
+            GraphState::Created {
+                last_block_height: INITIAL_BLOCK_HEIGHT,
+            },
+            test_graph_generated_state(),
+            adaptors_verified_state(deposit_params, graph.summarize()),
+        ];
+
+        for state in generating_states {
+            test_graph_invalid_transition_with(
+                create_nonpov_sm,
+                GraphInvalidTransition {
+                    from_state: state,
+                    event: GraphEvent::NagReceived(create_nag_event(
+                        NagRequestPayload::GraphData {
+                            graph_idx: test_graph_sm_ctx().graph_idx(),
+                        },
+                    )),
+                    expected_error: |e| {
+                        matches!(
+                            e,
+                            GSMError::Rejected { reason, .. }
+                                if reason.contains("POV does not own the graph")
+                        )
+                    },
+                },
+            );
         }
     }
 
