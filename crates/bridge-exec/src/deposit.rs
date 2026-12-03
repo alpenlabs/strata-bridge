@@ -19,9 +19,10 @@ use strata_bridge_connectors::{ParentTx, SigningInfo};
 use strata_bridge_db::{traits::BridgeDb, types::FundingAssignment};
 use strata_bridge_p2p_types::{NagRequest, NagRequestPayload, PayoutDescriptor};
 use strata_bridge_primitives::{
+    covenant::CovenantId,
     key_agg::create_agg_ctx,
     scripts::taproot::TaprootTweak,
-    types::{BitcoinBlockHeight, DepositIdx, OperatorIdx},
+    types::{BitcoinBlockHeight, DepositIdx, GraphIdx, OperatorIdx},
 };
 use strata_bridge_sm::deposit::{
     config::DepositSMCfg,
@@ -33,7 +34,7 @@ use strata_bridge_tx_graph::transactions::prelude::{
 use tracing::{error, info, warn};
 
 use crate::{
-    chain::{self, CpfpKind, is_txid_onchain, publish_signed_transaction},
+    chain::{self, CpfpKind, is_outpoint_unspent, is_txid_onchain, publish_signed_transaction},
     config::ExecutionConfig,
     cpfp::adapters::multi_anchor_spend_material,
     errors::ExecutorError,
@@ -92,6 +93,8 @@ pub async fn execute_deposit_duty(
         } => publish_deposit(&output_handles, signed_deposit_transaction.clone()).await,
         DepositDuty::FulfillWithdrawalRequest {
             deposit_idx,
+            covenant,
+            assignee,
             watchtowers,
             deadline,
             recipient_desc,
@@ -101,6 +104,8 @@ pub async fn execute_deposit_duty(
                 &cfg,
                 &output_handles,
                 *deposit_idx,
+                *covenant,
+                *assignee,
                 watchtowers,
                 *deadline,
                 recipient_desc.clone(),
@@ -473,11 +478,19 @@ async fn publish_deposit(
 /// Fulfills a user's withdrawal request by fronting funds to the user.
 ///
 /// Only the assignee executes this duty, and only once its evaluator setup with each of
-/// `watchtowers` has completed, so that it can defend the claim that reimburses it.
+/// `watchtowers` has completed, so that it can defend the claim that reimburses it, and only while
+/// the claim-funding output of the assignee's graph is unspent, since that claim cannot be
+/// published without it.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the duty's fields are passed through individually"
+)]
 async fn fulfill_withdrawal(
     cfg: &ExecutionConfig,
     output_handles: &OutputHandles,
     deposit_idx: DepositIdx,
+    covenant: CovenantId,
+    assignee: OperatorIdx,
     watchtowers: &BTreeSet<OperatorIdx>,
     deadline: BitcoinBlockHeight,
     recipient_desc: Descriptor,
@@ -531,28 +544,30 @@ async fn fulfill_withdrawal(
         .await;
     }
 
-    // Check if we're within the fulfillment window
-    let fulfillment_window = cfg.min_withdrawal_fulfillment_window;
-    let cur_height = output_handles
-        .bitcoind_rpc_client
-        .get_blockchain_info()
-        .await?
-        .blocks;
-
-    let reached_deadline = (cur_height as u64) >= deadline.saturating_sub(fulfillment_window);
-    if reached_deadline {
-        warn!(
-            %cur_height,
-            %deadline,
-            %fulfillment_window,
-            "current height exceeds deadline minus fulfillment window, skipping"
-        );
+    if fulfillment_window_closed_at_tip(cfg, output_handles, deposit_idx, deadline).await? {
         return Ok(());
     }
 
     ensure_evaluator_setups(output_handles.mosaic_client.as_ref(), watchtowers)
         .await
         .inspect_err(|e| warn!(%deposit_idx, %e, "withholding withdrawal fulfillment"))?;
+
+    let claim_graph = GraphIdx {
+        deposit: deposit_idx,
+        operator: assignee,
+    };
+    let claim_funding = output_handles
+        .db
+        .get_claim_funding_reservation(covenant, claim_graph)
+        .await?
+        .ok_or(ExecutorError::ClaimFundingReservationMissing(claim_graph))
+        .inspect_err(|e| warn!(%deposit_idx, %e, "withholding withdrawal fulfillment"))?
+        .outpoint;
+    if !is_outpoint_unspent(&output_handles.bitcoind_rpc_client, &claim_funding).await? {
+        let e = ExecutorError::ClaimFundingOutPointMissing(claim_funding);
+        warn!(%deposit_idx, %e, "withholding withdrawal fulfillment");
+        return Err(e);
+    }
 
     info!(%deposit_idx, "pre-conditions satisfied, attempting to fulfill withdrawal request");
 
@@ -688,6 +703,27 @@ async fn fulfill_withdrawal(
         }
     };
 
+    // The wallet sync and the signing above can outlast the window that the first check found
+    // open.
+    if fulfillment_window_closed_at_tip(cfg, output_handles, deposit_idx, deadline).await? {
+        // NOTE: (@Rajil1213) This is rare in practice. Garbage collection of the inputs that
+        // stay reserved here is a future concern.
+        let inputs = wft_psbt
+            .unsigned_tx
+            .input
+            .iter()
+            .map(|input| input.previous_output)
+            .collect::<Vec<_>>();
+        error!(
+            %deposit_idx,
+            %txid,
+            ?inputs,
+            "withdrawal fulfillment withheld after funding; its inputs have not been released and \
+             will not be available for future use"
+        );
+        return Ok(());
+    }
+
     info!(%deposit_idx, %txid, "submitting withdrawal fulfillment transaction");
     // wft is wallet-funded: the caller chose the rate, not the protocol floor. `Psbt::fee()` gives
     // the exact value (`witness_utxo` is populated on every input, so the difference
@@ -715,6 +751,35 @@ async fn fulfill_withdrawal(
     info!(%deposit_idx, %txid, "withdrawal fulfillment confirmed");
 
     Ok(())
+}
+
+/// Returns whether the chain tip leaves fewer than the configured fulfillment window of blocks
+/// before `deadline`.
+async fn fulfillment_window_closed_at_tip(
+    cfg: &ExecutionConfig,
+    output_handles: &OutputHandles,
+    deposit_idx: DepositIdx,
+    deadline: BitcoinBlockHeight,
+) -> Result<bool, ExecutorError> {
+    let fulfillment_window = cfg.min_withdrawal_fulfillment_window;
+    let cur_height = output_handles
+        .bitcoind_rpc_client
+        .get_blockchain_info()
+        .await?
+        .blocks;
+
+    let closed = u64::from(cur_height) >= deadline.saturating_sub(fulfillment_window);
+    if closed {
+        warn!(
+            %deposit_idx,
+            %cur_height,
+            %deadline,
+            %fulfillment_window,
+            "current height exceeds deadline minus fulfillment window, skipping"
+        );
+    }
+
+    Ok(closed)
 }
 
 /// Initiates the cooperative payout flow by publishing the assignee's payout descriptor.
