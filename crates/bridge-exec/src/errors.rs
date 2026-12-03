@@ -3,6 +3,7 @@
 use bitcoin::{Amount, FeeRate, OutPoint, Txid};
 use foundationdb::FdbBindingError;
 use strata_bridge_db::fdb::errors::LayerError;
+use strata_bridge_primitives::types::GraphIdx;
 use terrors::OneOf;
 use thiserror::Error;
 
@@ -50,10 +51,13 @@ pub enum ExecutorError {
     #[error("stake outpoint {0} already spent on chain")]
     StakeOutPointAlreadySpent(OutPoint),
 
-    /// The claim funding outpoint is not among the reserved wallet's unspent outputs, and the node
-    /// does not know its transaction.
-    #[error("claim funding outpoint {0} not found in the wallet or on the node")]
+    /// The claim funding outpoint is spent or unknown to the node.
+    #[error("claim funding outpoint {0} is spent or unknown to the node")]
     ClaimFundingOutPointMissing(OutPoint),
+
+    /// No claim-funding reservation is recorded for the graph.
+    #[error("no claim funding reservation for graph {0}")]
+    ClaimFundingReservationMissing(GraphIdx),
 
     /// The claim-funding reservation recorded for a graph does not hold the amount its claim
     /// needs.

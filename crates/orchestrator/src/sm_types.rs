@@ -177,6 +177,7 @@ impl From<GraphDuty> for UnifiedDuty {
 #[cfg(test)]
 mod tests {
     use bitcoin::{Transaction, absolute, transaction};
+    use strata_bridge_primitives::covenant::CovenantId;
     use strata_bridge_sm::stake::context::StakeSMCtx;
 
     use super::*;
@@ -199,6 +200,9 @@ mod tests {
 
         let fulfill: UnifiedDuty = DepositDuty::FulfillWithdrawalRequest {
             deposit_idx: 0,
+            covenant: CovenantId::from_operator_table(&test_operator_table(3, 0), 100)
+                .expect("the test operator table forms a covenant"),
+            assignee: 0,
             watchtowers: Default::default(),
             deadline: 100,
             recipient_desc: random_p2tr_desc(),

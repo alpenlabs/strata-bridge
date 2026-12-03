@@ -11,6 +11,7 @@ use bitcoin_bosd::Descriptor;
 use musig2::{AggNonce, PartialSignature, secp256k1::Message};
 use strata_bridge_connectors::SigningInfo;
 use strata_bridge_primitives::{
+    covenant::CovenantId,
     scripts::taproot::TaprootTweak,
     types::{BitcoinBlockHeight, DepositIdx, OperatorIdx, P2POperatorPubKey},
 };
@@ -196,6 +197,10 @@ pub enum DepositDuty {
     FulfillWithdrawalRequest {
         /// The index of the deposit.
         deposit_idx: DepositIdx,
+        /// The covenant that holds the deposit.
+        covenant: CovenantId,
+        /// The operator assigned to fulfill the withdrawal.
+        assignee: OperatorIdx,
         /// The operators that can contest the assignee's claim for this deposit.
         watchtowers: BTreeSet<OperatorIdx>,
         /// Block height deadline for fulfillment.
