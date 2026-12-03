@@ -852,6 +852,42 @@ fn next_preparation_targets_the_earliest_effective_pending_change() {
 }
 
 #[test]
+fn next_covenant_identifies_the_earliest_effective_pending_change() {
+    let mut sm = OperatorSetSM::new(
+        10,
+        three_members(),
+        vec![update(15, &[], &[]), update(20, &[], &[1])],
+    )
+    .unwrap();
+    assert_eq!(
+        sm.next_covenant().unwrap(),
+        Some(expected_covenant(&sm, &[0, 2], 20)),
+        "The next covenant must skip pending operations that leave membership unchanged"
+    );
+
+    sm.process_event(
+        (),
+        OperatorSetEvent::NewBlock {
+            block_height: 11,
+            exits: vec![exit(0, 0)],
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        sm.next_covenant().unwrap(),
+        Some(expected_covenant(&sm, &[2], 20)),
+        "The next covenant must exclude members that exited after it was first projected"
+    );
+
+    advance_to(&mut sm, 20);
+    assert_eq!(
+        sm.next_covenant().unwrap(),
+        None,
+        "Without pending changes there must be no next covenant"
+    );
+}
+
+#[test]
 fn serialization_preserves_initialization_intent_and_replay_does_not_emit_again() {
     let mut sm = OperatorSetSM::new(10, three_members(), vec![]).unwrap();
     let event = OperatorSetEvent::NewBlock {
