@@ -5,7 +5,7 @@ from envs.base_test import StrataTestBase
 from factory.bridge_operator.config_cfg import BridgeConfigParams
 from factory.bridge_operator.params_cfg import BridgeProtocolParams
 from rpc.asm_types import AssignmentEntry
-from rpc.types import RpcDepositStatusComplete
+from rpc.types import RpcDepositStatusComplete, RpcPayoutKind
 from utils.bridge import bridge_rpc_url, get_bridge_nodes_and_rpcs
 from utils.deposit import (
     wait_until_deposit_status,
@@ -18,7 +18,7 @@ from utils.utils import (
     wait_for_tx_confirmation,
     wait_until,
 )
-from utils.withdrawal import wait_until_active_valid_claim
+from utils.withdrawal import wait_until_active_valid_claim, wait_until_reimbursed
 
 # Non-zero, unlike fn_uncontested_payout: the assignee must genuinely attempt the
 # cooperative payout and only fall back once this many blocks pass after fulfillment.
@@ -120,5 +120,12 @@ class CoopFailureUncontestedPayoutTest(StrataTestBase):
         # payout needed no cooperation.
         wait_until_deposit_utxo_spent(bitcoin_rpc, deposit_txid, timeout=450)
         self.logger.info("Deposit UTXO confirmed spent after uncontested payout")
+
+        wait_until_reimbursed(
+            bridge_rpc,
+            active_claim.deposit_idx,
+            active_claim.claim_txid,
+            RpcPayoutKind.UNCONTESTED,
+        )
 
         return True

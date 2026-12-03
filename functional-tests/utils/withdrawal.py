@@ -13,7 +13,13 @@ from constants import (
     DT_DEPOSIT_VOUT,
 )
 from rpc.asm_types import AssignmentEntry
-from rpc.types import RpcClaimPhaseKind, RpcPendingWithdrawalInfo
+from rpc.types import (
+    RpcClaimPhaseKind,
+    RpcPayoutKind,
+    RpcPendingWithdrawalInfo,
+    RpcReimbursementStatusComplete,
+    reimbursement_status_from_json,
+)
 from utils.deposit import wait_until_utxo_spent
 from utils.utils import find_utxo_spender_txid, wait_for_tx_confirmation, wait_until
 
@@ -126,6 +132,53 @@ def wait_until_claim_posted(
 
     assert result["active_claim"] is not None
     return result["active_claim"]
+
+
+def wait_until_reimbursed(
+    bridge_rpc,
+    deposit_idx: int,
+    claim_txid: str,
+    payout_kind: RpcPayoutKind,
+    timeout=300,
+) -> RpcReimbursementStatusComplete:
+    """Wait until `deposit_idx` reports a completed reimbursement and return its status.
+
+    Asserts that the reimbursement paid out `claim_txid` through `payout_kind`.
+    """
+    result: dict[str, RpcReimbursementStatusComplete | None] = {"status": None}
+
+    def check_reimbursed():
+        data = bridge_rpc.stratabridge_reimbursementStatus(deposit_idx)
+        logging.info(f"Reimbursement status for {deposit_idx}: {data}")
+
+        if data is None:
+            return False
+
+        status = reimbursement_status_from_json(data)
+        if not isinstance(status, RpcReimbursementStatusComplete):
+            return False
+
+        result["status"] = status
+        return True
+
+    wait_until(
+        check_reimbursed,
+        timeout=timeout,
+        step=1,
+        error_msg=(
+            f"Timeout after {timeout} seconds waiting for deposit {deposit_idx} reimbursement"
+        ),
+    )
+
+    status = result["status"]
+    assert status is not None
+    assert status.claim_txid == claim_txid, (
+        f"deposit {deposit_idx} must reimburse claim {claim_txid}, reimbursed {status}"
+    )
+    assert status.payout_kind == payout_kind, (
+        f"deposit {deposit_idx} must pay out {payout_kind.value}, paid out {status}"
+    )
+    return status
 
 
 def _claim_in_phase(bridge_rpc, deposit_idx: int, phase: RpcClaimPhaseKind) -> bool:
