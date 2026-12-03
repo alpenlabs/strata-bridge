@@ -19,9 +19,10 @@ use strata_bridge_connectors::{ParentTx, SigningInfo};
 use strata_bridge_db::{traits::BridgeDb, types::FundingAssignment};
 use strata_bridge_p2p_types::{NagRequest, NagRequestPayload, PayoutDescriptor};
 use strata_bridge_primitives::{
+    covenant::CovenantId,
     key_agg::create_agg_ctx,
     scripts::taproot::TaprootTweak,
-    types::{BitcoinBlockHeight, DepositIdx, OperatorIdx},
+    types::{BitcoinBlockHeight, DepositIdx, GraphIdx, OperatorIdx},
 };
 use strata_bridge_sm::deposit::{
     config::DepositSMCfg,
@@ -33,7 +34,7 @@ use strata_bridge_tx_graph::transactions::prelude::{
 use tracing::{error, info, warn};
 
 use crate::{
-    chain::{self, CpfpKind, is_txid_onchain, publish_signed_transaction},
+    chain::{self, CpfpKind, is_outpoint_unspent, is_txid_onchain, publish_signed_transaction},
     config::ExecutionConfig,
     cpfp::adapters::multi_anchor_spend_material,
     errors::ExecutorError,
@@ -92,6 +93,8 @@ pub async fn execute_deposit_duty(
         } => publish_deposit(&output_handles, signed_deposit_transaction.clone()).await,
         DepositDuty::FulfillWithdrawalRequest {
             deposit_idx,
+            covenant,
+            assignee,
             watchtowers,
             deadline,
             recipient_desc,
@@ -101,6 +104,8 @@ pub async fn execute_deposit_duty(
                 &cfg,
                 &output_handles,
                 *deposit_idx,
+                *covenant,
+                *assignee,
                 watchtowers,
                 *deadline,
                 recipient_desc.clone(),
@@ -473,11 +478,19 @@ async fn publish_deposit(
 /// Fulfills a user's withdrawal request by fronting funds to the user.
 ///
 /// Only the assignee executes this duty, and only once its evaluator setup with each of
-/// `watchtowers` has completed, so that it can defend the claim that reimburses it.
+/// `watchtowers` has completed, so that it can defend the claim that reimburses it, and only while
+/// the claim-funding output of the assignee's graph is unspent, since that claim cannot be
+/// published without it.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the duty's fields are passed through individually"
+)]
 async fn fulfill_withdrawal(
     cfg: &ExecutionConfig,
     output_handles: &OutputHandles,
     deposit_idx: DepositIdx,
+    covenant: CovenantId,
+    assignee: OperatorIdx,
     watchtowers: &BTreeSet<OperatorIdx>,
     deadline: BitcoinBlockHeight,
     recipient_desc: Descriptor,
@@ -538,6 +551,23 @@ async fn fulfill_withdrawal(
     ensure_evaluator_setups(output_handles.mosaic_client.as_ref(), watchtowers)
         .await
         .inspect_err(|e| warn!(%deposit_idx, %e, "withholding withdrawal fulfillment"))?;
+
+    let claim_graph = GraphIdx {
+        deposit: deposit_idx,
+        operator: assignee,
+    };
+    let claim_funding = output_handles
+        .db
+        .get_claim_funding_reservation(covenant, claim_graph)
+        .await?
+        .ok_or(ExecutorError::ClaimFundingReservationMissing(claim_graph))
+        .inspect_err(|e| warn!(%deposit_idx, %e, "withholding withdrawal fulfillment"))?
+        .outpoint;
+    if !is_outpoint_unspent(&output_handles.bitcoind_rpc_client, &claim_funding).await? {
+        let e = ExecutorError::ClaimFundingOutPointMissing(claim_funding);
+        warn!(%deposit_idx, %e, "withholding withdrawal fulfillment");
+        return Err(e);
+    }
 
     info!(%deposit_idx, "pre-conditions satisfied, attempting to fulfill withdrawal request");
 
