@@ -15,7 +15,7 @@ from envs.base_test import StrataTestBase
 from factory.bridge_operator.config_cfg import BridgeConfigParams
 from factory.bridge_operator.params_cfg import BridgeProtocolParams
 from factory.common.asm_params import AsmParams
-from rpc.types import RpcDepositStatusComplete, RpcStakeStateLabel
+from rpc.types import RpcDepositStatusComplete, RpcPayoutKind, RpcStakeStateLabel
 from utils.bitcoin import generate_blocks
 from utils.bridge import bridge_rpc_url, get_bridge_nodes_and_rpcs
 from utils.deposit import (
@@ -42,6 +42,7 @@ from utils.withdrawal import (
     wait_until_claim_posted,
     wait_until_counter_proof_posted,
     wait_until_counterproof_nack,
+    wait_until_reimbursed,
 )
 
 STALE_REJECT_LOG_MARKER = "bridge proof failed verification; publishing counterproof"
@@ -345,6 +346,14 @@ class FullMosaicInvalidCounterproofNackdTest(StrataTestBase):
         finally:
             # Stop well short of contested_payout_timelock so the slash never matures.
             miner.stop()
+
+        wait_until_reimbursed(
+            bridge_rpc,
+            self.CONTESTED_DEPOSIT_IDX,
+            claim_txid,
+            RpcPayoutKind.CONTESTED,
+            timeout=3600,
+        )
 
         # 8. Negative assertions, structural rather than timeout-based. The contested payout
         # shape above already pins the contest slash output, so no slash can have fired.

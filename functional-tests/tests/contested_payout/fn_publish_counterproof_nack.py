@@ -8,7 +8,7 @@ from envs import BridgeNetworkEnv
 from envs.base_test import StrataTestBase
 from factory.bridge_operator.config_cfg import BridgeConfigParams
 from factory.bridge_operator.params_cfg import BridgeProtocolParams
-from rpc.types import RpcDepositStatusComplete
+from rpc.types import RpcDepositStatusComplete, RpcPayoutKind
 from utils.bridge import bridge_rpc_url, get_bridge_nodes_and_rpcs
 from utils.deposit import (
     wait_until_deposit_status,
@@ -27,6 +27,7 @@ from utils.withdrawal import (
     wait_until_bridge_proof_posted,
     wait_until_claim_posted,
     wait_until_counter_proof_posted,
+    wait_until_reimbursed,
 )
 
 
@@ -222,5 +223,9 @@ class CounterproofNackPublishedOnInvalidCounterproofTest(StrataTestBase):
         # what tells us the NACK actually fired — only the contested-payout path gets there.
         wait_until_deposit_utxo_spent(bitcoin_rpc, contested_deposit_txid, timeout=450)
         self.logger.info("Deposit UTXO confirmed spent after counterproof NACK + contested payout")
+
+        wait_until_reimbursed(
+            bridge_rpc, contested_deposit_idx, claim_txid, RpcPayoutKind.CONTESTED
+        )
 
         return True
