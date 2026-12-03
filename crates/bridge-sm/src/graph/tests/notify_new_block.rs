@@ -34,6 +34,7 @@ mod tests {
             },
             watchtower::{multi_anchor_spend_for_pov, watchtower_slot_for_operator},
         },
+        state_machine::StateMachine,
         testing::test_transition,
     };
 
@@ -116,6 +117,31 @@ mod tests {
             *state_contest_block_height = contest_block_height;
         } else {
             panic!("expected Acked state");
+        }
+        state
+    }
+
+    /// Sets the fulfillment that a contested-phase `state` records; `None` marks a faulty claim.
+    fn with_fulfillment(mut state: GraphState, fulfillment: Option<bitcoin::Txid>) -> GraphState {
+        match &mut state {
+            GraphState::Contested {
+                fulfillment_txid,
+                fulfillment_block_height,
+                ..
+            } => {
+                *fulfillment_txid = fulfillment;
+                *fulfillment_block_height = fulfillment.and(*fulfillment_block_height);
+            }
+            GraphState::BridgeProofPosted {
+                fulfillment_txid, ..
+            }
+            | GraphState::BridgeProofTimedout {
+                fulfillment_txid, ..
+            }
+            | GraphState::CounterProofPosted {
+                fulfillment_txid, ..
+            } => *fulfillment_txid = fulfillment,
+            other => panic!("expected a contested-phase state, got {other}"),
         }
         state
     }
@@ -370,15 +396,68 @@ mod tests {
             get_state,
             (),
             GraphTransition {
-                from_state: contested_state_with(contest_height, signatures.clone()),
+                from_state: with_fulfillment(
+                    contested_state_with(contest_height, signatures.clone()),
+                    None,
+                ),
                 event: GraphEvent::NewBlock(NewBlockEvent {
                     block_height: new_height,
                 }),
-                expected_state: contested_state_with(new_height, signatures),
+                expected_state: with_fulfillment(
+                    contested_state_with(new_height, signatures),
+                    None,
+                ),
                 expected_duties: vec![GraphDuty::PublishSlash { signed_slash_tx }],
                 expected_signals: vec![],
             },
         );
+    }
+
+    /// A watchtower never slashes an operator whose claim has a valid fulfillment, however long
+    /// the payout timelock has expired.
+    #[test]
+    fn nonpov_no_slash_for_valid_claim_after_payout_timelock() {
+        let cfg = test_graph_sm_cfg();
+        let ctx = test_graph_sm_ctx();
+        let contest_height = LATER_BLOCK_HEIGHT;
+        let payout_timelock = u64::from(cfg.game_graph_params.contested_payout_timelock.value());
+        let new_height = contest_height + payout_timelock + 1;
+        let signatures =
+            mock_game_signatures(&generate_game_graph(&cfg, &ctx, &test_deposit_params()));
+
+        let valid_claim_states = [
+            contested_state_with(contest_height, signatures.clone()),
+            bridge_proof_posted_state_with(contest_height, signatures.clone()),
+            bridge_proof_timedout_state_with(contest_height, signatures.clone()),
+            counter_proof_posted_state_with(
+                contest_height,
+                contest_height,
+                signatures,
+                BTreeMap::new(),
+            ),
+        ];
+
+        for state in valid_claim_states {
+            let state_name = state.to_string();
+            let mut sm = create_nonpov_sm(state);
+            let output = sm
+                .process_event(
+                    (),
+                    GraphEvent::NewBlock(NewBlockEvent {
+                        block_height: new_height,
+                    }),
+                )
+                .expect("a new block applies in a contested-phase state");
+
+            assert!(
+                !output
+                    .duties
+                    .iter()
+                    .any(|duty| matches!(duty, GraphDuty::PublishSlash { .. })),
+                "a valid claim must not be slashed in {state_name}, got {:?}",
+                output.duties
+            );
+        }
     }
 
     fn contested_at(last_height: u64, contest_height: u64) -> GraphState {
@@ -622,11 +701,17 @@ mod tests {
             get_state,
             (),
             GraphTransition {
-                from_state: bridge_proof_timedout_state_with(contest_height, signatures.clone()),
+                from_state: with_fulfillment(
+                    bridge_proof_timedout_state_with(contest_height, signatures.clone()),
+                    None,
+                ),
                 event: GraphEvent::NewBlock(NewBlockEvent {
                     block_height: new_height,
                 }),
-                expected_state: bridge_proof_timedout_state_with(new_height, signatures),
+                expected_state: with_fulfillment(
+                    bridge_proof_timedout_state_with(new_height, signatures),
+                    None,
+                ),
                 expected_duties: vec![GraphDuty::PublishSlash { signed_slash_tx }],
                 expected_signals: vec![],
             },
@@ -799,11 +884,17 @@ mod tests {
             get_state,
             (),
             GraphTransition {
-                from_state: bridge_proof_posted_state_with(contest_height, signatures.clone()),
+                from_state: with_fulfillment(
+                    bridge_proof_posted_state_with(contest_height, signatures.clone()),
+                    None,
+                ),
                 event: GraphEvent::NewBlock(NewBlockEvent {
                     block_height: new_height,
                 }),
-                expected_state: bridge_proof_posted_state_with(new_height, signatures),
+                expected_state: with_fulfillment(
+                    bridge_proof_posted_state_with(new_height, signatures),
+                    None,
+                ),
                 expected_duties: vec![GraphDuty::PublishSlash { signed_slash_tx }],
                 expected_signals: vec![],
             },
@@ -949,20 +1040,26 @@ mod tests {
             get_state,
             (),
             GraphTransition {
-                from_state: counter_proof_posted_state_with(
-                    contest_height,
-                    contest_height,
-                    signatures.clone(),
-                    BTreeMap::new(),
+                from_state: with_fulfillment(
+                    counter_proof_posted_state_with(
+                        contest_height,
+                        contest_height,
+                        signatures.clone(),
+                        BTreeMap::new(),
+                    ),
+                    None,
                 ),
                 event: GraphEvent::NewBlock(NewBlockEvent {
                     block_height: new_height,
                 }),
-                expected_state: counter_proof_posted_state_with(
-                    new_height,
-                    contest_height,
-                    signatures,
-                    BTreeMap::new(),
+                expected_state: with_fulfillment(
+                    counter_proof_posted_state_with(
+                        new_height,
+                        contest_height,
+                        signatures,
+                        BTreeMap::new(),
+                    ),
+                    None,
                 ),
                 expected_duties: vec![GraphDuty::PublishSlash { signed_slash_tx }],
                 expected_signals: vec![],

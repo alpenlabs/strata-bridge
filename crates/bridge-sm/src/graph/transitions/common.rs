@@ -119,6 +119,7 @@ impl GraphSM {
             GraphState::Contested {
                 last_block_height,
                 contest_block_height,
+                fulfillment_txid,
                 graph_data,
                 graph_summary,
                 signatures,
@@ -133,6 +134,7 @@ impl GraphSM {
                     &graph_ctx,
                     new_block_event.block_height,
                     *contest_block_height,
+                    *fulfillment_txid,
                     graph_data.clone(),
                     signatures,
                 ) {
@@ -182,6 +184,7 @@ impl GraphSM {
             GraphState::BridgeProofPosted {
                 last_block_height,
                 contest_block_height,
+                fulfillment_txid,
                 graph_data,
                 signatures,
                 ..
@@ -193,6 +196,7 @@ impl GraphSM {
                     &graph_ctx,
                     new_block_event.block_height,
                     *contest_block_height,
+                    *fulfillment_txid,
                     graph_data.clone(),
                     signatures,
                 ) {
@@ -216,6 +220,7 @@ impl GraphSM {
             GraphState::BridgeProofTimedout {
                 last_block_height,
                 contest_block_height,
+                fulfillment_txid,
                 graph_data,
                 signatures,
                 ..
@@ -227,6 +232,7 @@ impl GraphSM {
                     &graph_ctx,
                     new_block_event.block_height,
                     *contest_block_height,
+                    *fulfillment_txid,
                     graph_data.clone(),
                     signatures,
                 ) {
@@ -255,6 +261,7 @@ impl GraphSM {
                     &graph_ctx,
                     new_block_event.block_height,
                     *contest_block_height,
+                    *fulfillment_txid,
                     graph_data.clone(),
                     signatures,
                 ) {
@@ -470,20 +477,22 @@ pub(super) fn check_bridge_proof_attempt(
         .then(|| bridge_proof_duty(graph_ctx, cfg, graph_data, contest_txid, anchor_height))
 }
 
-/// If the payout timelock has expired and the POV operator does not own the graph,
-/// returns a [`GraphDuty::PublishSlash`] duty. Otherwise, returns `None`.
+/// If the payout timelock has expired, the POV operator does not own the graph and the claim has
+/// no valid fulfillment, returns a [`GraphDuty::PublishSlash`] duty. Otherwise, returns `None`.
 fn check_slash_timeout(
     cfg: &GraphSMCfg,
     graph_ctx: &GraphSMCtx,
     block_height: BitcoinBlockHeight,
     contest_block_height: BitcoinBlockHeight,
+    fulfillment_txid: Option<Txid>,
     graph_data: DepositParams,
     signatures: &[Signature],
 ) -> Option<GraphDuty> {
     let payout_timelock = u64::from(cfg.game_graph_params.contested_payout_timelock.value());
     let is_own_graph = graph_ctx.operator_idx() == graph_ctx.operator_table().pov_idx();
+    let faulty_claim = fulfillment_txid.is_none();
 
-    if !is_own_graph && block_height > contest_block_height + payout_timelock {
+    if !is_own_graph && faulty_claim && block_height > contest_block_height + payout_timelock {
         let (game_graph, sigs) = unpack_game(cfg, graph_ctx, &graph_data, signatures);
         let signed_slash_tx = game_graph.slash.finalize(sigs.slash);
 
