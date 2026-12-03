@@ -4,6 +4,7 @@ pub mod deposits;
 pub mod funds;
 pub mod graphs;
 pub mod kv;
+pub mod meta;
 pub mod safe_harbour;
 pub mod signatures;
 pub mod stakes;

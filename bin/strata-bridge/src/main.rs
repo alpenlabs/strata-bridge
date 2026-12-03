@@ -8,7 +8,10 @@ use constants::{DEFAULT_THREAD_COUNT, DEFAULT_THREAD_STACK_SIZE};
 use mode::{operator, watchtower};
 use serde::de::DeserializeOwned;
 use strata_bridge_common::params::Params;
-use strata_bridge_db::fdb::client::{FdbClient, MustDrop};
+use strata_bridge_db::fdb::{
+    cfg::Config as FdbConfig,
+    client::{FdbClient, MustDrop, boot_network},
+};
 use strata_tasks::TaskManager;
 use tokio::runtime;
 use tracing::{debug, error, info, trace};
@@ -78,9 +81,16 @@ fn main() {
     // The root directory name is configured via config.fdb.root_directory (defaults to
     // "strata-bridge-v1").
     info!(root_directory = %config.db.root_directory, "initializing FoundationDB client");
-    let (fdb_client, _fdb_guard): (FdbClient, MustDrop) = runtime
-        .block_on(FdbClient::setup(config.db.clone()))
-        .expect("should initialize FDB client");
+    let _fdb_guard: MustDrop = boot_network(&config.db).expect("should boot the FDB network");
+    let fdb_client = match runtime.block_on(open_database(config.db.clone())) {
+        Ok(client) => client,
+        Err(err) => {
+            error!(%err, "cannot start on this database");
+            observability::finalize();
+            eprintln!("cannot start on this database: {err}");
+            std::process::exit(1);
+        }
+    };
     let fdb_client = Arc::new(fdb_client);
     debug!("FoundationDB client initialized");
     health_registry.mark_ok(health::COMPONENT_FDB, "client_initialized");
@@ -122,6 +132,29 @@ fn main() {
 
     info!("bridge node shutdown complete");
     observability::finalize();
+}
+
+/// Opens the bridge's existing database and checks that this release may run on it.
+///
+/// Nothing is created: a fresh node is initialized with `strata-bridge-dbtool init`.
+async fn open_database(config: FdbConfig) -> anyhow::Result<FdbClient> {
+    let root_directory = config.root_directory.clone();
+    let client = FdbClient::open_existing(config).await.map_err(|err| {
+        anyhow::anyhow!(
+            "failed to open FDB root directory {root_directory} ({err:?}): run \
+             \"strata-bridge-dbtool init --write\" once to create it"
+        )
+    })?;
+    let record = client.check_schema().await?;
+    info!(
+        schema_version = record.version,
+        "database schema matches this release"
+    );
+    client
+        .record_first_open(concat!("strata-bridge ", env!("CARGO_PKG_VERSION")))
+        .await
+        .map_err(|err| anyhow::anyhow!("failed to record the first open: {err:?}"))?;
+    Ok(client)
 }
 
 /// Reads and parses a TOML file from the given path into the given type `T`.

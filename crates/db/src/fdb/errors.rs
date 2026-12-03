@@ -23,6 +23,9 @@ pub enum LayerError {
     /// Something failed to encode. This cannot be programmatically
     /// introspected and should be logged.
     FailedToSerialize(FailureTarget, Box<dyn Debug + Send + Sync>),
+
+    /// A migration sealed this data; nothing may write to it.
+    Sealed,
 }
 
 impl LayerError {
