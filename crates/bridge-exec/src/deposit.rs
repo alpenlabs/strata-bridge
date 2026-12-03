@@ -531,22 +531,7 @@ async fn fulfill_withdrawal(
         .await;
     }
 
-    // Check if we're within the fulfillment window
-    let fulfillment_window = cfg.min_withdrawal_fulfillment_window;
-    let cur_height = output_handles
-        .bitcoind_rpc_client
-        .get_blockchain_info()
-        .await?
-        .blocks;
-
-    let reached_deadline = (cur_height as u64) >= deadline.saturating_sub(fulfillment_window);
-    if reached_deadline {
-        warn!(
-            %cur_height,
-            %deadline,
-            %fulfillment_window,
-            "current height exceeds deadline minus fulfillment window, skipping"
-        );
+    if fulfillment_window_closed_at_tip(cfg, output_handles, deposit_idx, deadline).await? {
         return Ok(());
     }
 
@@ -688,6 +673,27 @@ async fn fulfill_withdrawal(
         }
     };
 
+    // The wallet sync and the signing above can outlast the window that the first check found
+    // open.
+    if fulfillment_window_closed_at_tip(cfg, output_handles, deposit_idx, deadline).await? {
+        // NOTE: (@Rajil1213) This is rare in practice. Garbage collection of the inputs that
+        // stay reserved here is a future concern.
+        let inputs = wft_psbt
+            .unsigned_tx
+            .input
+            .iter()
+            .map(|input| input.previous_output)
+            .collect::<Vec<_>>();
+        error!(
+            %deposit_idx,
+            %txid,
+            ?inputs,
+            "withdrawal fulfillment withheld after funding; its inputs have not been released and \
+             will not be available for future use"
+        );
+        return Ok(());
+    }
+
     info!(%deposit_idx, %txid, "submitting withdrawal fulfillment transaction");
     // wft is wallet-funded: the caller chose the rate, not the protocol floor. `Psbt::fee()` gives
     // the exact value (`witness_utxo` is populated on every input, so the difference
@@ -715,6 +721,35 @@ async fn fulfill_withdrawal(
     info!(%deposit_idx, %txid, "withdrawal fulfillment confirmed");
 
     Ok(())
+}
+
+/// Returns whether the chain tip leaves fewer than the configured fulfillment window of blocks
+/// before `deadline`.
+async fn fulfillment_window_closed_at_tip(
+    cfg: &ExecutionConfig,
+    output_handles: &OutputHandles,
+    deposit_idx: DepositIdx,
+    deadline: BitcoinBlockHeight,
+) -> Result<bool, ExecutorError> {
+    let fulfillment_window = cfg.min_withdrawal_fulfillment_window;
+    let cur_height = output_handles
+        .bitcoind_rpc_client
+        .get_blockchain_info()
+        .await?
+        .blocks;
+
+    let closed = u64::from(cur_height) >= deadline.saturating_sub(fulfillment_window);
+    if closed {
+        warn!(
+            %deposit_idx,
+            %cur_height,
+            %deadline,
+            %fulfillment_window,
+            "current height exceeds deadline minus fulfillment window, skipping"
+        );
+    }
+
+    Ok(closed)
 }
 
 /// Initiates the cooperative payout flow by publishing the assignee's payout descriptor.
