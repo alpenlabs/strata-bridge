@@ -8,9 +8,8 @@
 #
 # Expected env vars (all injected by the workflow step):
 #   GITHUB_EVENT_NAME     — "push" or "workflow_dispatch"
-#   GITHUB_REF            — current ref (set by GHA on push events)
+#   GITHUB_REF            — current ref (set by GHA on push and workflow_dispatch events)
 #   GITHUB_SHA            — current commit SHA
-#   INPUT_REF             — optional override ref from workflow_dispatch input
 #   INPUT_COMPONENTS      — comma-separated list of components to build, or "all"
 #   INPUT_DEPENDENCY_TAG  — optional existing ECR tag for base/rt when not rebuilding them
 #   GITHUB_OUTPUT         — path to the GHA outputs file (set by the runner)
@@ -21,17 +20,29 @@ set -euo pipefail
 # 1. Resolve checkout ref and image tag
 # ---------------------------------------------------------------------------
 
-# If a manual ref override was supplied use it; fall back to GITHUB_REF then GITHUB_SHA.
-# GITHUB_SHA is the guaranteed-stable fallback since GITHUB_REF can be empty on some events.
-checkout_ref="${INPUT_REF:-${GITHUB_REF:-}}"
-if [[ -z "${checkout_ref}" ]]; then
-  checkout_ref="${GITHUB_SHA}"
+# Reject free-form ref overrides. Current workflows no longer expose inputs.ref,
+# but historical v* tags (v0.3.x/v0.4.x) check out this script from main and still
+# pass INPUT_REF when dispatched with `-f ref=...`.
+if [[ -n "${INPUT_REF:-}" ]]; then
+  echo "::error::Overriding the build ref via inputs.ref is not allowed; dispatch directly from main or a v* tag instead."
+  exit 1
 fi
 
-# plan-src/ is the build-ref checkout created by the workflow's second checkout step.
-# Using -C plan-src keeps the SHA derivation scoped to the ref being built, not the
+# Belt-and-suspenders ref allowlist matching the AWS environment deployment policy.
+checkout_ref="${GITHUB_REF:-}"
+if [[ "${checkout_ref}" != "refs/heads/main" && "${checkout_ref}" != refs/tags/v* ]]; then
+  echo "::error::Ref ${checkout_ref:-<empty>} is not allowed to publish images; only refs/heads/main and refs/tags/v* are permitted."
+  exit 1
+fi
+
+# plan-src/ is the build-commit checkout created by the workflow's second checkout step.
+# Using -C plan-src keeps the SHA derivation scoped to the commit being built, not the
 # workflow scripts checkout that occupies the workspace root (always pinned to main).
 resolved_sha="$(git -C plan-src rev-parse HEAD)"
+if [[ -n "${GITHUB_SHA:-}" && "${resolved_sha}" != "${GITHUB_SHA}" ]]; then
+  echo "::error::Checked-out commit ${resolved_sha} does not match workflow commit ${GITHUB_SHA}"
+  exit 1
+fi
 # 8-char short SHA — short enough to fit in Docker tag limits, unique enough for any single repo.
 image_tag="$(git -C plan-src rev-parse --short=8 HEAD)"
 

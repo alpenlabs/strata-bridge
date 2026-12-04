@@ -6,10 +6,6 @@ on:
       - 'v*'
   workflow_dispatch:
     inputs:
-      ref:
-        description: Git branch, tag, or commit SHA to build. Defaults to the selected branch in the UI.
-        required: false
-        type: string
       components:
         description: Comma-separated components to build. Use any of base,rt,strata-bridge,strata-asm-runner,secret-service,all.
         required: false
@@ -33,7 +29,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: docker-publish-ecr-${{ inputs.ref || github.ref }}
+  group: docker-publish-ecr-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -50,21 +46,9 @@ jobs:
     steps:
       - name: Validate manual inputs
         env:
-          INPUT_REF: ${{ inputs.ref }}
           INPUT_DEPENDENCY_TAG: ${{ inputs.dependency_tag }}
         run: |
           set -euo pipefail
-
-          if [[ -n "${INPUT_REF}" ]]; then
-            if [[ "${INPUT_REF}" =~ [[:space:]] ]]; then
-              echo "::error::ref must not contain whitespace"
-              exit 1
-            fi
-            if [[ ! "${INPUT_REF}" =~ ^[A-Za-z0-9._/@:-]+$ ]]; then
-              echo "::error::ref contains unsupported characters"
-              exit 1
-            fi
-          fi
 
           if [[ -n "${INPUT_DEPENDENCY_TAG}" ]]; then
             if [[ "${INPUT_DEPENDENCY_TAG}" =~ [[:space:]] ]]; then
@@ -78,27 +62,27 @@ jobs:
           fi
 
       # Workflow scripts (resolve_build_plan.sh, build_matrix.py) always come from main
-      # so only reviewed, merged code runs on the runner — an untrusted inputs.ref cannot
-      # inject code into the plan step.
+      # so only reviewed, current publish tooling runs on the runner, even when building
+      # a historical v* tag.
       - name: Checkout workflow scripts from main
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
           ref: main
 
-      # The requested build ref is checked out into plan-src/ solely to resolve its SHA.
-      # No code from it is executed by the runner directly.
-      - name: Checkout build ref into plan-src/
+      # The workflow commit (github.sha) is checked out into plan-src/ to derive the
+      # image tag. Manual dispatches always build the dispatched branch/tag directly
+      # (via "Use workflow from" or `gh workflow run --ref`), never a free-form input.
+      - name: Checkout build commit into plan-src/
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.ref }}
+          ref: ${{ github.sha }}
           path: plan-src
 
       - name: Resolve plan
         id: plan
         env:
-          INPUT_REF: ${{ inputs.ref }}
           INPUT_COMPONENTS: ${{ inputs.components }}
           INPUT_DEPENDENCY_TAG: ${{ inputs.dependency_tag }}
         # Full logic in .github/scripts/resolve_build_plan.sh + .github/scripts/build_matrix.py
@@ -107,7 +91,9 @@ jobs:
   build_dependencies:
     name: "Build Dependency Image: ${{ matrix.display_name }}"
     needs: plan
-    if: needs.plan.outputs.dependency_matrix != '[]'
+    if: >-
+      needs.plan.outputs.dependency_matrix != '[]' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     environment: AWS
     permissions:
@@ -121,21 +107,21 @@ jobs:
         include: ${{ fromJson(needs.plan.outputs.dependency_matrix) }}
     steps:
       # Workflow scripts (.trivyignore.yaml, trivy-scan action, render scripts) always come from
-      # main so only reviewed, merged code can affect the gate — an untrusted resolved_sha
-      # cannot manipulate CVE suppressions or bypass the scan action.
+      # main so only reviewed, current suppressions and scan actions run on the runner, even
+      # when building a historical v* tag.
       - name: Checkout workflow scripts from main
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
           ref: main
 
-      # The build ref is checked out into build-src/ and used only as Docker build context —
-      # no code from it is executed by the runner directly.
-      - name: Checkout build ref into build-src/
+      # The workflow commit (github.sha) is checked out into build-src/ and used only as Docker
+      # build context — no code from it is executed by the runner directly.
+      - name: Checkout build commit into build-src/
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-          ref: ${{ needs.plan.outputs.resolved_sha }}
+          ref: ${{ github.sha }}
           path: build-src
 
       - name: Cleanup space
@@ -242,8 +228,11 @@ jobs:
     # whenever the dependency job is skipped rather than treating skipped as a pass.
     if: |
       always() &&
+      !cancelled() &&
+      needs.plan.result == 'success' &&
       needs.plan.outputs.app_matrix != '[]' &&
-      (needs.build_dependencies.result == 'success' || needs.build_dependencies.result == 'skipped')
+      (needs.build_dependencies.result == 'success' || needs.build_dependencies.result == 'skipped') &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     environment: AWS
     permissions:
@@ -257,21 +246,21 @@ jobs:
         include: ${{ fromJson(needs.plan.outputs.app_matrix) }}
     steps:
       # Workflow scripts (.trivyignore.yaml, trivy-scan action, render scripts) always come from
-      # main so only reviewed, merged code can affect the gate — an untrusted resolved_sha
-      # cannot manipulate CVE suppressions or bypass the scan action.
+      # main so only reviewed, current suppressions and scan actions run on the runner, even
+      # when building a historical v* tag.
       - name: Checkout workflow scripts from main
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
           ref: main
 
-      # The build ref is checked out into build-src/ and used only as Docker build context —
-      # no code from it is executed by the runner directly.
-      - name: Checkout build ref into build-src/
+      # The workflow commit (github.sha) is checked out into build-src/ and used only as Docker
+      # build context — no code from it is executed by the runner directly.
+      - name: Checkout build commit into build-src/
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-          ref: ${{ needs.plan.outputs.resolved_sha }}
+          ref: ${{ github.sha }}
           path: build-src
 
       - name: Cleanup space
@@ -405,8 +394,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      # Render scripts always come from main — the resolved_sha is user-supplied and must
-      # not execute on the runner. Artifacts are downloaded separately and contain no code.
+      # Render scripts always come from main so summary rendering uses the latest reviewed
+      # tooling even when building a historical release tag. Artifacts are downloaded separately.
       - name: Checkout workflow scripts from main
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
