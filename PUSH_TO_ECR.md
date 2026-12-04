@@ -1,7 +1,7 @@
 # Push to ECR
 
 This repository publishes bridge images through `.github/workflows/docker-publish-ecr.yml`.
-The intended post-merge trigger is manual-only via `workflow_dispatch` so image publication stays explicit.
+Builds trigger automatically on `v*` tag pushes and can also be dispatched manually via `workflow_dispatch` from `main` or a `v*` tag (using **Use workflow from** in the Actions UI or `gh workflow run docker-publish-ecr.yml --ref <main|vX.Y.Z>`).
 
 ## Prerequisites
 
@@ -15,9 +15,6 @@ The intended post-merge trigger is manual-only via `workflow_dispatch` so image 
 
 ## Workflow Inputs
 
-- `ref`
-  - Optional git branch, tag, or commit SHA to build.
-  - If omitted, GitHub uses the branch selected in the workflow-dispatch UI.
 - `components`
   - Optional comma-separated list of images to build.
   - Allowed values: `base`, `rt`, `strata-bridge`, `strata-asm-runner`, `secret-service`, `all`.
@@ -41,7 +38,7 @@ The intended post-merge trigger is manual-only via `workflow_dispatch` so image 
 
 ## Common Runs
 
-Build everything from the selected branch:
+Build everything from `main` or a `v*` tag (selected via **Use workflow from** or `--ref`):
 
 - `components=all`
 
