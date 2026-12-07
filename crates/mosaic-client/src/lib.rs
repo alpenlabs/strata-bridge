@@ -256,14 +256,15 @@ impl<R: MosaicRpcClient + Send + Sync + 'static, P: MosaicIdResolver> MosaicClie
     }
 
     /// Polls `get_tableset_status` until the tableset is `Consumed`, checking the game
-    /// index at each step. Returns the `success` flag from the `Consumed` variant.
+    /// index at each step when one is expected. Returns the `success` flag from the
+    /// `Consumed` variant.
     //
     // TODO: <https://alpenlabs.atlassian.net/browse/STR-3754>
     // the Contest/Consumed `deposit` field will become a raw `game_index: u32`.
     async fn poll_until_consumed(
         &self,
         tableset_id: RpcTablesetId,
-        expected_game_index: GameIndex,
+        expected_game_index: Option<GameIndex>,
         operator_idx: OperatorIdx,
         role: Role,
     ) -> Result<bool, MosaicError> {
@@ -290,7 +291,9 @@ impl<R: MosaicRpcClient + Send + Sync + 'static, P: MosaicIdResolver> MosaicClie
                     deposit: game_index,
                 } => {
                     let actual_game_index = game_index.into_game_index();
-                    if expected_game_index != actual_game_index {
+                    if let Some(expected_game_index) =
+                        expected_game_index.filter(|expected| *expected != actual_game_index)
+                    {
                         error!(
                             expected = %expected_game_index,
                             actual = %actual_game_index,
@@ -310,7 +313,9 @@ impl<R: MosaicRpcClient + Send + Sync + 'static, P: MosaicIdResolver> MosaicClie
                     success,
                 } => {
                     let actual_game_index = game_index.into_game_index();
-                    if expected_game_index != actual_game_index {
+                    if let Some(expected_game_index) =
+                        expected_game_index.filter(|expected| *expected != actual_game_index)
+                    {
                         error!(
                             expected = %expected_game_index,
                             actual = %actual_game_index,
