@@ -51,7 +51,7 @@ def read_all_operator_keys() -> list[OperatorKeyInfo]:
 def wait_until(
     condition: Callable[[], bool],
     timeout: int = 120,
-    step: int = 1,
+    step: float = 1,
     error_msg: str = "Condition not met within timeout",
 ):
     """
@@ -100,7 +100,7 @@ def wait_until_logs_match(
     log_offsets: dict[str, int],
     matcher: Callable[[str], bool],
     timeout: int = 120,
-    step: int = 1,
+    step: float = 1,
     error_msg: str = "Condition not met within timeout",
 ):
     """
