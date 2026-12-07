@@ -180,7 +180,8 @@ pub trait MosaicClientApi: Send + Sync + 'static {
     ///
     /// This is a long-running call. The tableset is consumed after this.
     /// Idempotent: if evaluation is already completed, signs with the
-    /// already-extracted fault secret without re-evaluating.
+    /// already-extracted fault secret without re-evaluating, whichever game
+    /// consumed the tableset. If an evaluation is in progress, waits for it.
     /// Returns `None` if the fault secret could not be extracted.
     async fn evaluate_and_sign(
         &self,

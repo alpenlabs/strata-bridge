@@ -483,7 +483,7 @@ impl<R: MosaicRpcClient + Send + Sync + 'static, P: MosaicIdResolver> MosaicClie
             RpcTablesetStatus::Aborted { reason } => return Err(MosaicError::Aborted(reason)),
         }
 
-        self.poll_until_consumed(tableset_id, game_index, operator_idx, Role::Garbler)
+        self.poll_until_consumed(tableset_id, Some(game_index), operator_idx, Role::Garbler)
             .await?;
 
         self.read_completed_adaptor_sigs(tableset_id).await
@@ -538,28 +538,49 @@ impl<R: MosaicRpcClient + Send + Sync + 'static, P: MosaicIdResolver> MosaicClie
         tweak: Option<Tweak>,
     ) -> Result<Option<Signature>, MosaicError> {
         let tableset_id = self.get_tableset_id(Role::Evaluator, operator_idx).await?;
-        let game_id = self.provider.resolve_game_id(game_index);
-        let rpc_game_id = game_id.into();
-
-        let rpc = self.rpc.clone();
-        let withdrawal_config = EvaluatorWithdrawalConfig {
-            completed_signatures: completed_signatures.into(),
-        };
-
-        retry_with(self.default_retry_strategy(), move || {
-            let rpc = rpc.clone();
-            let withdrawal_config = withdrawal_config.clone();
-            async move {
-                rpc.evaluate_tableset(tableset_id, rpc_game_id, withdrawal_config)
-                    .await
-                    .map_err(MosaicError::rpc_error)
-            }
-        })
-        .await?;
-
-        let success = self
-            .poll_until_consumed(tableset_id, game_index, operator_idx, Role::Evaluator)
+        let status = self
+            .read_tableset_status(tableset_id, operator_idx, Role::Evaluator)
             .await?;
+
+        let success = match fault_secret_source(status)? {
+            FaultSecretSource::Evaluate => {
+                let rpc_game_id = self.provider.resolve_game_id(game_index).into();
+
+                let rpc = self.rpc.clone();
+                let withdrawal_config = EvaluatorWithdrawalConfig {
+                    completed_signatures: completed_signatures.into(),
+                };
+
+                retry_with(self.default_retry_strategy(), move || {
+                    let rpc = rpc.clone();
+                    let withdrawal_config = withdrawal_config.clone();
+                    async move {
+                        rpc.evaluate_tableset(tableset_id, rpc_game_id, withdrawal_config)
+                            .await
+                            .map_err(MosaicError::rpc_error)
+                    }
+                })
+                .await?;
+
+                self.poll_until_consumed(
+                    tableset_id,
+                    Some(game_index),
+                    operator_idx,
+                    Role::Evaluator,
+                )
+                .await?
+            }
+            FaultSecretSource::AwaitEvaluation => {
+                info!("mosaic evaluation already in progress; waiting for it to finish");
+                self.poll_until_consumed(tableset_id, None, operator_idx, Role::Evaluator)
+                    .await?
+            }
+            FaultSecretSource::Extracted => {
+                info!("reusing fault secret extracted by an earlier evaluation");
+                true
+            }
+            FaultSecretSource::Unavailable => false,
+        };
 
         if !success {
             error!("evaluation failed to extract fault secret");
@@ -589,6 +610,28 @@ impl<R: MosaicRpcClient + Send + Sync + 'static, P: MosaicIdResolver> MosaicClie
         self.subscribers.lock().await.push(send);
 
         Subscription::from_receiver(recv)
+    }
+}
+
+/// Where `evaluate_and_sign` gets the evaluator's fault secret from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FaultSecretSource {
+    Evaluate,
+    AwaitEvaluation,
+    Extracted,
+    Unavailable,
+}
+
+fn fault_secret_source(status: RpcTablesetStatus) -> Result<FaultSecretSource, MosaicError> {
+    match status {
+        RpcTablesetStatus::SetupComplete => Ok(FaultSecretSource::Evaluate),
+        RpcTablesetStatus::Contest { .. } => Ok(FaultSecretSource::AwaitEvaluation),
+        RpcTablesetStatus::Consumed { success: true, .. } => Ok(FaultSecretSource::Extracted),
+        RpcTablesetStatus::Consumed { success: false, .. } => Ok(FaultSecretSource::Unavailable),
+        RpcTablesetStatus::Incomplete { details } => Err(MosaicError::UnexpectedDepositState(
+            format!("mosaic setup incomplete: {details}"),
+        )),
+        RpcTablesetStatus::Aborted { reason } => Err(MosaicError::Aborted(reason)),
     }
 }
 
@@ -629,6 +672,57 @@ mod tests {
                 "a setup that completed must count as complete in {status:?}"
             );
         }
+    }
+
+    #[test]
+    fn fault_secret_source_follows_tableset_status() {
+        let deposit = RpcDepositId::from([1; 32]);
+        for (status, expected) in [
+            (
+                RpcTablesetStatus::SetupComplete,
+                FaultSecretSource::Evaluate,
+            ),
+            (
+                RpcTablesetStatus::Contest { deposit },
+                FaultSecretSource::AwaitEvaluation,
+            ),
+            (
+                RpcTablesetStatus::Consumed {
+                    deposit,
+                    success: true,
+                },
+                FaultSecretSource::Extracted,
+            ),
+            (
+                RpcTablesetStatus::Consumed {
+                    deposit,
+                    success: false,
+                },
+                FaultSecretSource::Unavailable,
+            ),
+        ] {
+            assert_eq!(
+                fault_secret_source(status.clone()).unwrap(),
+                expected,
+                "{status:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unusable_setup_has_no_fault_secret_source() {
+        assert!(matches!(
+            fault_secret_source(RpcTablesetStatus::Incomplete {
+                details: "garbling".to_string()
+            }),
+            Err(MosaicError::UnexpectedDepositState(_))
+        ));
+        assert!(matches!(
+            fault_secret_source(RpcTablesetStatus::Aborted {
+                reason: "protocol violation".to_string()
+            }),
+            Err(MosaicError::Aborted(_))
+        ));
     }
 
     #[test]
