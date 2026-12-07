@@ -551,7 +551,7 @@ impl<R: MosaicRpcClient + Send + Sync + 'static, P: MosaicIdResolver> MosaicClie
                     completed_signatures: completed_signatures.into(),
                 };
 
-                retry_with(self.default_retry_strategy(), move || {
+                let evaluated = retry_with(self.default_retry_strategy(), move || {
                     let rpc = rpc.clone();
                     let withdrawal_config = withdrawal_config.clone();
                     async move {
@@ -560,15 +560,21 @@ impl<R: MosaicRpcClient + Send + Sync + 'static, P: MosaicIdResolver> MosaicClie
                             .map_err(MosaicError::rpc_error)
                     }
                 })
-                .await?;
+                .await;
 
-                self.poll_until_consumed(
-                    tableset_id,
-                    Some(game_index),
-                    operator_idx,
-                    Role::Evaluator,
-                )
-                .await?
+                if let Err(e) = evaluated {
+                    // An evaluation accepted earlier or for another game also rejects this call.
+                    let status = self
+                        .read_tableset_status(tableset_id, operator_idx, Role::Evaluator)
+                        .await?;
+                    if matches!(status, RpcTablesetStatus::SetupComplete) {
+                        return Err(e);
+                    }
+                    warn!(?e, "evaluation rejected; waiting for the one in progress");
+                }
+
+                self.poll_until_consumed(tableset_id, None, operator_idx, Role::Evaluator)
+                    .await?
             }
             FaultSecretSource::AwaitEvaluation => {
                 info!("mosaic evaluation already in progress; waiting for it to finish");
