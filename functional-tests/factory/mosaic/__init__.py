@@ -57,6 +57,7 @@ class MosaicFactory(PortProbingFactory):
         props = {
             "rpc_port": rpc_port,
             "rpc_url": rpc_url,
+            "logfile": logfile,
         }
 
         svc = ProcServiceWithEnv(
