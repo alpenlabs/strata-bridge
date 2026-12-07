@@ -13044,8 +13044,10 @@ version = "0.1.0"
 dependencies = [
  "algebra",
  "async-trait",
+ "jsonrpsee",
  "mosaic-rpc-api",
  "mosaic-rpc-types",
+ "serde_json",
  "strata-bridge-primitives",
  "strata-mosaic-client-api",
  "tokio",

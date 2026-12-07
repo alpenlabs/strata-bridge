@@ -757,3 +757,239 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod evaluate_and_sign_tests {
+    use std::{
+        collections::VecDeque,
+        fmt,
+        num::NonZero,
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
+
+    use jsonrpsee::core::{
+        DeserializeOwned,
+        client::{BatchResponse, ClientT, Error},
+        params::BatchRequestBuilder,
+        traits::ToRpcParams,
+    };
+    use mosaic_rpc_types::{RpcDepositId, RpcTablesetId};
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::{GameId, PeerId, PubkeyBytes};
+
+    const WATCHTOWER: OperatorIdx = 1;
+    const EVALUATE: &str = "mosaic_evaluateTableset";
+    const SIGN: &str = "mosaic_signWithFaultSecret";
+
+    /// Mosaic RPC that replays tableset statuses, repeating the last one.
+    struct FakeMosaic {
+        statuses: Mutex<VecDeque<RpcTablesetStatus>>,
+        reject_evaluate: bool,
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl FakeMosaic {
+        fn new(statuses: impl IntoIterator<Item = RpcTablesetStatus>) -> Self {
+            Self {
+                statuses: Mutex::new(statuses.into_iter().collect()),
+                reject_evaluate: false,
+                calls: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn rejecting_evaluate(mut self) -> Self {
+            self.reject_evaluate = true;
+            self
+        }
+
+        fn count(&self, method: &str) -> usize {
+            self.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|m| *m == method)
+                .count()
+        }
+
+        fn respond(&self, method: &str) -> Result<Value, Error> {
+            self.calls.lock().unwrap().push(method.to_owned());
+            match method {
+                "mosaic_getTablesetStatus" => {
+                    let mut statuses = self.statuses.lock().unwrap();
+                    let status = if statuses.len() > 1 {
+                        statuses.pop_front()
+                    } else {
+                        statuses.front().cloned()
+                    };
+                    Ok(json!(status))
+                }
+                EVALUATE if self.reject_evaluate => {
+                    Err(Error::Custom("invalid input for state".into()))
+                }
+                EVALUATE => Ok(Value::Null),
+                SIGN => Ok(json!(signature())),
+                other => Err(Error::Custom(format!("unexpected call: {other}"))),
+            }
+        }
+    }
+
+    impl ClientT for FakeMosaic {
+        async fn notification<Params: ToRpcParams + Send>(
+            &self,
+            method: &str,
+            _params: Params,
+        ) -> Result<(), Error> {
+            Err(Error::Custom(format!("unexpected notification: {method}")))
+        }
+
+        async fn request<R: DeserializeOwned, Params: ToRpcParams + Send>(
+            &self,
+            method: &str,
+            _params: Params,
+        ) -> Result<R, Error> {
+            Ok(serde_json::from_value(self.respond(method)?)?)
+        }
+
+        async fn batch_request<'a, R: DeserializeOwned + fmt::Debug + 'a>(
+            &self,
+            _batch: BatchRequestBuilder<'a>,
+        ) -> Result<BatchResponse<'a, R>, Error> {
+            Err(Error::Custom("unexpected batch request".into()))
+        }
+    }
+
+    struct DefaultResolver;
+
+    #[async_trait::async_trait]
+    impl MosaicIdResolver for DefaultResolver {
+        async fn resolve_peer_id(&self, _: OperatorIdx) -> Result<PeerId, MosaicError> {
+            unimplemented!("tableset id is cached")
+        }
+
+        async fn resolve_operator_pubkey(
+            &self,
+            _: OperatorIdx,
+        ) -> Result<PubkeyBytes, MosaicError> {
+            unimplemented!("tableset id is cached")
+        }
+    }
+
+    fn signature() -> Signature {
+        Signature::from_slice(&[1; 64]).unwrap()
+    }
+
+    fn game(idx: u32) -> GameIndex {
+        GameIndex::from_nonzero(NonZero::new(idx).unwrap())
+    }
+
+    fn deposit(idx: u32) -> RpcDepositId {
+        let id: GameId = DefaultResolver.resolve_game_id(game(idx));
+        id.into()
+    }
+
+    async fn evaluate_and_sign(
+        rpc: &Arc<FakeMosaic>,
+        idx: u32,
+    ) -> Result<Option<Signature>, MosaicError> {
+        let client = MosaicClient::builder(rpc.clone(), DefaultResolver, 0)
+            .retry_delay(Duration::ZERO)
+            .max_retries(0)
+            .build();
+        client
+            .tablesets
+            .write()
+            .await
+            .insert((Role::Evaluator, WATCHTOWER), RpcTablesetId::new([0; 33]));
+        client
+            .evaluate_and_sign(
+                WATCHTOWER,
+                game(idx),
+                [signature(); COUNTERPROOF_N_DATA],
+                [7; 32],
+                None,
+            )
+            .await
+    }
+
+    #[tokio::test]
+    async fn unused_tableset_is_evaluated_then_signs() {
+        let rpc = Arc::new(FakeMosaic::new([
+            RpcTablesetStatus::SetupComplete,
+            RpcTablesetStatus::Contest {
+                deposit: deposit(1),
+            },
+            RpcTablesetStatus::Consumed {
+                deposit: deposit(1),
+                success: true,
+            },
+        ]));
+        assert_eq!(evaluate_and_sign(&rpc, 1).await.unwrap(), Some(signature()));
+        assert_eq!(rpc.count(EVALUATE), 1);
+    }
+
+    #[tokio::test]
+    async fn extracted_secret_signs_a_later_game_without_evaluating() {
+        let rpc = Arc::new(FakeMosaic::new([RpcTablesetStatus::Consumed {
+            deposit: deposit(1),
+            success: true,
+        }]));
+        for _ in 0..2 {
+            assert_eq!(evaluate_and_sign(&rpc, 2).await.unwrap(), Some(signature()));
+        }
+        assert_eq!(rpc.count(EVALUATE), 0);
+        assert_eq!(rpc.count(SIGN), 2);
+    }
+
+    #[tokio::test]
+    async fn running_evaluation_of_another_game_is_awaited() {
+        let rpc = Arc::new(FakeMosaic::new([
+            RpcTablesetStatus::Contest {
+                deposit: deposit(1),
+            },
+            RpcTablesetStatus::Consumed {
+                deposit: deposit(1),
+                success: true,
+            },
+        ]));
+        assert_eq!(evaluate_and_sign(&rpc, 2).await.unwrap(), Some(signature()));
+        assert_eq!(rpc.count(EVALUATE), 0);
+    }
+
+    #[tokio::test]
+    async fn rejected_evaluation_awaits_the_accepted_one() {
+        let rpc = Arc::new(
+            FakeMosaic::new([
+                RpcTablesetStatus::SetupComplete,
+                RpcTablesetStatus::Contest {
+                    deposit: deposit(1),
+                },
+                RpcTablesetStatus::Consumed {
+                    deposit: deposit(1),
+                    success: true,
+                },
+            ])
+            .rejecting_evaluate(),
+        );
+        assert_eq!(evaluate_and_sign(&rpc, 2).await.unwrap(), Some(signature()));
+    }
+
+    #[tokio::test]
+    async fn rejected_evaluation_of_unused_tableset_fails() {
+        let rpc =
+            Arc::new(FakeMosaic::new([RpcTablesetStatus::SetupComplete]).rejecting_evaluate());
+        assert!(evaluate_and_sign(&rpc, 1).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn tableset_consumed_without_secret_does_not_sign() {
+        let rpc = Arc::new(FakeMosaic::new([RpcTablesetStatus::Consumed {
+            deposit: deposit(1),
+            success: false,
+        }]));
+        assert_eq!(evaluate_and_sign(&rpc, 2).await.unwrap(), None);
+        assert_eq!(rpc.count(SIGN), 0);
+    }
+}
