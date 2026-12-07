@@ -62,4 +62,19 @@ ignore = [
   # attacker can already do.
   # Remove once 0.10.2 clears the cooldown and Cargo.lock is bumped.
   "RUSTSEC-2026-0626",
+
+  # serde_json 1.0.149 (workspace) and 1.0.150 (both SP1 guests), with the
+  # raw_value feature enabled. Fixed in 1.0.157, which is younger than the
+  # 14-day min-publish-age cooldown in .cargo/config.toml.
+  # RUSTSEC-2026-0649 needs RawValue deserialized from a serde_json::Map; the
+  # workspace never names RawValue. RUSTSEC-2026-0650 lets a crafted payload
+  # parsed into serde_json::Value bypass the nesting limit and overflow the
+  # stack. No untrusted JSON reaches a Value: the RPC server keeps params as
+  # RawValue and decodes them into typed arguments, explorer and Fireblocks
+  # responses decode into typed structs, and P2P does not use JSON. The only
+  # Value parse of a remote response is bitcoind-async-client's error path,
+  # which talks to the operator's own bitcoind.
+  # Remove once 1.0.157 clears the cooldown and all three lockfiles are bumped.
+  "RUSTSEC-2026-0649",
+  "RUSTSEC-2026-0650",
 ]
