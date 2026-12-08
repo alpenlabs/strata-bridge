@@ -66,7 +66,10 @@ ignore = [
   # responses decode into typed structs, and P2P does not use JSON. The only
   # Value parse of a remote response is bitcoind-async-client's error path,
   # which talks to the operator's own bitcoind.
+  # RUSTSEC-2026-0659 needs JSON text deserialized straight into a map with
+  # bool keys; neither the workspace nor the guests declare such a map.
   # Remove once 1.0.157 clears the cooldown and all three lockfiles are bumped.
   "RUSTSEC-2026-0649",
   "RUSTSEC-2026-0650",
+  "RUSTSEC-2026-0659",
 ]
