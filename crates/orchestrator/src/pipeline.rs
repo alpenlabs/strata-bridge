@@ -1,7 +1,10 @@
 //! The main event loop that wires all pipeline stages together:
 //! `EventsMux` → classify → `Applicator::apply_batch` → persist → dispatch.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use bitcoind_async_client::Client as BitcoinClient;
 use btc_tracker::event::BlockEvent;
@@ -16,7 +19,7 @@ use tracing::{Instrument, Span, debug, debug_span, error, info, info_span, trace
 use crate::{
     applicator::{Applicator, BatchOutput},
     duty_dispatcher::DutyDispatcher,
-    errors::PipelineError,
+    errors::{PipelineError, ProcessError},
     events_classifier::{offchain, onchain},
     events_mux::{EventsMux, SafeHarbourEvent, UnifiedEvent},
     events_router,
@@ -24,6 +27,7 @@ use crate::{
     observability,
     persister::Persister,
     safe_harbour_scan::safe_harbour_scan,
+    sidecar_hook::{self, SidecarHook},
     sm_registry::SMRegistry,
     sm_types::UnifiedDuty,
 };
@@ -41,6 +45,7 @@ pub struct Pipeline {
     persister: Persister,
     dispatcher: DutyDispatcher,
     nag_dedup: NagDedup,
+    sidecar_hook: Option<Arc<dyn SidecarHook>>,
 }
 
 impl Pipeline {
@@ -65,7 +70,25 @@ impl Pipeline {
             persister,
             dispatcher,
             nag_dedup: NagDedup::new(nag_dedup_window, nag_dedup_in_flight_timeout),
+            sidecar_hook: None,
         }
+    }
+
+    /// Attaches a sidecar hook that decides whether this node takes part in each new deposit.
+    ///
+    /// From then on, every newly registered deposit request is held in
+    /// `ParticipationPending` until `hook` decides. `decision_rx` is the channel on which the hook
+    /// signals that a decision is ready. Deposits registered before the hook is attached are
+    /// not held.
+    pub fn with_sidecar_hook(
+        mut self,
+        hook: Arc<dyn SidecarHook>,
+        decision_rx: tokio::sync::mpsc::Receiver<()>,
+    ) -> Self {
+        self.registry.hold_new_deposits();
+        self.event_mux.sidecar_hook_decision_rx = Some(decision_rx);
+        self.sidecar_hook = Some(hook);
+        self
     }
 
     /// Runs the main event loop until shutdown.
@@ -127,9 +150,20 @@ impl Pipeline {
             self.commit_batch(batch, None).await?;
         }
 
+        let mut sidecar_poll_due = self.sidecar_hook.is_some();
         loop {
             // Stage 1: Multiplex event streams
-            let event = self.event_mux.next().await;
+            let event = self
+                .event_mux
+                .next_with_sidecar_poll(sidecar_poll_due)
+                .await;
+            match &event {
+                UnifiedEvent::Block(_) | UnifiedEvent::RetryTick => {
+                    sidecar_poll_due = self.sidecar_hook.is_some();
+                }
+                UnifiedEvent::SidecarHookDecision => sidecar_poll_due = false,
+                _ => {}
+            }
 
             // Handle non-routable events (consume `event` on early exit, rebind otherwise)
             let event = match event {
@@ -187,6 +221,9 @@ impl Pipeline {
                     // On first latch: sweep and abort immediately rather than waiting for the next
                     // buried block.
                     UnifiedEvent::SafeHarbour(_) => apply_safe_harbour_scan(&mut applicator)?,
+
+                    // The selected wakeup is handled after routing, before persistence.
+                    UnifiedEvent::SidecarHookDecision => {}
 
                     _ => {
                         trace!(
@@ -254,6 +291,17 @@ impl Pipeline {
                     }
                 }
 
+                if let Some(hook) = &self.sidecar_hook {
+                    for (idx, decision) in sidecar_hook::participation_decisions_for_event(
+                        &event,
+                        applicator.registry(),
+                        hook.as_ref(),
+                    ) {
+                        applicator
+                            .apply_participation_decision(idx, decision)
+                            .map_err(ProcessError::from)?;
+                    }
+                }
                 let batch = applicator.finish();
                 self.commit_batch(batch, nag_reply.as_ref()).await?;
 
