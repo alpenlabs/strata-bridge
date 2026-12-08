@@ -10,7 +10,7 @@ mod tests {
         deposit::{
             errors::DSMError,
             events::{DepositEvent, UserTakeBackEvent},
-            state::DepositState,
+            state::{DepositState, SkipReason},
             tests::*,
         },
         signals::{DepositSignal, DepositToGraph},
@@ -142,15 +142,15 @@ mod tests {
 
     #[test]
     fn test_drt_takeback_duplicate_in_skipped() {
-        let state = DepositState::Skipped;
-
-        let tx = test_takeback_tx(OutPoint::default());
-
-        test_deposit_invalid_transition(DepositInvalidTransition {
-            from_state: state,
-            event: DepositEvent::UserTakeBack(UserTakeBackEvent { tx }),
-            expected_error: |e| matches!(e, DSMError::Duplicate { .. }),
-        });
+        for reason in [SkipReason::DepositCap, SkipReason::Sidecar] {
+            test_deposit_invalid_transition(DepositInvalidTransition {
+                from_state: DepositState::Skipped(reason),
+                event: DepositEvent::UserTakeBack(UserTakeBackEvent {
+                    tx: test_takeback_tx(OutPoint::default()),
+                }),
+                expected_error: |e| matches!(e, DSMError::Duplicate { .. }),
+            });
+        }
     }
 
     #[test]

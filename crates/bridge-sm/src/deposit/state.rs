@@ -4,7 +4,7 @@
 //! with respect to the multisig. Each state represents a specific point in the process
 //! of handling a deposit, from the initial request to the final spend.
 
-use std::{collections::BTreeMap, fmt::Display};
+use std::{collections::BTreeMap, fmt::Display, sync::Arc};
 
 use bitcoin::{Transaction, Txid};
 use bitcoin_bosd::Descriptor;
@@ -15,6 +15,17 @@ use strata_bridge_tx_graph::transactions::{
     deposit::DepositTx,
     prelude::{CooperativePayoutTx, SweepTx},
 };
+
+use crate::graph::{config::GraphSMCfg, context::GraphSMCtx};
+
+/// Why this node skipped a deposit request.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SkipReason {
+    /// The deposit cap was reached at registration.
+    DepositCap,
+    /// The sidecar declined participation before graph creation.
+    Sidecar,
+}
 
 /// The state of a Deposit.
 ///
@@ -213,11 +224,21 @@ pub enum DepositState {
         /// The partial signatures, indexed by operator, for signing the sweep transaction.
         sweep_partials: BTreeMap<OperatorIdx, PartialSignature>,
     },
-    /// This represents the terminal state for a deposit request this node declined to take part
-    /// in because its deposit cap was reached. The request is registered so the deposit index
-    /// stays aligned across operators, but no graph is generated and nothing is signed; the
-    /// depositor takes the request back after the recovery delay.
-    Skipped,
+    /// Terminal state for a deposit request skipped at the cap or declined by the sidecar.
+    /// The request is registered so its index stays aligned across operators. No graph is
+    /// generated and nothing is signed; the depositor can take it back after the recovery delay.
+    Skipped(SkipReason),
+    /// Registered request awaiting the sidecar hook's participation decision. No graphs or
+    /// signatures exist. Appended to preserve the postcard discriminants of existing states.
+    ParticipationPending {
+        /// Unsigned deposit transaction fixed at registration.
+        deposit_transaction: DepositTx,
+        /// Latest observed Bitcoin height; observation continues while no decision is available.
+        last_block_height: BitcoinBlockHeight,
+        /// Original covenant/stake bindings and graph configuration, retained across restart.
+        /// The configuration includes the stake amount of each binding at registration.
+        graph_contexts: Vec<(GraphSMCtx, Arc<GraphSMCfg>)>,
+    },
 }
 
 impl Display for DepositState {
@@ -237,7 +258,8 @@ impl Display for DepositState {
             DepositState::SweepNoncesCollected { .. } => "SweepNoncesCollected".to_string(),
             DepositState::Spent { .. } => "Spent".to_string(),
             DepositState::Aborted => "Aborted".to_string(),
-            DepositState::Skipped => "Skipped".to_string(),
+            DepositState::Skipped(_) => "Skipped".to_string(),
+            DepositState::ParticipationPending { .. } => "ParticipationPending".to_string(),
         };
         write!(f, "{}", display_str)
     }
@@ -259,7 +281,11 @@ impl DepositState {
     /// Returns the height of the last processed Bitcoin block for this deposit state.
     pub const fn last_processed_block_height(&self) -> Option<&BitcoinBlockHeight> {
         match self {
-            DepositState::Created {
+            DepositState::ParticipationPending {
+                last_block_height: block_height,
+                ..
+            }
+            | DepositState::Created {
                 last_block_height: block_height,
                 ..
             }
@@ -307,7 +333,7 @@ impl DepositState {
                 last_block_height: block_height,
                 ..
             } => Some(block_height),
-            DepositState::Spent { .. } | DepositState::Aborted | DepositState::Skipped => {
+            DepositState::Spent { .. } | DepositState::Aborted | DepositState::Skipped(_) => {
                 // Terminal states do not track block height
                 None
             }

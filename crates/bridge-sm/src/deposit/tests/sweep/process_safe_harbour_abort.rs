@@ -9,7 +9,7 @@ mod tests {
         deposit::{
             errors::DSMError,
             events::{DepositEvent, SafeHarbourAbortEvent},
-            state::DepositState,
+            state::{DepositState, SkipReason},
             tests::*,
         },
         signals::{DepositSignal, DepositToGraph},
@@ -74,7 +74,7 @@ mod tests {
     #[test]
     fn test_safe_harbour_abort_in_skipped_is_duplicate() {
         test_deposit_invalid_transition(DepositInvalidTransition {
-            from_state: DepositState::Skipped,
+            from_state: DepositState::Skipped(SkipReason::DepositCap),
             event: DepositEvent::SafeHarbourAbort(SafeHarbourAbortEvent),
             expected_error: |e| matches!(e, DSMError::Duplicate { .. }),
         });

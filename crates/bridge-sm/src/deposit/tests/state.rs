@@ -1,7 +1,10 @@
 //! Pinning tests for [`DepositState`]'s persisted encoding.
 #[cfg(test)]
 mod tests {
-    use crate::deposit::{state::DepositState, tests::*};
+    use crate::deposit::{
+        state::{DepositState, SkipReason},
+        tests::*,
+    };
 
     /// A failure here means the enum was reordered, which needs a database migration rather
     /// than a recompile.
@@ -9,7 +12,7 @@ mod tests {
     fn deposit_state_variant_indices_are_stable() {
         let desc = random_p2tr_desc();
 
-        let cases: [(u8, DepositState); 15] = [
+        let cases: [(u8, DepositState); 16] = [
             (
                 0,
                 DepositState::Created {
@@ -128,7 +131,15 @@ mod tests {
                     sweep_partials: BTreeMap::new(),
                 },
             ),
-            (14, DepositState::Skipped),
+            (14, DepositState::Skipped(SkipReason::DepositCap)),
+            (
+                15,
+                DepositState::ParticipationPending {
+                    deposit_transaction: test_deposit_txn(),
+                    last_block_height: INITIAL_BLOCK_HEIGHT,
+                    graph_contexts: vec![],
+                },
+            ),
         ];
 
         for (expected_index, state) in cases {
