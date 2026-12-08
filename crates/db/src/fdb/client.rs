@@ -44,6 +44,7 @@ impl std::fmt::Debug for FdbClient {
 enum DirectoryMode {
     CreateOrOpen,
     OpenExisting,
+    OpenPresent,
 }
 
 /// A struct that must be dropped before the program exits.
@@ -88,6 +89,17 @@ impl FdbClient {
         config: Config,
     ) -> Result<(Self, MustDrop), OneOf<(FdbBindingError, FdbError, DirectoryError)>> {
         Self::connect(config, DirectoryMode::OpenExisting).await
+    }
+
+    /// Connects to the database and opens the bridge's existing root directory and whichever of
+    /// its subspaces exist, without creating any. [`Directories::missing`] lists the others.
+    ///
+    /// Fails with [`DirectoryError::DirectoryDoesNotExists`] only when the root directory is
+    /// missing. Like [`Self::setup`], this can only be called once per process.
+    pub async fn open_present(
+        config: Config,
+    ) -> Result<(Self, MustDrop), OneOf<(FdbBindingError, FdbError, DirectoryError)>> {
+        Self::connect(config, DirectoryMode::OpenPresent).await
     }
 
     async fn connect(
@@ -135,6 +147,9 @@ impl FdbClient {
                         }
                         DirectoryMode::OpenExisting => {
                             Directories::open(&trx, &root_directory).await
+                        }
+                        DirectoryMode::OpenPresent => {
+                            Directories::open_present(&trx, &root_directory).await
                         }
                     })
                 }
@@ -623,7 +638,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::traits::BridgeDb;
+    use crate::{fdb::dirs::SubSpaceId, traits::BridgeDb};
 
     #[tokio::test]
     async fn range_reads_retry_expired_versions_and_respect_retry_budgets() {
@@ -662,6 +677,53 @@ mod tests {
             assert_eq!(attempts.load(Ordering::SeqCst), expected_attempts);
             assert_eq!(result.is_ok(), expected_attempts == 2);
         }
+        client.clear().await.unwrap().unwrap();
+        drop(client);
+        drop(guard);
+    }
+
+    #[tokio::test]
+    async fn opening_present_directories_reports_the_missing_ones() {
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = format!("test-open-present-{suffix}");
+        let (client, guard) = FdbClient::setup(Config {
+            root_directory: root.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+        let (missing, opened) = client
+            .db
+            .run(|trx, _| {
+                let root = root.clone();
+                let dirs = &client.dirs;
+                async move {
+                    foundationdb::directory::Directory::remove(
+                        &dirs.root,
+                        &trx,
+                        &[SubSpaceId::Graphs.to_string()],
+                    )
+                    .await
+                    .unwrap();
+                    let missing = Directories::open_present(&trx, &root)
+                        .await
+                        .unwrap()
+                        .missing;
+                    Ok((missing, Directories::open(&trx, &root).await.map(|_| ())))
+                }
+            })
+            .await
+            .unwrap();
+        assert_eq!(missing, [SubSpaceId::Graphs]);
+        assert!(matches!(
+            opened,
+            Err(DirectoryError::DirectoryDoesNotExists)
+        ));
+
         client.clear().await.unwrap().unwrap();
         drop(client);
         drop(guard);
