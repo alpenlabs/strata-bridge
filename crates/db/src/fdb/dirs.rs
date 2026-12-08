@@ -70,6 +70,9 @@ pub struct Directories {
 
     /// Subspace for the singleton safe-harbour latch (frozen destination address).
     pub safe_harbour: DirectorySubspace,
+
+    /// Subspaces the root lacks. Each is left at the root subspace.
+    pub missing: Vec<SubSpaceId>,
 }
 
 impl Directories {
@@ -109,11 +112,26 @@ impl Directories {
             fulfillment_funds: withdrawal_funding_outpoints,
             safe_harbour,
             operator_set,
+            missing: Vec::new(),
         })
     }
 
     /// Opens the existing root directory and its subspaces without creating anything.
     pub(crate) async fn open(
+        txn: &RetryableTransaction,
+        root_dir_name: &str,
+    ) -> Result<Self, DirectoryError> {
+        let dirs = Self::open_present(txn, root_dir_name).await?;
+        if dirs.missing.is_empty() {
+            Ok(dirs)
+        } else {
+            Err(DirectoryError::DirectoryDoesNotExists)
+        }
+    }
+
+    /// Opens the existing root directory and whichever of its subspaces exist without creating
+    /// anything.
+    pub(crate) async fn open_present(
         txn: &RetryableTransaction,
         root_dir_name: &str,
     ) -> Result<Self, DirectoryError> {
@@ -125,29 +143,29 @@ impl Directories {
             panic!("should receive a root subspace")
         };
 
-        Ok(Self {
-            signatures: open_existing_subdir(&root, txn, SubSpaceId::Signatures).await?,
-            deposits: open_existing_subdir(&root, txn, SubSpaceId::Deposits).await?,
-            graphs: open_existing_subdir(&root, txn, SubSpaceId::Graphs).await?,
-            stakes: open_existing_subdir(&root, txn, SubSpaceId::Stakes).await?,
-            claim_funding_reservations: open_existing_subdir(
-                &root,
-                txn,
-                SubSpaceId::ClaimFundingReservations,
-            )
-            .await?,
-            stake_funding_reservations: open_existing_subdir(
-                &root,
-                txn,
-                SubSpaceId::StakeFundingReservations,
-            )
-            .await?,
-            fulfillment_funds: open_existing_subdir(&root, txn, SubSpaceId::FulfillmentFunds)
-                .await?,
-            operator_set: open_existing_subdir(&root, txn, SubSpaceId::OperatorSet).await?,
-            safe_harbour: open_existing_subdir(&root, txn, SubSpaceId::SafeHarbour).await?,
-            root,
-        })
+        let mut missing = Vec::new();
+        let mut open = async |id| match open_existing_subdir(&root, txn, id).await {
+            Err(DirectoryError::DirectoryDoesNotExists) => {
+                missing.push(id);
+                Ok(root.clone())
+            }
+            opened => opened,
+        };
+        let mut dirs = Self {
+            signatures: open(SubSpaceId::Signatures).await?,
+            deposits: open(SubSpaceId::Deposits).await?,
+            graphs: open(SubSpaceId::Graphs).await?,
+            stakes: open(SubSpaceId::Stakes).await?,
+            claim_funding_reservations: open(SubSpaceId::ClaimFundingReservations).await?,
+            stake_funding_reservations: open(SubSpaceId::StakeFundingReservations).await?,
+            fulfillment_funds: open(SubSpaceId::FulfillmentFunds).await?,
+            operator_set: open(SubSpaceId::OperatorSet).await?,
+            safe_harbour: open(SubSpaceId::SafeHarbour).await?,
+            root: root.clone(),
+            missing: Vec::new(),
+        };
+        dirs.missing = missing;
+        Ok(dirs)
     }
 
     /// Clears all data stored in the directories. Only available in test mode.

@@ -17,7 +17,7 @@ const MAX_LISTED_FAILURES: usize = 20;
 pub(crate) enum Scan {
     /// The configured root directory does not exist.
     RootMissing,
-    /// The root exists and every table was scanned.
+    /// The root exists and every table it holds was scanned.
     Opened(Vec<TableReport>),
 }
 
@@ -26,6 +26,7 @@ pub(crate) enum Scan {
 pub(crate) struct TableReport {
     name: &'static str,
     codec: &'static str,
+    missing: bool,
     rows: u64,
     failed: u64,
     failures: Vec<RowFailure>,
@@ -38,17 +39,22 @@ struct RowFailure {
     error: String,
 }
 
-/// Scans every registered table, strictly checking each row.
+/// Scans every registered table that exists, strictly checking each row.
 pub(crate) async fn scan(client: &FdbClient) -> Result<Vec<TableReport>> {
     let mut reports = Vec::with_capacity(TABLES.len());
     for table in TABLES {
         let mut report = TableReport {
             name: table.subspace.into(),
             codec: codec_name(table.codec),
+            missing: client.dirs().missing.contains(&table.subspace),
             rows: 0,
             failed: 0,
             failures: Vec::new(),
         };
+        if report.missing {
+            reports.push(report);
+            continue;
+        }
         client
             .for_each_raw_row(table.dir, |key, value| {
                 report.rows += 1;
@@ -117,13 +123,17 @@ impl Report {
         Some(if self.all_rows_strict() {
             format!("v{SCHEMA_VERSION} (no version record yet)")
         } else {
-            "unknown: some rows do not match this build's layout".to_string()
+            "unknown: some tables or rows do not match this build's layout".to_string()
         })
     }
 
-    /// Whether the root exists and every stored row passed the strict check.
+    /// Whether the root exists with every table, and every stored row passed the strict check.
     pub(crate) fn all_rows_strict(&self) -> bool {
-        self.root_exists && self.tables.iter().all(|table| table.failed == 0)
+        self.root_exists
+            && self
+                .tables
+                .iter()
+                .all(|table| !table.missing && table.failed == 0)
     }
 
     pub(crate) fn print_status(&self, json: bool) -> Result<()> {
@@ -134,7 +144,9 @@ impl Report {
         if self.root_exists {
             out.push('\n');
             for table in &self.tables {
-                let check = if table.failed == 0 {
+                let check = if table.missing {
+                    "missing".to_string()
+                } else if table.failed == 0 {
                     "ok".to_string()
                 } else {
                     format!("{} failing", table.failed)
@@ -157,6 +169,9 @@ impl Report {
             return print_json(self);
         }
         let mut out = self.header();
+        for table in self.tables.iter().filter(|table| table.missing) {
+            writeln!(out, "\n{}: missing", table.name)?;
+        }
         for table in self.tables.iter().filter(|table| table.failed > 0) {
             writeln!(
                 out,
@@ -214,8 +229,8 @@ impl Report {
         if self.all_rows_strict() {
             "every row checks strictly against this release's layout"
         } else {
-            "some rows do not match this release's layout: run \"strata-bridge-dbtool verify\" \
-             to list them"
+            "some tables or rows do not match this release's layout: run \
+             \"strata-bridge-dbtool verify\" to list them"
         }
     }
 }
