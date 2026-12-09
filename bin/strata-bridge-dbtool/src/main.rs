@@ -81,7 +81,7 @@ async fn main() -> Result<ExitCode> {
 /// Opens the bridge's directories without creating anything, or returns `None` when the root
 /// directory does not exist.
 async fn open(config: FdbConfig) -> Result<Option<(FdbClient, MustDrop)>> {
-    match FdbClient::open_present(config).await {
+    match FdbClient::open_partial(config).await {
         Ok(opened) => Ok(Some(opened)),
         Err(err) => match err.narrow::<DirectoryError, _>() {
             Ok(DirectoryError::DirectoryDoesNotExists) => Ok(None),
