@@ -13035,6 +13035,7 @@ dependencies = [
  "strata-mosaic-client-api",
  "tokio",
  "tracing",
+ "wiremock",
 ]
 
 [[package]]
