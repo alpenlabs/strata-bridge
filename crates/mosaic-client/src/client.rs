@@ -483,7 +483,7 @@ impl<R: MosaicRpcClient + Send + Sync + 'static, P: MosaicIdResolver> MosaicClie
             RpcTablesetStatus::Aborted { reason } => return Err(MosaicError::Aborted(reason)),
         }
 
-        self.poll_until_consumed(tableset_id, Some(game_index), operator_idx, Role::Garbler)
+        self.poll_until_consumed(tableset_id, operator_idx, Role::Garbler, Some(game_index))
             .await?;
 
         self.read_completed_adaptor_sigs(tableset_id).await
@@ -542,7 +542,7 @@ impl<R: MosaicRpcClient + Send + Sync + 'static, P: MosaicIdResolver> MosaicClie
             .read_tableset_status(tableset_id, operator_idx, Role::Evaluator)
             .await?;
 
-        let success = match fault_secret_source(status)? {
+        let success = match FaultSecretSource::try_from(status)? {
             FaultSecretSource::Evaluate => {
                 let rpc_game_id = self.provider.resolve_game_id(game_index).into();
 
@@ -573,12 +573,12 @@ impl<R: MosaicRpcClient + Send + Sync + 'static, P: MosaicIdResolver> MosaicClie
                     warn!(?e, "evaluation rejected; waiting for the one in progress");
                 }
 
-                self.poll_until_consumed(tableset_id, None, operator_idx, Role::Evaluator)
+                self.poll_until_consumed(tableset_id, operator_idx, Role::Evaluator, None)
                     .await?
             }
             FaultSecretSource::AwaitEvaluation => {
                 info!("mosaic evaluation already in progress; waiting for it to finish");
-                self.poll_until_consumed(tableset_id, None, operator_idx, Role::Evaluator)
+                self.poll_until_consumed(tableset_id, operator_idx, Role::Evaluator, None)
                     .await?
             }
             FaultSecretSource::Extracted => {
@@ -620,24 +620,42 @@ impl<R: MosaicRpcClient + Send + Sync + 'static, P: MosaicIdResolver> MosaicClie
 }
 
 /// Where `evaluate_and_sign` gets the evaluator's fault secret from.
+///
+/// A tableset is evaluated at most once, so the fault secret extracted by that evaluation is
+/// shared by every game that later needs a signature from it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FaultSecretSource {
+    /// The setup is complete but unused: start an evaluation and wait for it to extract the
+    /// secret.
     Evaluate,
+
+    /// An evaluation, possibly for another game, is already running: wait for it to finish
+    /// instead of starting one, which mosaic would reject.
     AwaitEvaluation,
+
+    /// An earlier evaluation already extracted the secret: sign with it right away.
     Extracted,
+
+    /// An earlier evaluation finished without extracting the secret, so no signature can be
+    /// made from this tableset.
     Unavailable,
 }
 
-fn fault_secret_source(status: RpcTablesetStatus) -> Result<FaultSecretSource, MosaicError> {
-    match status {
-        RpcTablesetStatus::SetupComplete => Ok(FaultSecretSource::Evaluate),
-        RpcTablesetStatus::Contest { .. } => Ok(FaultSecretSource::AwaitEvaluation),
-        RpcTablesetStatus::Consumed { success: true, .. } => Ok(FaultSecretSource::Extracted),
-        RpcTablesetStatus::Consumed { success: false, .. } => Ok(FaultSecretSource::Unavailable),
-        RpcTablesetStatus::Incomplete { details } => Err(MosaicError::UnexpectedDepositState(
-            format!("mosaic setup incomplete: {details}"),
-        )),
-        RpcTablesetStatus::Aborted { reason } => Err(MosaicError::Aborted(reason)),
+impl TryFrom<RpcTablesetStatus> for FaultSecretSource {
+    type Error = MosaicError;
+
+    /// Fails when the setup never completed or was aborted, since neither can yield a secret.
+    fn try_from(status: RpcTablesetStatus) -> Result<Self, Self::Error> {
+        match status {
+            RpcTablesetStatus::SetupComplete => Ok(Self::Evaluate),
+            RpcTablesetStatus::Contest { .. } => Ok(Self::AwaitEvaluation),
+            RpcTablesetStatus::Consumed { success: true, .. } => Ok(Self::Extracted),
+            RpcTablesetStatus::Consumed { success: false, .. } => Ok(Self::Unavailable),
+            RpcTablesetStatus::Incomplete { details } => Err(MosaicError::UnexpectedDepositState(
+                format!("mosaic setup incomplete: {details}"),
+            )),
+            RpcTablesetStatus::Aborted { reason } => Err(MosaicError::Aborted(reason)),
+        }
     }
 }
 
@@ -708,7 +726,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                fault_secret_source(status.clone()).unwrap(),
+                FaultSecretSource::try_from(status.clone()).unwrap(),
                 expected,
                 "{status:?}"
             );
@@ -718,13 +736,13 @@ mod tests {
     #[test]
     fn unusable_setup_has_no_fault_secret_source() {
         assert!(matches!(
-            fault_secret_source(RpcTablesetStatus::Incomplete {
+            FaultSecretSource::try_from(RpcTablesetStatus::Incomplete {
                 details: "garbling".to_string()
             }),
             Err(MosaicError::UnexpectedDepositState(_))
         ));
         assert!(matches!(
-            fault_secret_source(RpcTablesetStatus::Aborted {
+            FaultSecretSource::try_from(RpcTablesetStatus::Aborted {
                 reason: "protocol violation".to_string()
             }),
             Err(MosaicError::Aborted(_))
