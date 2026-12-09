@@ -1,6 +1,6 @@
 //! Scanning the stored tables and printing what was found.
 
-use std::fmt::Write as _;
+use std::{fmt::Write as _, ops::Not};
 
 use anyhow::{Result, anyhow};
 use serde::Serialize;
@@ -51,25 +51,23 @@ pub(crate) async fn scan(client: &FdbClient) -> Result<Vec<TableReport>> {
             failed: 0,
             failures: Vec::new(),
         };
-        if report.missing {
-            reports.push(report);
-            continue;
-        }
-        client
-            .for_each_raw_row(table.dir, |key, value| {
-                report.rows += 1;
-                if let Err(err) = (table.check_row)(client.dirs(), key, value) {
-                    report.failed += 1;
-                    if report.failures.len() < MAX_LISTED_FAILURES {
-                        report.failures.push(RowFailure {
-                            key: hex::encode(key),
-                            error: err.to_string(),
-                        });
+        if report.missing.not() {
+            client
+                .for_each_raw_row(table.dir, |key, value| {
+                    report.rows += 1;
+                    if let Err(err) = (table.check_row)(client.dirs(), key, value) {
+                        report.failed += 1;
+                        if report.failures.len() < MAX_LISTED_FAILURES {
+                            report.failures.push(RowFailure {
+                                key: hex::encode(key),
+                                error: err.to_string(),
+                            });
+                        }
                     }
-                }
-            })
-            .await
-            .map_err(|err| anyhow!("failed to read {}: {err:?}", report.name))?;
+                })
+                .await
+                .map_err(|err| anyhow!("failed to read {}: {err:?}", report.name))?;
+        }
         reports.push(report);
     }
     Ok(reports)
