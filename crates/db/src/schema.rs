@@ -40,6 +40,23 @@ pub enum Codec {
     Raw,
 }
 
+impl Codec {
+    /// Short lowercase name of the encoding.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Postcard => "postcard",
+            Self::Consensus => "consensus",
+            Self::Raw => "raw",
+        }
+    }
+}
+
+impl Display for Codec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Strict check of one stored row, given its full key and value bytes.
 pub type RowCheck = fn(&Directories, &[u8], &[u8]) -> Result<(), RowError>;
 
