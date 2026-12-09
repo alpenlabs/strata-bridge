@@ -264,9 +264,9 @@ impl<R: MosaicRpcClient + Send + Sync + 'static, P: MosaicIdResolver> MosaicClie
     async fn poll_until_consumed(
         &self,
         tableset_id: RpcTablesetId,
-        expected_game_index: Option<GameIndex>,
         operator_idx: OperatorIdx,
         role: Role,
+        expected_game_index: Option<GameIndex>,
     ) -> Result<bool, MosaicError> {
         loop {
             let status = self
