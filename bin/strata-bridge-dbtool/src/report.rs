@@ -6,7 +6,7 @@ use anyhow::{Result, anyhow};
 use serde::Serialize;
 use strata_bridge_db::{
     fdb::{cfg::Config as FdbConfig, client::FdbClient},
-    schema::{Codec, SCHEMA_VERSION, TABLES},
+    schema::{SCHEMA_VERSION, TABLES},
 };
 
 /// Failing rows listed per table; the rest are only counted.
@@ -45,7 +45,7 @@ pub(crate) async fn scan(client: &FdbClient) -> Result<Vec<TableReport>> {
     for table in TABLES {
         let mut report = TableReport {
             name: table.subspace.into(),
-            codec: codec_name(table.codec),
+            codec: table.codec.as_str(),
             missing: client.dirs().missing.contains(&table.subspace),
             rows: 0,
             failed: 0,
@@ -73,14 +73,6 @@ pub(crate) async fn scan(client: &FdbClient) -> Result<Vec<TableReport>> {
         reports.push(report);
     }
     Ok(reports)
-}
-
-const fn codec_name(codec: Codec) -> &'static str {
-    match codec {
-        Codec::Postcard => "postcard",
-        Codec::Consensus => "consensus",
-        Codec::Raw => "raw",
-    }
 }
 
 /// Everything printed by `status` and `verify`.
