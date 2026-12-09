@@ -19,5 +19,6 @@ tokio.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-jsonrpsee = { workspace = true, features = ["client-core"] }
+jsonrpsee = { workspace = true, features = ["http-client"] }
 serde_json.workspace = true
+wiremock.workspace = true
