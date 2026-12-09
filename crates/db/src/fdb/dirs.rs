@@ -121,7 +121,7 @@ impl Directories {
         txn: &RetryableTransaction,
         root_dir_name: &str,
     ) -> Result<Self, DirectoryError> {
-        let dirs = Self::open_present(txn, root_dir_name).await?;
+        let dirs = Self::open_partial(txn, root_dir_name).await?;
         if dirs.missing.is_empty() {
             Ok(dirs)
         } else {
@@ -131,7 +131,7 @@ impl Directories {
 
     /// Opens the existing root directory and whichever of its subspaces exist without creating
     /// anything.
-    pub(crate) async fn open_present(
+    pub(crate) async fn open_partial(
         txn: &RetryableTransaction,
         root_dir_name: &str,
     ) -> Result<Self, DirectoryError> {
