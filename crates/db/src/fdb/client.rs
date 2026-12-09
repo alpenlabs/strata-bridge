@@ -39,12 +39,19 @@ impl std::fmt::Debug for FdbClient {
     }
 }
 
-/// Whether connecting creates missing directories.
+/// How connecting treats the root directory and its subspaces.
+///
+/// None of the modes opens a root that belongs to another layer.
 #[derive(Debug, Clone, Copy)]
 enum DirectoryMode {
+    /// Creates whatever is missing, then opens everything.
     CreateOrOpen,
+    /// Opens the full layout without creating anything; fails if the root or any subspace is
+    /// missing.
     OpenExisting,
-    OpenPresent,
+    /// Opens the root and whichever subspaces exist without creating anything; fails only if the
+    /// root is missing. The absent subspaces are listed in [`Directories::missing`].
+    OpenPartial,
 }
 
 /// A struct that must be dropped before the program exits.
@@ -96,10 +103,10 @@ impl FdbClient {
     ///
     /// Fails with [`DirectoryError::DirectoryDoesNotExists`] only when the root directory is
     /// missing. Like [`Self::setup`], this can only be called once per process.
-    pub async fn open_present(
+    pub async fn open_partial(
         config: Config,
     ) -> Result<(Self, MustDrop), OneOf<(FdbBindingError, FdbError, DirectoryError)>> {
-        Self::connect(config, DirectoryMode::OpenPresent).await
+        Self::connect(config, DirectoryMode::OpenPartial).await
     }
 
     async fn connect(
@@ -148,8 +155,8 @@ impl FdbClient {
                         DirectoryMode::OpenExisting => {
                             Directories::open(&trx, &root_directory).await
                         }
-                        DirectoryMode::OpenPresent => {
-                            Directories::open_present(&trx, &root_directory).await
+                        DirectoryMode::OpenPartial => {
+                            Directories::open_partial(&trx, &root_directory).await
                         }
                     })
                 }
@@ -683,12 +690,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn opening_present_directories_reports_the_missing_ones() {
+    async fn opening_partial_directories_reports_the_missing_ones() {
         let suffix = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = format!("test-open-present-{suffix}");
+        let root = format!("test-open-partial-{suffix}");
         let (client, guard) = FdbClient::setup(Config {
             root_directory: root.clone(),
             ..Default::default()
@@ -709,7 +716,7 @@ mod tests {
                     )
                     .await
                     .unwrap();
-                    let missing = Directories::open_present(&trx, &root)
+                    let missing = Directories::open_partial(&trx, &root)
                         .await
                         .unwrap()
                         .missing;
