@@ -2,7 +2,7 @@
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     fmt::Debug,
-    num::NonZeroU32,
+    num::{NonZeroU32, NonZeroUsize},
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -240,10 +240,13 @@ trait MempoolSource {
     /// The id of every transaction in the mempool.
     fn mempool_txids(&self) -> Result<Vec<Txid>, bitcoincore_rpc::Error>;
 
-    /// The transaction `txid`, or `None` when the node no longer has it. A node with `txindex`
-    /// also returns a transaction that confirmed after the listing, and the block that confirmed
-    /// it makes the snapshot read the mempool again.
-    fn mempool_tx(&self, txid: &Txid) -> Result<Option<Transaction>, bitcoincore_rpc::Error>;
+    /// The transaction of each of `txids`, in that order, or `None` where the node no longer has
+    /// it. A node with `txindex` also returns a transaction that confirmed after the listing, and
+    /// the block that confirmed it makes the snapshot read the mempool again.
+    fn mempool_txs(
+        &self,
+        txids: &[Txid],
+    ) -> Result<Vec<Option<Transaction>>, bitcoincore_rpc::Error>;
 }
 
 impl MempoolSource for bitcoincore_rpc::Client {
@@ -251,12 +254,18 @@ impl MempoolSource for bitcoincore_rpc::Client {
         self.get_raw_mempool()
     }
 
-    fn mempool_tx(&self, txid: &Txid) -> Result<Option<Transaction>, bitcoincore_rpc::Error> {
-        match self.get_raw_transaction(txid, None) {
-            Ok(tx) => Ok(Some(tx)),
-            Err(e) if e.is_not_found_error() => Ok(None),
-            Err(e) => Err(e),
-        }
+    fn mempool_txs(
+        &self,
+        txids: &[Txid],
+    ) -> Result<Vec<Option<Transaction>>, bitcoincore_rpc::Error> {
+        txids
+            .iter()
+            .map(|txid| match self.get_raw_transaction(txid, None) {
+                Ok(tx) => Ok(Some(tx)),
+                Err(e) if e.is_not_found_error() => Ok(None),
+                Err(e) => Err(e),
+            })
+            .collect()
     }
 }
 
@@ -270,6 +279,9 @@ fn unix_now() -> u64 {
 /// Listings that one mempool read takes at most. A read whose last listing still misses a
 /// transaction fails.
 const MAX_MEMPOOL_LISTINGS: usize = 8;
+
+/// Transactions that one fetch asks the node for at most.
+const MEMPOOL_FETCH_BATCH: NonZeroUsize = NonZeroUsize::new(100).expect("a batch holds an entry");
 
 /// Reads the mempool of `source` and fetches every transaction in it, each stamped `now`. BDK takes
 /// the conflicting transaction seen last as canonical.
@@ -285,19 +297,41 @@ fn fetch_mempool(
     source: &impl MempoolSource,
     now: u64,
 ) -> Result<WalletUpdate, BitcoinCoreSyncError> {
+    fetch_mempool_in_batches(source, now, MEMPOOL_FETCH_BATCH)
+}
+
+/// [`fetch_mempool`] with the transactions of a listing asked for `batch` at a time. A miss inside
+/// a batch does not stop the batches of its listing: the listing is read in full, so the next
+/// listing asks only for what is still missing.
+fn fetch_mempool_in_batches(
+    source: &impl MempoolSource,
+    now: u64,
+    batch: NonZeroUsize,
+) -> Result<WalletUpdate, BitcoinCoreSyncError> {
     let mut fetched = HashMap::new();
     for _ in 0..MAX_MEMPOOL_LISTINGS {
         let listing = source.mempool_txids()?;
+        let unfetched: Vec<Txid> = listing
+            .iter()
+            .filter(|txid| !fetched.contains_key(*txid))
+            .copied()
+            .collect();
         let mut missed = false;
-        for txid in &listing {
-            if fetched.contains_key(txid) {
-                continue;
+        for asked in unfetched.chunks(batch.get()) {
+            let answered = source.mempool_txs(asked)?;
+            if answered.len() != asked.len() {
+                return Err(BitcoinCoreSyncError::BatchShape {
+                    asked: asked.len(),
+                    answered: answered.len(),
+                });
             }
-            match source.mempool_tx(txid)? {
-                Some(tx) => {
-                    fetched.insert(*txid, tx);
+            for (txid, tx) in asked.iter().zip(answered) {
+                match tx {
+                    Some(tx) => {
+                        fetched.insert(*txid, tx);
+                    }
+                    None => missed = true,
                 }
-                None => missed = true,
             }
         }
         if !missed {
@@ -323,6 +357,14 @@ enum BitcoinCoreSyncError {
     /// listing that one read takes.
     #[error("the mempool kept losing transactions during {MAX_MEMPOOL_LISTINGS} listings")]
     MempoolUnsettled,
+    /// A fetch answered a different number of transactions than it was asked for.
+    #[error("a mempool fetch of {asked} transactions answered {answered}")]
+    BatchShape {
+        /// Transactions the fetch asked for.
+        asked: usize,
+        /// Slots the node answered with.
+        answered: usize,
+    },
 }
 
 /// Reads the mempool with `read_mempool` until `emit_blocks` finds no block after a read, and
@@ -399,6 +441,7 @@ mod tests {
     use std::{
         cell::RefCell,
         collections::{HashMap, VecDeque},
+        num::NonZeroUsize,
     };
 
     use bdk_wallet::bitcoin::{absolute::LockTime, transaction::Version};
@@ -417,14 +460,16 @@ mod tests {
 
     /// A node whose mempool listings play back in order. The last listing repeats, and a
     /// transaction absent from `txs` reads as gone. A transaction in `gone_on_first_fetch` reads
-    /// as gone once, then as present.
+    /// as gone once, then as present. Every batch asked of it is recorded in `batches`.
     #[derive(Default)]
     struct ScriptedMempool {
         listings: RefCell<VecDeque<Vec<Txid>>>,
         txs: HashMap<Txid, Transaction>,
         gone_on_first_fetch: RefCell<HashSet<Txid>>,
-        fetches: RefCell<Vec<Txid>>,
+        batches: RefCell<Vec<Vec<Txid>>>,
         fail_fetch: bool,
+        /// Answer every batch one slot short.
+        short_batch: bool,
     }
 
     impl ScriptedMempool {
@@ -437,6 +482,16 @@ mod tests {
                     .collect(),
                 ..Self::default()
             }
+        }
+
+        /// Every transaction asked for, in the order asked.
+        fn fetches(&self) -> Vec<Txid> {
+            self.batches.borrow().iter().flatten().copied().collect()
+        }
+
+        /// The size of every batch asked, in the order asked.
+        fn batch_sizes(&self) -> Vec<usize> {
+            self.batches.borrow().iter().map(Vec::len).collect()
         }
     }
 
@@ -451,15 +506,27 @@ mod tests {
             Ok(listing.unwrap_or_default())
         }
 
-        fn mempool_tx(&self, txid: &Txid) -> Result<Option<Transaction>, bitcoincore_rpc::Error> {
+        fn mempool_txs(
+            &self,
+            txids: &[Txid],
+        ) -> Result<Vec<Option<Transaction>>, bitcoincore_rpc::Error> {
             if self.fail_fetch {
                 return Err(bitcoincore_rpc::Error::ReturnedError("injected".into()));
             }
-            self.fetches.borrow_mut().push(*txid);
-            if self.gone_on_first_fetch.borrow_mut().remove(txid) {
-                return Ok(None);
+            self.batches.borrow_mut().push(txids.to_vec());
+            let mut txs: Vec<Option<Transaction>> = txids
+                .iter()
+                .map(|txid| {
+                    if self.gone_on_first_fetch.borrow_mut().remove(txid) {
+                        return None;
+                    }
+                    self.txs.get(txid).cloned()
+                })
+                .collect();
+            if self.short_batch {
+                txs.pop();
             }
-            Ok(self.txs.get(txid).cloned())
+            Ok(txs)
         }
     }
 
@@ -468,6 +535,133 @@ mod tests {
             WalletUpdate::Mempool { txids, txs } => (txids, txs),
             WalletUpdate::NewBlock(_) => panic!("a mempool read yields a mempool update"),
         }
+    }
+
+    /// Reads `node` with batches of `batch` entries at most.
+    fn read_in_batches(node: &ScriptedMempool, batch: usize) -> HashSet<Txid> {
+        let batch = NonZeroUsize::new(batch).expect("a test batch is not empty");
+        unpack(fetch_mempool_in_batches(node, 0, batch).expect("read")).0
+    }
+
+    #[test]
+    fn a_listing_is_fetched_in_batches_of_the_given_size() {
+        let txs: Vec<Transaction> = (1..=5).map(tx).collect();
+        let listing: Vec<Txid> = txs.iter().map(Transaction::compute_txid).collect();
+        let node = ScriptedMempool::new(vec![listing.clone()], &txs.iter().collect::<Vec<_>>());
+        let txids = read_in_batches(&node, 2);
+        assert_eq!(
+            txids,
+            listing.iter().copied().collect::<HashSet<_>>(),
+            "every listed transaction is in the snapshot"
+        );
+        assert_eq!(
+            node.batch_sizes(),
+            [2, 2, 1],
+            "the listing goes out in full batches and one remainder"
+        );
+        assert_eq!(
+            node.fetches(),
+            listing,
+            "the batches keep the listing order"
+        );
+    }
+
+    #[test]
+    fn a_listing_of_full_batches_sends_no_empty_batch() {
+        let txs: Vec<Transaction> = (1..=4).map(tx).collect();
+        let listing: Vec<Txid> = txs.iter().map(Transaction::compute_txid).collect();
+        let node = ScriptedMempool::new(vec![listing], &txs.iter().collect::<Vec<_>>());
+        read_in_batches(&node, 2);
+        assert_eq!(
+            node.batch_sizes(),
+            [2, 2],
+            "an exact multiple of the batch size sends no trailing empty batch"
+        );
+    }
+
+    /// A miss inside a batch does not stop the batches of that listing, and the next listing
+    /// fetches only the missed and the new transactions.
+    #[test]
+    fn a_miss_inside_a_batch_fetches_only_the_missed_and_new_entries() {
+        let (a, back, c, newcomer) = (tx(1), tx(2), tx(3), tx(4));
+        let node = ScriptedMempool {
+            gone_on_first_fetch: RefCell::new(HashSet::from([back.compute_txid()])),
+            ..ScriptedMempool::new(
+                vec![
+                    vec![a.compute_txid(), back.compute_txid(), c.compute_txid()],
+                    vec![
+                        a.compute_txid(),
+                        back.compute_txid(),
+                        c.compute_txid(),
+                        newcomer.compute_txid(),
+                    ],
+                ],
+                &[&a, &back, &c, &newcomer],
+            )
+        };
+        let txids = read_in_batches(&node, 2);
+        assert_eq!(
+            txids,
+            HashSet::from([
+                a.compute_txid(),
+                back.compute_txid(),
+                c.compute_txid(),
+                newcomer.compute_txid()
+            ]),
+            "the second listing completes the snapshot"
+        );
+        assert_eq!(
+            node.batches.borrow().as_slice(),
+            [
+                vec![a.compute_txid(), back.compute_txid()],
+                vec![c.compute_txid()],
+                vec![back.compute_txid(), newcomer.compute_txid()],
+            ],
+            "the miss finishes the listing, and the relist asks only for what is not fetched"
+        );
+    }
+
+    #[test]
+    fn a_relist_with_nothing_left_to_fetch_sends_no_batch() {
+        let (a, gone) = (tx(1), tx(2));
+        let node = ScriptedMempool::new(
+            vec![
+                vec![a.compute_txid(), gone.compute_txid()],
+                vec![a.compute_txid()],
+            ],
+            &[&a],
+        );
+        let txids = read_in_batches(&node, 2);
+        assert_eq!(
+            txids,
+            HashSet::from([a.compute_txid()]),
+            "the snapshot is the relist"
+        );
+        assert_eq!(
+            node.batch_sizes(),
+            [2],
+            "a relist whose every entry is fetched asks the node for nothing"
+        );
+    }
+
+    #[test]
+    fn a_batch_answered_short_fails_the_read() {
+        let (a, b) = (tx(1), tx(2));
+        let node = ScriptedMempool {
+            short_batch: true,
+            ..ScriptedMempool::new(vec![vec![a.compute_txid(), b.compute_txid()]], &[&a, &b])
+        };
+        let batch = NonZeroUsize::new(2).expect("non-zero");
+        assert!(
+            matches!(
+                fetch_mempool_in_batches(&node, 0, batch),
+                Err(BitcoinCoreSyncError::BatchShape {
+                    asked: 2,
+                    answered: 1
+                })
+            ),
+            "a batch with a slot missing is not a snapshot"
+        );
     }
 
     #[test]
@@ -525,7 +719,7 @@ mod tests {
             "the second listing brings in the replacement"
         );
         assert_eq!(
-            node.fetches.borrow().as_slice(),
+            node.fetches(),
             [
                 other.compute_txid(),
                 replaced.compute_txid(),
