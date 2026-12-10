@@ -102,21 +102,19 @@ impl FdbClient {
 
     /// Records that a node of release `opened_by` opened this data, unless one already did.
     pub async fn record_first_open(&self, opened_by: &str) -> Result<(), MetaError> {
-        if self.first_open().await?.is_some() {
-            return Ok(());
-        }
         let unix_secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|elapsed| elapsed.as_secs())
             .unwrap_or_default();
-        self.basic_set::<FirstOpenRowSpec>(
+        self.basic_get_or_set_assignment::<FirstOpenRowSpec>(
             MetaKey::FirstOpen,
             FirstOpen {
                 opened_by: opened_by.to_string(),
                 unix_secs,
             },
         )
-        .await
+        .await?;
+        Ok(())
     }
 
     /// Checks that a node of this release may run on the stored data: it must carry a version
