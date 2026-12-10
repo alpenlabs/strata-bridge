@@ -19,10 +19,29 @@ use crate::{
         row_spec::{
             deposits::DepositStateKey,
             kv::{KVRowSpec, PackableKey, SerializableValue},
+            meta::MetaKey,
         },
     },
     types::FundingAssignment,
 };
+
+/// Fails with [`LayerError::Sealed`] if a migration has sealed the data.
+///
+/// The read is not a snapshot read, so it conflicts with a concurrent seal: a migration that
+/// seals the data after this read aborts the caller's commit instead of losing it. Every
+/// transaction that mutates node data must call this before it writes.
+pub(super) async fn ensure_unsealed(
+    trx: &Transaction,
+    fence_key: Option<&[u8]>,
+) -> Result<(), TransactionError> {
+    let Some(fence_key) = fence_key else {
+        return Ok(());
+    };
+    if trx.get(fence_key, false).await?.is_some() {
+        return Err(TransactionError::Layer(LayerError::Sealed));
+    }
+    Ok(())
+}
 
 type DecodedRows<RS> = Vec<(<RS as KVRowSpec>::Key, <RS as KVRowSpec>::Value)>;
 
@@ -261,6 +280,23 @@ impl FdbClient {
             .map_err(Into::into)
     }
 
+    /// Packed key of the fence, or `None` for a database without a meta subspace.
+    pub(super) fn fence_key(&self) -> Option<Vec<u8>> {
+        MetaKey::Fence.pack(&self.dirs).ok()
+    }
+
+    /// Fence key to check before writing `key`, or `None` when the write is not fenced.
+    ///
+    /// Meta records hold the fence itself and a migration's own bookkeeping, so they stay
+    /// writable on sealed data.
+    fn fence_key_for(&self, key: &[u8]) -> Option<Vec<u8>> {
+        let meta = self.dirs.meta.as_ref()?;
+        if meta.is_start_of(key) {
+            return None;
+        }
+        self.fence_key()
+    }
+
     // ── Auto-transactional primitives ───────────────────────────────
 
     /// Basic generic set operation.
@@ -278,8 +314,10 @@ impl FdbClient {
             .map_err(LayerError::failed_to_serialize_value)
             .map_err(OneOf::new)?;
 
-        self.transact((packed, serialized), |trx, data| {
+        let fence = self.fence_key_for(packed.as_ref());
+        self.transact((packed, serialized, fence), |trx, data| {
             Box::pin(async move {
+                ensure_unsealed(trx, data.2.as_deref()).await?;
                 trx.set(data.0.as_ref(), data.1.as_ref());
                 Ok(())
             })
@@ -330,9 +368,11 @@ impl FdbClient {
             .map_err(LayerError::failed_to_serialize_value)
             .map_err(OneOf::new)?;
 
+        let fence = self.fence_key_for(packed.as_ref());
         let existing = self
-            .transact((packed, serialized), |trx, data| {
+            .transact((packed, serialized, fence), |trx, data| {
                 Box::pin(async move {
+                    ensure_unsealed(trx, data.2.as_deref()).await?;
                     let existing = trx.get(data.0.as_ref(), false).await?;
                     if existing.is_none() {
                         trx.set(data.0.as_ref(), data.1.as_ref());
@@ -411,9 +451,11 @@ impl FdbClient {
             .map_err(LayerError::failed_to_pack_key)
             .map_err(OneOf::new)?;
 
-        self.transact(packed, |trx, data| {
+        let fence = self.fence_key_for(packed.as_ref());
+        self.transact((packed, fence), |trx, data| {
             Box::pin(async move {
-                trx.clear(data.as_ref());
+                ensure_unsealed(trx, data.1.as_deref()).await?;
+                trx.clear(data.0.as_ref());
                 Ok(())
             })
         })
@@ -591,8 +633,10 @@ impl FdbClient {
 
         let (graph_begin, graph_end) = self.dirs.graphs.subspace(&(deposit_idx,)).range();
 
-        self.transact((deposit_key, graph_begin, graph_end), |trx, data| {
+        let fence = self.fence_key();
+        self.transact((deposit_key, graph_begin, graph_end, fence), |trx, data| {
             Box::pin(async move {
+                ensure_unsealed(trx, data.3.as_deref()).await?;
                 trx.clear(data.0.as_ref());
                 trx.clear_range(&data.1, &data.2);
                 Ok(())
@@ -616,8 +660,10 @@ impl FdbClient {
         let graphs = self.dirs.graphs.clone();
         let (begin, end) = graphs.range();
 
-        self.transact((begin, end, graphs, operator_idx), |trx, data| {
+        let fence = self.fence_key();
+        self.transact((begin, end, graphs, operator_idx, fence), |trx, data| {
             Box::pin(async move {
+                ensure_unsealed(trx, data.4.as_deref()).await?;
                 let mut opt = RangeOption::from((data.0.clone(), data.1.clone()));
                 // WantAll is a transfer hint that requests large batches
                 // up-front, but does not guarantee all results in a single
