@@ -6,6 +6,7 @@ import toml
 
 from envs import AsmEnvConfig, OperatorSetChangeEnv, StrataLiveEnv
 from envs.base_test import StrataTestBase
+from factory.bridge_operator import init_database
 from factory.bridge_operator.params_cfg import BridgeProtocolParams
 from utils.covenant import wait_until_current_covenant
 from utils.dev_cli import DevCli
@@ -36,11 +37,12 @@ OPERATOR_UPDATE_DEPTH = 10
 
 
 def use_clean_database(node) -> None:
-    """Point `node` at an empty FoundationDB namespace, as a node redeployed without its state."""
+    """Point `node` at a newly initialized database, as a node redeployed without its state."""
     config_path = Path(node.props["config_path"])
     config = toml.load(config_path)
     config["db"]["root_directory"] = f"{config['db']['root_directory']}-clean"
     config_path.write_text(toml.dumps(config))
+    init_database(str(config_path), node.env)
 
 
 @flexitest.register
