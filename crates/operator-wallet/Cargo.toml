@@ -13,6 +13,7 @@ bdk_bitcoind_rpc.workspace = true
 bdk_wallet = { workspace = true, features = ["rusqlite"] }
 bitcoin-bosd.workspace = true
 rand.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
@@ -22,7 +23,6 @@ hex = { workspace = true, optional = true }
 jsonwebtoken = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 
 [features]
@@ -33,7 +33,6 @@ fireblocks = [
   "dep:jsonwebtoken",
   "dep:reqwest",
   "dep:serde",
-  "dep:serde_json",
   "dep:sha2",
 ]
 test-utils = []
