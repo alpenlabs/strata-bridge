@@ -15,8 +15,8 @@ use terrors::OneOf;
 
 use crate::{
     fdb::{
-        client::FdbClient,
-        errors::LayerError,
+        client::{FdbClient, ensure_unsealed},
+        errors::{LayerError, TransactionError},
         row_spec::{
             deposits::{DepositStateKey, DepositStateRowSpec},
             funds::{
@@ -26,8 +26,6 @@ use crate::{
                 WithdrawalFundingRowSpec, WithdrawalFundingValue,
             },
             graphs::GraphStateRowSpec,
-            kv::PackableKey,
-            meta::MetaKey,
             operator_set::{OperatorSetKey, OperatorSetRowSpec},
             safe_harbour::{SafeHarbourKey, SafeHarbourRowSpec},
             signatures::{SignatureKey, SignatureRowSpec},
@@ -385,21 +383,17 @@ impl BridgeDb for FdbClient {
                 .map_err(|e| OneOf::new(FdbBindingError::from(e)))?;
         }
 
-        let fence_key = self.fence_key().map_err(OneOf::new)?;
+        let fence_key = self.fence_key();
         loop {
-            // A non-snapshot read conflicts with a concurrent seal, so a migration that seals
-            // this data after the read aborts this commit instead of losing it.
-            if let Some(fence_key) = &fence_key {
-                match trx.get(fence_key, false).await {
-                    Ok(Some(_)) => return Err(OneOf::new(LayerError::Sealed)),
-                    Ok(None) => {}
-                    Err(err) => {
-                        trx = trx
-                            .on_error(err)
-                            .await
-                            .map_err(|e| OneOf::new(FdbBindingError::from(e)))?;
-                        continue;
-                    }
+            match ensure_unsealed(&trx, fence_key.as_deref()).await {
+                Ok(()) => {}
+                Err(TransactionError::Layer(err)) => return Err(OneOf::new(err)),
+                Err(TransactionError::Fdb(err)) => {
+                    trx = trx
+                        .on_error(err)
+                        .await
+                        .map_err(|e| OneOf::new(FdbBindingError::from(e)))?;
+                    continue;
                 }
             }
             self.persist_batch_in(&trx, batch).map_err(OneOf::new)?;
@@ -432,17 +426,6 @@ impl BridgeDb for FdbClient {
 }
 
 impl FdbClient {
-    /// Packed key of the fence, or `None` for a database without a meta subspace.
-    fn fence_key(&self) -> Result<Option<Vec<u8>>, LayerError> {
-        if self.dirs().meta.is_none() {
-            return Ok(None);
-        }
-        MetaKey::Fence
-            .pack(self.dirs())
-            .map(Some)
-            .map_err(LayerError::failed_to_pack_key)
-    }
-
     /// Stages a complete batch in the caller's transaction without committing it.
     /// Dropping or cancelling the transaction discards every mutation.
     fn persist_batch_in(&self, trx: &Transaction, batch: &WriteBatch) -> Result<(), LayerError> {

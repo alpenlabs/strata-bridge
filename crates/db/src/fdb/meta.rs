@@ -140,6 +140,9 @@ impl FdbClient {
 mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    use bitcoin::{Txid, hashes::Hash};
+    use secp256k1::schnorr::Signature;
+
     use super::*;
     use crate::{fdb::cfg::Config, traits::BridgeDb, types::WriteBatch};
 
@@ -217,6 +220,35 @@ mod tests {
             err.narrow::<LayerError, _>(),
             Ok(LayerError::Sealed)
         ));
+
+        // Writes outside a batch are fenced too; meta records stay writable.
+        let sealed_writes = [
+            client
+                .set_signature(
+                    0,
+                    Txid::all_zeros(),
+                    0,
+                    Signature::from_slice(&[1; 64]).unwrap(),
+                )
+                .await,
+            client
+                .get_or_set_withdrawal_funding_outpoints(0, vec![])
+                .await
+                .map(drop),
+            client.delete_deposit_state(0).await,
+            client.delete_deposit(0).await,
+            client.delete_operator(0).await,
+        ];
+        for result in sealed_writes {
+            assert!(matches!(
+                result.unwrap_err().narrow::<LayerError, _>(),
+                Ok(LayerError::Sealed)
+            ));
+        }
+        client
+            .set_schema_record(record(SCHEMA_VERSION))
+            .await
+            .unwrap();
 
         client.clear().await.unwrap().unwrap();
         drop(client);
