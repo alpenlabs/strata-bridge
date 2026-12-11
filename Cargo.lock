@@ -12394,6 +12394,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "strata-bridge-db-migrations"
+version = "0.1.0"
+dependencies = [
+ "postcard",
+ "serde",
+ "sha2 0.10.9",
+ "strata-bridge-db",
+ "strata-bridge-sm",
+]
+
+[[package]]
 name = "strata-bridge-dbtool"
 version = "0.1.0"
 dependencies = [

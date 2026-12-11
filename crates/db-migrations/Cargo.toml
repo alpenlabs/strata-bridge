@@ -1,0 +1,15 @@
+[package]
+name = "strata-bridge-db-migrations"
+version = "0.1.0"
+edition = "2024"
+
+[lints]
+workspace = true
+
+[dependencies]
+strata-bridge-db.workspace = true
+strata-bridge-sm.workspace = true
+
+postcard.workspace = true
+serde.workspace = true
+sha2.workspace = true
