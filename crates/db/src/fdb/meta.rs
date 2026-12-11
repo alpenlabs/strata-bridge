@@ -12,9 +12,12 @@ use crate::{
     fdb::{
         client::FdbClient,
         errors::LayerError,
-        row_spec::meta::{
-            Fence, FenceRowSpec, FirstOpen, FirstOpenRowSpec, MetaKey, SchemaRecord,
-            SchemaRecordRowSpec,
+        row_spec::{
+            kv::{PackableKey, SerializableValue},
+            meta::{
+                Fence, FenceRowSpec, FirstOpen, FirstOpenRowSpec, MetaKey, SchemaRecord,
+                SchemaRecordRowSpec,
+            },
         },
     },
     schema::SCHEMA_VERSION,
@@ -101,19 +104,57 @@ impl FdbClient {
     }
 
     /// Records that a node of release `opened_by` opened this data, unless one already did.
-    pub async fn record_first_open(&self, opened_by: &str) -> Result<(), MetaError> {
+    ///
+    /// The same transaction requires the version record to be present and the data unsealed.
+    /// A migration undo that deleted this data after [`Self::check_schema`] passed therefore
+    /// fails the node here instead of letting it run on data that is gone.
+    pub async fn record_first_open(&self, opened_by: &str) -> Result<(), SchemaCheckError> {
         let unix_secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|elapsed| elapsed.as_secs())
             .unwrap_or_default();
-        self.basic_get_or_set_assignment::<FirstOpenRowSpec>(
-            MetaKey::FirstOpen,
-            FirstOpen {
-                opened_by: opened_by.to_string(),
-                unix_secs,
-            },
-        )
-        .await?;
+        let first_open = FirstOpen {
+            opened_by: opened_by.to_string(),
+            unix_secs,
+        }
+        .serialize()
+        .map_err(LayerError::failed_to_serialize_value)
+        .map_err(|err| SchemaCheckError::Db(OneOf::new(err)))?;
+        let keys = [MetaKey::Schema, MetaKey::Fence, MetaKey::FirstOpen]
+            .map(|key| key.pack(self.dirs()).ok());
+        let [Some(schema_key), Some(fence_key), Some(first_open_key)] = keys else {
+            return Err(SchemaCheckError::NoVersionRecord);
+        };
+
+        let (recorded, fence) = self
+            .transact(
+                (schema_key, fence_key, first_open_key, first_open),
+                |trx, (schema_key, fence_key, first_open_key, first_open)| {
+                    Box::pin(async move {
+                        let recorded = trx.get(schema_key, false).await?.is_some();
+                        let fence = trx.get(fence_key, false).await?.map(|raw| raw.to_vec());
+                        if recorded
+                            && fence.is_none()
+                            && trx.get(first_open_key, false).await?.is_none()
+                        {
+                            trx.set(first_open_key, first_open);
+                        }
+                        Ok((recorded, fence))
+                    })
+                },
+            )
+            .await
+            .map_err(SchemaCheckError::Db)?;
+
+        if let Some(fence) = fence {
+            let fence = Fence::deserialize(&fence)
+                .map_err(LayerError::failed_to_deserialize_value)
+                .map_err(|err| SchemaCheckError::Db(OneOf::new(err)))?;
+            return Err(SchemaCheckError::Sealed(fence));
+        }
+        if !recorded {
+            return Err(SchemaCheckError::NoVersionRecord);
+        }
         Ok(())
     }
 
