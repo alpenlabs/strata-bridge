@@ -17,24 +17,84 @@
 //! - `replay_other_txid`: a *different* connector-spending tx arrives at a state that already has
 //!   one recorded.
 
-use bitcoin::{OutPoint, Transaction, Txid, hashes::Hash};
-use strata_bridge_test_utils::bitcoin::generate_spending_tx;
-use strata_bridge_tx_graph::transactions::prelude::ClaimTx;
-
-use crate::graph::{
-    errors::{GSMError, GSMResult},
-    events::PayoutConnectorSpentEvent,
-    machine::GSMOutput,
-    state::{AbortReason, GraphState},
-    tests::{
-        create_sm,
-        mock_states::{
-            TEST_GRAPH_SUMMARY, all_nackd_state, all_state_variants, bridge_proof_posted_state,
-            claimed_state, contested_state, counter_proof_posted_state,
-        },
-        test_deposit_outpoint,
+use bitcoin::{
+    OutPoint, Transaction, Txid, Witness,
+    hashes::{Hash, sha256},
+    relative,
+};
+use strata_bridge_connectors::prelude::AdminSignature;
+use strata_bridge_test_utils::{bitcoin::generate_spending_tx, prelude::generate_signature};
+use strata_bridge_tx_graph::{
+    game_graph::GameConnectors,
+    transactions::prelude::{
+        AdminBlockPayoutData, AdminBlockPayoutTx, ClaimTx, ContestTx, CounterproofTx,
+        UnstakingBlockPayoutData, UnstakingBlockPayoutTx,
     },
 };
+
+use crate::{
+    graph::{
+        errors::{GSMError, GSMResult},
+        events::{
+            BridgeProofConfirmedEvent, BridgeProofTimeoutConfirmedEvent, ContestConfirmedEvent,
+            CounterProofAckConfirmedEvent, CounterProofConfirmedEvent,
+            CounterProofNackConfirmedEvent, GraphEvent, NewBlockEvent, PayoutConnectorSpentEvent,
+        },
+        machine::{GSMOutput, GraphSM},
+        state::{AbortReason, GraphState, PayoutBlocker},
+        tests::{
+            LATER_BLOCK_HEIGHT, N_TEST_OPERATORS, TEST_NONPOV_IDX, build_test_graph_summary,
+            create_sm, dummy_proof_receipt,
+            mock_states::{
+                TEST_FULFILLMENT_TXID, TEST_GRAPH_SUMMARY, all_nackd_state, all_state_variants,
+                bridge_proof_posted_state, claimed_state, contested_state,
+                counter_proof_posted_state,
+            },
+            test_bridge_proof_tx, test_counterproof_tx, test_deposit_outpoint, test_deposit_params,
+            test_graph_sm_cfg, test_graph_sm_ctx,
+        },
+    },
+    state_machine::StateMachine,
+    tx_classifier::{TxClassifier, classify_payout_blocker},
+};
+
+/// Builds blocking transactions with connector witnesses and mock admin signatures.
+fn block_payout_txs() -> [Transaction; 2] {
+    let cfg = test_graph_sm_cfg();
+    let data = test_deposit_params();
+    let mut context = test_graph_sm_ctx();
+    context.unstaking_image = sha256::Hash::hash(&[1; 32]);
+    let setup = context.generate_setup_params(&cfg, &data);
+    let connectors = GameConnectors::new(data.game_index, &cfg.game_graph_params, &setup);
+    let admin = AdminBlockPayoutTx::new(
+        AdminBlockPayoutData {
+            claim_txid: TEST_GRAPH_SUMMARY.claim,
+        },
+        connectors.claim_admin_payout,
+    )
+    .finalize_partial(
+        (0..cfg.admin.threshold)
+            .map(|pubkey_index| AdminSignature {
+                pubkey_index,
+                signature: generate_signature(),
+            })
+            .collect(),
+    );
+    let unstaking = UnstakingBlockPayoutTx::new(
+        UnstakingBlockPayoutData {
+            claim_txid: TEST_GRAPH_SUMMARY.claim,
+        },
+        connectors.claim_unstaking_payout,
+    )
+    .finalize_partial([1; 32]);
+    [admin, unstaking]
+}
+
+fn create_block_sm(state: GraphState) -> GraphSM {
+    let mut sm = create_sm(state);
+    sm.context.unstaking_image = sha256::Hash::hash(&[1; 32]);
+    sm
+}
 
 fn run(initial: GraphState, tx: Transaction) -> GSMResult<(GraphState, GSMOutput)> {
     let mut sm = create_sm(initial);
@@ -195,10 +255,13 @@ fn outcome_of(initial: &GraphState, result: GSMResult<(GraphState, GSMOutput)>) 
             ),
             other => {
                 let mut expected = initial.clone();
-                if !expected.set_payout_connector_spent(other.payout_connector_spent_txid().expect(
-                    "post-state must record payout_connector_spent for the \
-                     RecordsPayoutConnectorSpent branch",
-                )) {
+                if !expected.set_payout_connector_spent(
+                    other.payout_connector_spent_txid().expect(
+                        "post-state must record payout_connector_spent for the \
+                         RecordsPayoutConnectorSpent branch",
+                    ),
+                    None,
+                ) {
                     panic!("initial state does not carry payout_connector_spent");
                 }
                 assert_eq!(
@@ -253,7 +316,7 @@ fn prepare_replay(variant: GraphState) -> (GraphState, Transaction) {
     let txid = tx.compute_txid();
     let mut state = variant;
     assert!(
-        state.set_payout_connector_spent(txid),
+        state.set_payout_connector_spent(txid, None),
         "classifier requested replay but state does not carry payout_connector_spent: {state}"
     );
     (state, tx)
@@ -431,6 +494,389 @@ fn rejects_event_whose_tx_does_not_spend_connector_outpoint() {
         assert_eq!(
             observed, expected,
             "non-connector-spending tx outcome mismatch in state {variant}"
+        );
+    }
+}
+
+#[test]
+fn classifies_blocking_paths_without_confusing_payouts_or_other_claims() {
+    // Start with each blocking path, then vary its witness or outpoint to check
+    // which observations can establish an Admin or Unstaking payout blocker.
+    let [admin, unstaking] = block_payout_txs();
+    for (tx, expected) in [
+        (admin, PayoutBlocker::Admin),
+        (unstaking, PayoutBlocker::Unstaking),
+    ] {
+        let txid = tx.compute_txid();
+        assert_eq!(
+            classify_payout_blocker(TEST_GRAPH_SUMMARY.claim, &tx),
+            Some(expected),
+            "a blocking-path spend must classify as {expected:?}"
+        );
+
+        // A Taproot annex must not change the script-path classification.
+        let mut with_annex = tx.clone();
+        with_annex.input[0].witness.push([0x50, 0x01]);
+        assert_eq!(
+            classify_payout_blocker(TEST_GRAPH_SUMMARY.claim, &with_annex),
+            Some(expected),
+            "a Taproot annex must not change the classification"
+        );
+
+        // Reusing the witness for another claim or another output must not classify a payout
+        // blocker.
+        let mut other_claim = tx.clone();
+        other_claim.input[0].previous_output.txid = TEST_GRAPH_SUMMARY.contest;
+        assert_eq!(
+            classify_payout_blocker(TEST_GRAPH_SUMMARY.claim, &other_claim),
+            None,
+            "a spend of another claim's output must not classify as a payout blocker"
+        );
+
+        let mut other_output = tx.clone();
+        other_output.input[0].previous_output.vout = ClaimTx::CONTEST_VOUT;
+        assert_eq!(
+            classify_payout_blocker(TEST_GRAPH_SUMMARY.claim, &other_output),
+            None,
+            "a spend of another claim output must not classify as a payout blocker"
+        );
+
+        // Without a script-path witness, record the connector spend but no payout blocker.
+        // Changing only the witness preserves the TXID used by the assertions below.
+        for witness in [
+            Witness::new(),
+            Witness::from_slice(&[generate_signature().serialize().to_vec()]),
+            Witness::from_slice(&[generate_signature().serialize().to_vec(), vec![0x50, 0x01]]),
+        ] {
+            let mut payout = tx.clone();
+            payout.input[0].witness = witness;
+            assert_eq!(
+                classify_payout_blocker(TEST_GRAPH_SUMMARY.claim, &payout),
+                None,
+                "a spend without a script-path witness must not classify as a payout blocker"
+            );
+            let (state, _) = run(contested_state(), payout).unwrap();
+            assert_eq!(
+                state.payout_blocker(),
+                None,
+                "an unclassified spend must not record a payout blocker"
+            );
+            assert_eq!(
+                state.payout_connector_spent_txid(),
+                Some(txid),
+                "an unclassified spend must still record the connector spend"
+            );
+        }
+    }
+}
+
+#[test]
+fn handles_classified_connector_spends_in_each_graph_state() {
+    // Submit each blocking path through the classifier and event handler for every state.
+    for (tx, expected) in block_payout_txs()
+        .into_iter()
+        .zip([PayoutBlocker::Admin, PayoutBlocker::Unstaking])
+    {
+        let txid = tx.compute_txid();
+        for state in all_state_variants() {
+            let mut sm = create_block_sm(state.clone());
+            let event = sm.classify_tx(&(), &tx, LATER_BLOCK_HEIGHT);
+            let accepts = matches!(
+                state,
+                GraphState::Claimed { .. }
+                    | GraphState::Contested { .. }
+                    | GraphState::BridgeProofPosted { .. }
+                    | GraphState::CounterProofPosted { .. }
+                    | GraphState::AllNackd { .. }
+            );
+            assert_eq!(
+                event.is_some(),
+                accepts,
+                "unexpected classification for {state}"
+            );
+            if let Some(event) = event {
+                assert_eq!(
+                    event,
+                    GraphEvent::PayoutConnectorSpent(PayoutConnectorSpentEvent { tx: tx.clone() })
+                );
+                let output = sm.process_event((), event).unwrap();
+                assert_eq!(output, GSMOutput::new());
+
+                // `AllNackd` aborts because its remaining payout path is blocked.
+                // Other accepting states retain the evidence and stay in the same phase.
+                if matches!(state, GraphState::AllNackd { .. }) {
+                    assert!(matches!(sm.state, GraphState::Aborted {
+                        reason: AbortReason::PayoutConnectorSpent { spending_txid }, ..
+                    } if spending_txid == txid));
+                } else {
+                    let mut expected_state = state.clone();
+                    assert!(
+                        expected_state.set_payout_connector_spent(txid, Some(expected)),
+                        "{state} must carry payout_connector_spent"
+                    );
+                    assert_eq!(
+                        sm.state, expected_state,
+                        "{state} must record the spend and its payout blocker"
+                    );
+                }
+            } else {
+                // When classification produces no event, bypassing the classifier
+                // must still reject the spend without changing state.
+                assert!(
+                    sm.process_payout_connector_spent(PayoutConnectorSpentEvent { tx: tx.clone() })
+                        .is_err()
+                );
+                assert_eq!(sm.state, state);
+            }
+        }
+    }
+}
+
+#[test]
+fn records_first_blocking_path_and_rejects_later_spends() {
+    let [admin, unstaking] = block_payout_txs();
+
+    // Observe one blocking path, then the other, and repeat from a fresh state in reverse order.
+    // Only the first spend is recorded; the second is rejected without changing state.
+    for (first, second, expected) in [
+        (&admin, &unstaking, PayoutBlocker::Admin),
+        (&unstaking, &admin, PayoutBlocker::Unstaking),
+    ] {
+        let mut sm = create_block_sm(contested_state());
+        let event = sm.classify_tx(&(), first, LATER_BLOCK_HEIGHT).unwrap();
+        assert_eq!(
+            sm.process_event((), event).unwrap(),
+            GSMOutput::new(),
+            "recording the first payout blocker must emit no output"
+        );
+        assert!(
+            matches!(sm.state, GraphState::Contested { .. }),
+            "recording a payout blocker must not change the phase"
+        );
+        assert_eq!(
+            sm.state.payout_connector_spent_txid(),
+            Some(first.compute_txid()),
+            "the first spend must be recorded"
+        );
+        assert_eq!(
+            sm.state.payout_blocker(),
+            Some(expected),
+            "the first spend's blocking path must be recorded"
+        );
+
+        let before = sm.state.clone();
+        assert!(
+            matches!(
+                sm.process_payout_connector_spent(PayoutConnectorSpentEvent { tx: first.clone() }),
+                Err(GSMError::Duplicate { .. })
+            ),
+            "replaying the first spend must be a duplicate"
+        );
+        assert!(
+            matches!(
+                sm.process_payout_connector_spent(PayoutConnectorSpentEvent { tx: second.clone() }),
+                Err(GSMError::Rejected { .. })
+            ),
+            "a later spend of the other connector must be rejected"
+        );
+        assert_eq!(sm.state, before, "rejected spends must not change state");
+    }
+
+    // Spend both connectors in one transaction, placing Unstaking first.
+    let mut both = admin;
+    both.input.push(unstaking.input[0].clone());
+    both.input.reverse();
+    let (state, _) = run(contested_state(), both.clone()).unwrap();
+    assert_eq!(
+        state.payout_connector_spent_txid(),
+        Some(both.compute_txid()),
+        "a spend of both connectors must be recorded"
+    );
+    assert_eq!(
+        state.payout_blocker(),
+        Some(PayoutBlocker::AdminAndUnstaking),
+        "a single spend of both blocking paths must record both"
+    );
+}
+
+#[test]
+fn payout_blocker_survives_active_challenge_transitions() {
+    // Begin with an Admin payout blocker and follow separate proof, ACK, NACK, and timeout
+    // paths. Each transition must preserve the payout blocker recorded before it.
+    let cfg = test_graph_sm_cfg();
+    let [admin, _] = block_payout_txs();
+    let contest_height = LATER_BLOCK_HEIGHT + 1;
+    let proof_height = contest_height + 1;
+    let counterproof_height = proof_height + 1;
+    let mut state = claimed_state(contest_height, *TEST_FULFILLMENT_TXID, vec![]);
+    let GraphState::Claimed { graph_summary, .. } = &mut state else {
+        unreachable!();
+    };
+
+    // Use multiple watchtowers so the first NACK leaves the game in progress.
+    // Slot zero uses the shared event fixtures; other slots need distinct TXIDs.
+    *graph_summary = build_test_graph_summary(N_TEST_OPERATORS - 1);
+    for (slot, counterproof) in graph_summary.counterproofs.iter_mut().enumerate().skip(1) {
+        counterproof.counterproof = generate_spending_tx(
+            OutPoint::new(
+                graph_summary.contest,
+                ContestTx::counterproof_vout(slot as u32),
+            ),
+            &[],
+        )
+        .compute_txid();
+        let mut ack = generate_spending_tx(
+            OutPoint::new(counterproof.counterproof, CounterproofTx::ACK_NACK_VOUT),
+            &[],
+        );
+        ack.input[0].sequence =
+            relative::LockTime::Blocks(cfg.game_graph_params.nack_timelock).into();
+        counterproof.counterproof_ack = ack.compute_txid();
+    }
+
+    // Record the Admin payout blocker while `Claimed`, then check that contest retains it.
+    let mut sm = create_block_sm(state);
+    sm.process_payout_connector_spent(PayoutConnectorSpentEvent { tx: admin.clone() })
+        .unwrap();
+    let expected = Some(PayoutBlocker::Admin);
+    sm.process_contest(
+        cfg.clone(),
+        ContestConfirmedEvent {
+            contest_txid: TEST_GRAPH_SUMMARY.contest,
+            contest_block_height: contest_height,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        sm.state.payout_blocker(),
+        expected,
+        "the payout blocker must survive the transition"
+    );
+
+    // Save the `Contested` state for the cases without a proof below.
+    // Continue this branch through bridge proof and counterproof, checking retention.
+    let contested = sm.clone();
+    sm.process_bridge_proof(
+        cfg.clone(),
+        BridgeProofConfirmedEvent {
+            bridge_proof_block_height: proof_height,
+            tx: test_bridge_proof_tx(),
+            proof: dummy_proof_receipt(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        sm.state.payout_blocker(),
+        expected,
+        "the payout blocker must survive the transition"
+    );
+    let counterproof = CounterProofConfirmedEvent {
+        counterproof_block_height: counterproof_height,
+        tx: test_counterproof_tx(),
+        counterprover_idx: TEST_NONPOV_IDX,
+    };
+    sm.notify_new_block(
+        cfg.clone(),
+        NewBlockEvent {
+            block_height: counterproof_height,
+        },
+    )
+    .unwrap();
+    sm.process_counterproof(cfg.clone(), counterproof.clone())
+        .unwrap();
+    assert_eq!(
+        sm.state.payout_blocker(),
+        expected,
+        "the payout blocker must survive the transition"
+    );
+
+    // Save an unresolved counterproof for the ACK case. NACK it on this branch
+    // and check that the Admin payout blocker remains while other watchtowers are unresolved.
+    let mut acked = sm.clone();
+    sm.process_counterproof_nackd(CounterProofNackConfirmedEvent {
+        tx: generate_spending_tx(
+            OutPoint::new(
+                TEST_GRAPH_SUMMARY.counterproofs[0].counterproof,
+                CounterproofTx::ACK_NACK_VOUT,
+            ),
+            &[],
+        ),
+        counterprover_idx: TEST_NONPOV_IDX,
+    })
+    .unwrap();
+    assert!(matches!(sm.state, GraphState::CounterProofPosted { .. }));
+    assert_eq!(
+        sm.state.payout_blocker(),
+        expected,
+        "the payout blocker must survive the transition"
+    );
+
+    // Return to the unresolved counterproof and ACK it.
+    acked
+        .process_counterproof_ack(CounterProofAckConfirmedEvent {
+            counterproof_ack_txid: TEST_GRAPH_SUMMARY.counterproofs[0].counterproof_ack,
+            counterproof_ack_block_height: counterproof_height
+                + u64::from(cfg.game_graph_params.nack_timelock.value())
+                + 1,
+            counterprover_idx: TEST_NONPOV_IDX,
+        })
+        .unwrap();
+    assert!(
+        matches!(acked.state, GraphState::Acked { contest_txid, .. } if contest_txid == TEST_GRAPH_SUMMARY.contest),
+        "the ACK must move to Acked with the contest txid"
+    );
+    assert_eq!(
+        acked.state.payout_blocker(),
+        expected,
+        "Acked must retain the payout blocker"
+    );
+
+    // Return to `Contested` and post a counterproof before any bridge proof.
+    // The Admin payout blocker must survive this alternative order of observations.
+    let mut without_proof = contested.clone();
+    without_proof
+        .process_counterproof(cfg.clone(), counterproof)
+        .unwrap();
+    assert_eq!(
+        without_proof.state.payout_blocker(),
+        expected,
+        "the payout blocker must survive the transition"
+    );
+
+    // A later bridge proof must also preserve the payout blocker. Use a clone so the
+    // original state still has no proof for the timeout case below.
+    let mut late_proof = without_proof.clone();
+    late_proof
+        .process_bridge_proof(
+            cfg.clone(),
+            BridgeProofConfirmedEvent {
+                bridge_proof_block_height: counterproof_height + 1,
+                tx: test_bridge_proof_tx(),
+                proof: dummy_proof_receipt(),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        late_proof.state.payout_blocker(),
+        expected,
+        "the payout blocker must survive the transition"
+    );
+
+    // Finally, time out both states that never received a proof: `Contested` and
+    // `CounterProofPosted`. Both must retain the Admin payout blocker in `BridgeProofTimedout`.
+    for mut sm in [contested, without_proof] {
+        sm.process_bridge_proof_timeout(BridgeProofTimeoutConfirmedEvent {
+            bridge_proof_timeout_txid: TEST_GRAPH_SUMMARY.bridge_proof_timeout,
+            bridge_proof_timeout_block_height: contest_height
+                + u64::from(cfg.game_graph_params.proof_timelock.value())
+                + 1,
+        })
+        .unwrap();
+        assert!(matches!(sm.state, GraphState::BridgeProofTimedout { .. }));
+        assert_eq!(
+            sm.state.payout_blocker(),
+            expected,
+            "the payout blocker must survive the transition"
         );
     }
 }

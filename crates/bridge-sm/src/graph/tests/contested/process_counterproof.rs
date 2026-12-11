@@ -121,6 +121,7 @@ fn event_accepted_from_contested_pov() {
             counterproof_nacks: BTreeMap::new(),
             stake_spent: None,
             payout_connector_spent: None,
+            payout_blocker: None,
         },
         expected_duties: vec![expected_nack_duty(TEST_NONPOV_IDX)],
         expected_signals: vec![],
@@ -183,6 +184,7 @@ fn counterproof_ends_delay(
                 counterproof_nacks: BTreeMap::new(),
                 stake_spent: None,
                 payout_connector_spent: None,
+                payout_blocker: None,
             },
             expected_duties: vec![
                 expected_nack_duty(TEST_NONPOV_IDX),
@@ -227,6 +229,7 @@ fn event_accepted_from_contested_nonpov() {
                 counterproof_nacks: BTreeMap::new(),
                 stake_spent: None,
                 payout_connector_spent: None,
+                payout_blocker: None,
             },
             expected_duties: vec![],
             expected_signals: vec![],
@@ -266,6 +269,7 @@ fn event_accepted_from_bridge_proof_posted_pov() {
             counterproof_nacks: BTreeMap::new(),
             stake_spent: None,
             payout_connector_spent: None,
+            payout_blocker: None,
         },
         expected_duties: vec![expected_nack_duty(TEST_NONPOV_IDX)],
         expected_signals: vec![],
@@ -306,6 +310,7 @@ fn event_accepted_from_bridge_proof_posted_nonpov() {
                 counterproof_nacks: BTreeMap::new(),
                 stake_spent: None,
                 payout_connector_spent: None,
+                payout_blocker: None,
             },
             expected_duties: vec![],
             expected_signals: vec![],
@@ -356,6 +361,7 @@ fn counterproof_accumulates(last_attempt: Option<u64>, attempt_due: bool) {
                 counterproof_nacks: BTreeMap::new(),
                 stake_spent: None,
                 payout_connector_spent: None,
+                payout_blocker: None,
             }
         };
 
@@ -413,6 +419,7 @@ fn event_duplicate() {
         counterproof_nacks: BTreeMap::new(),
         stake_spent: None,
         payout_connector_spent: None,
+        payout_blocker: None,
     };
 
     test_graph_invalid_transition(GraphInvalidTransition {

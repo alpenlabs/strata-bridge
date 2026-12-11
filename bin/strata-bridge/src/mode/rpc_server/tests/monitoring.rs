@@ -7,6 +7,7 @@ use bitcoin::{
     hashes::{Hash, sha256},
     relative,
 };
+use musig2::AggNonce;
 use secp256k1::schnorr::Signature;
 use strata_bridge_connectors::prelude::NOfNConnector;
 use strata_bridge_orchestrator::sm_registry::{SMConfig, SMRegistry};
@@ -16,7 +17,8 @@ use strata_bridge_primitives::{
     types::{DepositIdx, GraphIdx, OperatorIdx},
 };
 use strata_bridge_rpc::types::{
-    RpcBridgeDutyStatus, RpcClaimPhase, RpcReimbursementStatus, RpcWithdrawalStatus,
+    RpcBridgeDutyStatus, RpcClaimPhase, RpcPayoutBlocker, RpcPayoutKind, RpcReimbursementStatus,
+    RpcWithdrawalStatus,
 };
 use strata_bridge_sm::{
     deposit::{
@@ -25,12 +27,12 @@ use strata_bridge_sm::{
     graph::{
         config::GraphSMCfg,
         context::GraphSMCtx,
-        state::{AbortReason, GraphState},
+        state::{AbortReason, CounterproofData, GraphState, PayoutBlocker, PayoutKind},
     },
     stake::config::StakeSMCfg,
 };
 use strata_bridge_test_utils::{
-    bitcoin::{generate_tx, generate_xonly_pubkey},
+    bitcoin::{generate_spending_tx, generate_tx, generate_xonly_pubkey},
     bridge_fixtures::{
         TEST_DEPOSIT_AMOUNT, TEST_MAGIC_BYTES, TEST_OPERATOR_FEE, TEST_POV_IDX,
         TEST_RECOVERY_DELAY, TEST_SWEEP_FEE_RATE, random_p2tr_desc, test_operator_table,
@@ -39,9 +41,12 @@ use strata_bridge_test_utils::{
     prelude::generate_txid,
 };
 use strata_bridge_tx_graph::{
-    game_graph::{AdminMultisig, DepositParams, GameGraphSummary, ProtocolParams},
+    game_graph::{
+        AdminMultisig, DepositParams, GameData, GameGraph, GameGraphSummary, ProtocolParams,
+    },
     stake_graph::ProtocolParams as StakeProtocolParams,
     transactions::{
+        contest::ContestTx,
         cooperative_payout::{CooperativePayoutData, CooperativePayoutTx},
         deposit::{DepositData, DepositTx, build_test_deposit_tx},
         sweep::{SweepData, SweepTx},
@@ -308,6 +313,7 @@ fn active_claim_from_state_returns_fulfilled_claim_in_claimed_state() {
         claim_block_height: 100,
         stake_spent: None,
         payout_connector_spent: None,
+        payout_blocker: None,
     };
 
     let claim = active_claim_from_state(OPERATOR_IDX, &state).expect("claim should be returned");
@@ -331,6 +337,7 @@ fn active_claim_from_state_returns_unfulfilled_claim_in_claimed_state() {
         claim_block_height: 100,
         stake_spent: None,
         payout_connector_spent: None,
+        payout_blocker: None,
     };
 
     let claim = active_claim_from_state(OPERATOR_IDX, &state).expect("claim should be returned");
@@ -372,12 +379,18 @@ fn active_claim_from_state_returns_contested_phase() {
         last_bridge_proof_attempt_height: None,
         stake_spent: None,
         payout_connector_spent: None,
+        payout_blocker: None,
     };
 
     let claim = active_claim_from_state(OPERATOR_IDX, &state).expect("claim should be returned");
 
     assert!(claim.fulfilled);
-    assert_eq!(claim.phase, RpcClaimPhase::Contested);
+    assert_eq!(
+        claim.phase,
+        RpcClaimPhase::Contested {
+            contest_txid: graph_summary.contest
+        }
+    );
 }
 
 #[test]
@@ -833,17 +846,54 @@ fn withdrawal_status_reports_each_deposit_state() {
 
 #[test]
 fn reimbursement_status_reports_each_graph_state() {
-    let graph_data = test_graph_data();
-    let graph_summary = test_graph_summary();
+    // Derive transaction IDs and signing-vector lengths from the same graph.
+    let graph_cfg = test_graph_cfg();
+    let graph_ctx = test_graph_ctx();
+    let mut graph_data = test_graph_data();
+    graph_data.deposit_outpoint = graph_ctx.deposit_outpoint;
+    let (graph, _) = GameGraph::new(GameData {
+        protocol: graph_cfg.game_graph_params,
+        setup: graph_ctx.generate_setup_params(&graph_cfg, &graph_data),
+        deposit: graph_data.clone(),
+    });
+    let graph_summary = graph.summarize();
+    let contest_height = 100;
+    let proof_height = contest_height + 1;
+    let timeout_height =
+        contest_height + u64::from(graph_cfg.game_graph_params.proof_timelock.value());
+    let counterproof_height = contest_height + 1;
+    let ack_height =
+        counterproof_height + u64::from(graph_cfg.game_graph_params.nack_timelock.value());
+    let proof = dummy_proof_receipt();
     let claim_txid = graph_summary.claim;
     let fulfillment_txid = generate_txid();
-    let payout_txid = generate_txid();
-    let slash_txid = generate_txid();
-    let signatures = vec![Signature::from_slice(&[0x0c; 64]).expect("valid signature")];
-    let pubnonces = BTreeMap::from([(OPERATOR_IDX, vec![generate_pubnonce()])]);
-    let partial_signatures = BTreeMap::from([(OPERATOR_IDX, vec![generate_partial_signature()])]);
+    let signing_count = graph.musig_signing_info().pack().len();
+    let signatures =
+        vec![Signature::from_slice(&[0x0c; 64]).expect("valid signature"); signing_count];
+    let pubnonces: BTreeMap<_, Vec<_>> = graph_ctx
+        .operator_table
+        .operator_idxs()
+        .into_iter()
+        .map(|idx| {
+            (
+                idx,
+                (0..signing_count).map(|_| generate_pubnonce()).collect(),
+            )
+        })
+        .collect();
+    // Each aggregate combines one transaction's nonce from every operator.
+    let agg_nonces: Vec<_> = (0..signing_count)
+        .map(|i| AggNonce::sum(pubnonces.values().map(|nonces| nonces[i].clone())))
+        .collect();
+    let partial_signatures = BTreeMap::from([(
+        OPERATOR_IDX,
+        (0..signing_count)
+            .map(|_| generate_partial_signature())
+            .collect(),
+    )]);
     let not_started = RpcReimbursementStatus::NotStarted;
 
+    // Each case is an independent snapshot, not a sequence of transitions.
     let cases = vec![
         (
             "Created",
@@ -867,7 +917,7 @@ fn reimbursement_status_reports_each_graph_state() {
                 last_block_height: 100,
                 graph_data: graph_data.clone(),
                 graph_summary: graph_summary.clone(),
-                pubnonces: pubnonces.clone(),
+                pubnonces: BTreeMap::from([(OPERATOR_IDX, pubnonces[&OPERATOR_IDX].clone())]),
             },
             not_started.clone(),
         ),
@@ -878,7 +928,7 @@ fn reimbursement_status_reports_each_graph_state() {
                 graph_data: graph_data.clone(),
                 graph_summary: graph_summary.clone(),
                 pubnonces: pubnonces.clone(),
-                agg_nonces: vec![generate_agg_nonce()],
+                agg_nonces: agg_nonces.clone(),
                 partial_signatures: partial_signatures.clone(),
                 stake_spent: None,
             },
@@ -890,7 +940,7 @@ fn reimbursement_status_reports_each_graph_state() {
                 last_block_height: 100,
                 graph_data: graph_data.clone(),
                 graph_summary: graph_summary.clone(),
-                agg_nonces: Some(vec![generate_agg_nonce()]),
+                agg_nonces: Some(agg_nonces),
                 signatures: signatures.clone(),
                 stake_spent: None,
             },
@@ -937,6 +987,7 @@ fn reimbursement_status_reports_each_graph_state() {
                 claim_block_height: 100,
                 stake_spent: None,
                 payout_connector_spent: None,
+                payout_blocker: None,
             },
             RpcReimbursementStatus::InProgress {
                 claim_txid,
@@ -952,125 +1003,176 @@ fn reimbursement_status_reports_each_graph_state() {
                 signatures: signatures.clone(),
                 fulfillment_txid: Some(fulfillment_txid),
                 fulfillment_block_height: Some(95),
-                contest_block_height: 100,
+                contest_block_height: contest_height,
                 last_bridge_proof_attempt_height: None,
                 stake_spent: None,
                 payout_connector_spent: None,
+                payout_blocker: None,
             },
             RpcReimbursementStatus::InProgress {
                 claim_txid,
-                phase: RpcClaimPhase::Contested,
+                phase: RpcClaimPhase::Contested {
+                    contest_txid: graph_summary.contest,
+                },
             },
         ),
         (
             "BridgeProofPosted",
             GraphState::BridgeProofPosted {
-                last_block_height: 100,
+                last_block_height: proof_height,
                 graph_data: graph_data.clone(),
                 graph_summary: graph_summary.clone(),
                 signatures: signatures.clone(),
                 fulfillment_txid: Some(fulfillment_txid),
-                contest_block_height: 100,
-                bridge_proof_tx: generate_tx(1, 1),
-                bridge_proof_block_height: 101,
-                proof: dummy_proof_receipt(),
+                contest_block_height: contest_height,
+                bridge_proof_tx: generate_spending_tx(
+                    OutPoint::new(graph_summary.contest, ContestTx::PROOF_VOUT),
+                    &[],
+                ),
+                bridge_proof_block_height: proof_height,
+                proof,
                 stake_spent: None,
                 payout_connector_spent: None,
+                payout_blocker: None,
             },
             RpcReimbursementStatus::InProgress {
                 claim_txid,
-                phase: RpcClaimPhase::BridgeProofPosted,
+                phase: RpcClaimPhase::BridgeProofPosted {
+                    contest_txid: graph_summary.contest,
+                },
             },
         ),
         (
             "BridgeProofTimedout",
             GraphState::BridgeProofTimedout {
-                last_block_height: 100,
+                last_block_height: timeout_height,
                 graph_data: graph_data.clone(),
                 graph_summary: graph_summary.clone(),
                 signatures: signatures.clone(),
                 fulfillment_txid: Some(fulfillment_txid),
-                contest_block_height: 100,
-                expected_slash_txid: slash_txid,
+                contest_block_height: contest_height,
+                expected_slash_txid: graph_summary.slash,
                 claim_txid,
+                payout_blocker: None,
             },
             RpcReimbursementStatus::InProgress {
                 claim_txid,
-                phase: RpcClaimPhase::BridgeProofTimedout,
+                phase: RpcClaimPhase::BridgeProofTimedout {
+                    contest_txid: graph_summary.contest,
+                },
             },
         ),
         (
             "CounterProofPosted",
             GraphState::CounterProofPosted {
-                last_block_height: 100,
+                last_block_height: counterproof_height,
                 graph_data: graph_data.clone(),
                 graph_summary: graph_summary.clone(),
                 signatures: signatures.clone(),
                 fulfillment_txid: Some(fulfillment_txid),
-                contest_block_height: 100,
+                contest_block_height: contest_height,
                 last_bridge_proof_attempt_height: None,
                 refuted_bridge_proof: None,
-                counterproofs_and_confs: BTreeMap::new(),
+                counterproofs_and_confs: BTreeMap::from([(
+                    0,
+                    CounterproofData {
+                        txid: graph_summary.counterproofs[0].counterproof,
+                        conf_height: counterproof_height,
+                        completed_signatures: std::array::from_fn(|_| {
+                            Signature::from_slice(&[0x0c; 64]).expect("valid signature")
+                        }),
+                    },
+                )]),
                 counterproof_nacks: BTreeMap::new(),
                 stake_spent: None,
                 payout_connector_spent: None,
+                payout_blocker: None,
             },
             RpcReimbursementStatus::InProgress {
                 claim_txid,
-                phase: RpcClaimPhase::CounterProofPosted,
+                phase: RpcClaimPhase::CounterProofPosted {
+                    contest_txid: graph_summary.contest,
+                },
             },
         ),
         (
             "AllNackd",
             GraphState::AllNackd {
-                last_block_height: 100,
+                last_block_height: ack_height,
                 graph_data: graph_data.clone(),
                 signatures: signatures.clone(),
                 claim_txid,
+                contest_txid: graph_summary.contest,
                 fulfillment_txid: Some(fulfillment_txid),
-                contest_block_height: 100,
-                expected_payout_txid: payout_txid,
-                possible_slash_txid: slash_txid,
+                contest_block_height: contest_height,
+                expected_payout_txid: graph_summary.contested_payout,
+                possible_slash_txid: graph_summary.slash,
             },
             RpcReimbursementStatus::InProgress {
                 claim_txid,
-                phase: RpcClaimPhase::AllNackd,
+                phase: RpcClaimPhase::AllNackd {
+                    contest_txid: graph_summary.contest,
+                },
             },
         ),
         (
             "Acked",
             GraphState::Acked {
-                last_block_height: 100,
+                last_block_height: ack_height,
                 graph_data,
                 signatures,
-                contest_block_height: 100,
-                expected_slash_txid: slash_txid,
+                contest_block_height: contest_height,
+                expected_slash_txid: graph_summary.slash,
                 claim_txid,
+                contest_txid: graph_summary.contest,
                 fulfillment_txid: Some(fulfillment_txid),
+                payout_blocker: None,
             },
             RpcReimbursementStatus::InProgress {
                 claim_txid,
-                phase: RpcClaimPhase::Acked,
+                phase: RpcClaimPhase::Acked {
+                    contest_txid: graph_summary.contest,
+                },
             },
         ),
         (
             "Withdrawn",
             GraphState::Withdrawn {
                 claim_txid,
-                payout_txid,
+                payout_txid: graph_summary.uncontested_payout,
+                payout_kind: PayoutKind::Uncontested,
             },
             RpcReimbursementStatus::Complete {
                 claim_txid,
-                payout_txid,
+                payout_txid: graph_summary.uncontested_payout,
+                payout_kind: RpcPayoutKind::Uncontested,
+            },
+        ),
+        (
+            "WithdrawnContested",
+            GraphState::Withdrawn {
+                claim_txid,
+                payout_txid: graph_summary.contested_payout,
+                payout_kind: PayoutKind::Contested,
+            },
+            RpcReimbursementStatus::Complete {
+                claim_txid,
+                payout_txid: graph_summary.contested_payout,
+                payout_kind: RpcPayoutKind::Contested,
             },
         ),
         (
             "Slashed",
             GraphState::Slashed {
                 claim_txid,
-                slash_txid,
+                contest_txid: graph_summary.contest,
+                slash_txid: graph_summary.slash,
             },
-            RpcReimbursementStatus::Slashed { claim_txid },
+            RpcReimbursementStatus::Slashed {
+                claim_txid,
+                contest_txid: graph_summary.contest,
+                slash_txid: graph_summary.slash,
+            },
         ),
         (
             "Aborted",
@@ -1086,7 +1188,7 @@ fn reimbursement_status_reports_each_graph_state() {
             "AbortedWithoutClaim",
             GraphState::Aborted {
                 claim_txid: None,
-                reason: AbortReason::PayoutConnectorSpent {
+                reason: AbortReason::DepositRequestTakenBack {
                     spending_txid: generate_txid(),
                 },
             },
@@ -1094,11 +1196,159 @@ fn reimbursement_status_reports_each_graph_state() {
         ),
     ];
 
+    // Both monitoring views must agree on the phase; terminal states have no active claim.
     for (state_name, state, expected_status) in cases {
+        let active = active_claim_from_state(OPERATOR_IDX, &state);
+        match &expected_status {
+            RpcReimbursementStatus::InProgress { claim_txid, phase } => {
+                let active = active.expect("active claim");
+                assert_eq!(
+                    active.claim_txid, *claim_txid,
+                    "unexpected active claim txid for {state_name}"
+                );
+                assert_eq!(
+                    &active.phase, phase,
+                    "unexpected active claim phase for {state_name}"
+                );
+            }
+            _ => assert!(
+                active.is_none(),
+                "{state_name} must not report an active claim"
+            ),
+        }
         assert_eq!(
             reimbursement_status(&state),
             expected_status,
             "unexpected reimbursement status for {state_name}",
         );
+        if let GraphState::Withdrawn { payout_kind, .. } = &state {
+            let wire = serde_json::to_value(&expected_status).unwrap();
+            assert_eq!(
+                wire["payout_kind"],
+                match payout_kind {
+                    PayoutKind::Uncontested => "uncontested",
+                    PayoutKind::Contested => "contested",
+                },
+                "unexpected wire payout kind for {state_name}"
+            );
+        }
+        // A recorded payout blocker overrides the active phase. For ACK/timeout
+        // states, the blocker was recorded before entering that state.
+        if matches!(
+            state,
+            GraphState::Claimed { .. }
+                | GraphState::Contested { .. }
+                | GraphState::BridgeProofPosted { .. }
+                | GraphState::CounterProofPosted { .. }
+                | GraphState::BridgeProofTimedout { .. }
+                | GraphState::Acked { .. }
+        ) {
+            for (blocker, reason) in [
+                (PayoutBlocker::Admin, RpcPayoutBlocker::Admin),
+                (PayoutBlocker::Unstaking, RpcPayoutBlocker::Unstaking),
+                (
+                    PayoutBlocker::AdminAndUnstaking,
+                    RpcPayoutBlocker::AdminAndUnstaking,
+                ),
+            ] {
+                let mut blocked = state.clone();
+                match &mut blocked {
+                    GraphState::Claimed {
+                        payout_connector_spent,
+                        payout_blocker,
+                        ..
+                    }
+                    | GraphState::Contested {
+                        payout_connector_spent,
+                        payout_blocker,
+                        ..
+                    }
+                    | GraphState::BridgeProofPosted {
+                        payout_connector_spent,
+                        payout_blocker,
+                        ..
+                    }
+                    | GraphState::CounterProofPosted {
+                        payout_connector_spent,
+                        payout_blocker,
+                        ..
+                    } => {
+                        *payout_connector_spent = Some(generate_txid());
+                        *payout_blocker = Some(blocker);
+                    }
+                    GraphState::BridgeProofTimedout { payout_blocker, .. }
+                    | GraphState::Acked { payout_blocker, .. } => {
+                        *payout_blocker = Some(blocker);
+                    }
+                    _ => unreachable!(),
+                }
+                let phase = RpcClaimPhase::Blocked {
+                    contest_txid: (!matches!(state, GraphState::Claimed { .. }))
+                        .then_some(graph_summary.contest),
+                    reason,
+                };
+                assert_eq!(
+                    reimbursement_status(&blocked),
+                    RpcReimbursementStatus::InProgress {
+                        claim_txid,
+                        phase: phase.clone()
+                    },
+                    "a {blocker:?} payout blocker must override the {state_name} phase"
+                );
+                assert_eq!(
+                    active_claim_from_state(OPERATOR_IDX, &blocked)
+                        .expect("active claim")
+                        .phase,
+                    phase,
+                    "a {blocker:?} payout blocker must override the {state_name} active claim phase"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn claim_phase_requires_contest_for_challenged_variants() {
+    let contest_txid = generate_txid();
+    for phase in [
+        "contested",
+        "bridge_proof_posted",
+        "bridge_proof_timedout",
+        "counter_proof_posted",
+        "all_nackd",
+        "acked",
+    ] {
+        let wire = serde_json::json!({"phase": phase, "contest_txid": contest_txid});
+        let decoded: RpcClaimPhase = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(decoded).unwrap(), wire);
+        assert!(
+            serde_json::from_value::<RpcClaimPhase>(serde_json::json!({"phase": phase})).is_err()
+        );
+    }
+    assert_eq!(
+        serde_json::to_value(RpcClaimPhase::Claimed).unwrap(),
+        serde_json::json!({"phase": "claimed"})
+    );
+}
+
+#[test]
+fn blocked_claim_phase_reports_reason_with_optional_contest() {
+    for (reason, label) in [
+        (RpcPayoutBlocker::Admin, "admin"),
+        (RpcPayoutBlocker::Unstaking, "unstaking"),
+        (RpcPayoutBlocker::AdminAndUnstaking, "admin_and_unstaking"),
+    ] {
+        for contest_txid in [None, Some(generate_txid())] {
+            let phase = RpcClaimPhase::Blocked {
+                contest_txid,
+                reason,
+            };
+            let wire = serde_json::json!({"phase": "blocked", "contest_txid": contest_txid, "reason": label});
+            assert_eq!(serde_json::to_value(&phase).unwrap(), wire);
+            assert_eq!(
+                serde_json::from_value::<RpcClaimPhase>(wire).unwrap(),
+                phase
+            );
+        }
     }
 }
