@@ -1,6 +1,6 @@
 //! Scanning the stored tables and printing what was found.
 
-use std::{fmt::Write as _, ops::Not};
+use std::fmt::Write as _;
 
 use anyhow::{Result, anyhow};
 use serde::Serialize;
@@ -12,6 +12,7 @@ use strata_bridge_db::{
     },
     schema::{SCHEMA_VERSION, TABLES},
 };
+use strata_bridge_db_migrations::{STEPS, check_version};
 
 /// Failing rows listed per table; the rest are only counted.
 const MAX_LISTED_FAILURES: usize = 20;
@@ -21,8 +22,8 @@ const MAX_LISTED_FAILURES: usize = 20;
 pub(crate) enum Scan {
     /// The configured root directory does not exist.
     RootMissing,
-    /// The root exists and every table it holds was scanned.
-    Opened(Vec<TableReport>, MetaRecords),
+    /// The data of a schema version was found and every table it holds was scanned.
+    Opened(u32, Vec<TableReport>, MetaRecords),
 }
 
 /// The meta records of an opened root.
@@ -69,38 +70,28 @@ struct RowFailure {
     error: String,
 }
 
-/// Scans every registered table that exists, strictly checking each row.
-pub(crate) async fn scan(client: &FdbClient) -> Result<Vec<TableReport>> {
-    let mut reports = Vec::with_capacity(TABLES.len());
-    for table in TABLES {
-        let mut report = TableReport {
-            name: table.subspace.into(),
+/// Scans every table stored at schema `version` that exists, checking each row strictly once
+/// migrated to this release's schema.
+pub(crate) async fn scan(client: &FdbClient, version: u32) -> Result<Vec<TableReport>> {
+    let missing = &client.dirs().missing;
+    let checks = check_version(client, version, STEPS, missing).await?;
+    Ok(TABLES
+        .iter()
+        .zip(checks)
+        .map(|(table, check)| TableReport {
+            name: check.table,
             codec: table.codec.as_str(),
-            missing: client.dirs().missing.contains(&table.subspace),
-            rows: 0,
-            failed: 0,
-            failures: Vec::new(),
-        };
-        if report.missing.not() {
-            client
-                .for_each_raw_row(table.dir, |key, value| {
-                    report.rows += 1;
-                    if let Err(err) = (table.check_row)(client.dirs(), key, value) {
-                        report.failed += 1;
-                        if report.failures.len() < MAX_LISTED_FAILURES {
-                            report.failures.push(RowFailure {
-                                key: hex::encode(key),
-                                error: err.to_string(),
-                            });
-                        }
-                    }
-                })
-                .await
-                .map_err(|err| anyhow!("failed to read {}: {err:?}", report.name))?;
-        }
-        reports.push(report);
-    }
-    Ok(reports)
+            missing: missing.contains(&table.subspace),
+            rows: check.rows,
+            failed: check.failures.len() as u64,
+            failures: check
+                .failures
+                .into_iter()
+                .take(MAX_LISTED_FAILURES)
+                .map(|(key, error)| RowFailure { key, error })
+                .collect(),
+        })
+        .collect())
 }
 
 /// Everything printed by `status` and `verify`.
@@ -111,23 +102,27 @@ pub(crate) struct Report {
     cluster_file: String,
     root_directory: String,
     root_exists: bool,
+    stored_versions: Vec<u32>,
+    pub(crate) scanned_schema: Option<u32>,
     detected_schema: Option<String>,
     meta: MetaRecords,
     tables: Vec<TableReport>,
 }
 
 impl Report {
-    pub(crate) fn new(config: &FdbConfig, scan: Scan) -> Self {
-        let (root_exists, tables, meta) = match scan {
-            Scan::RootMissing => (false, Vec::new(), MetaRecords::default()),
-            Scan::Opened(tables, meta) => (true, tables, meta),
+    pub(crate) fn new(config: &FdbConfig, scan: Scan, stored_versions: Vec<u32>) -> Self {
+        let (scanned_schema, tables, meta) = match scan {
+            Scan::RootMissing => (None, Vec::new(), MetaRecords::default()),
+            Scan::Opened(version, tables, meta) => (Some(version), tables, meta),
         };
         let mut report = Self {
             tool_version: env!("CARGO_PKG_VERSION"),
             target_schema: SCHEMA_VERSION,
             cluster_file: config.cluster_file_path.display().to_string(),
             root_directory: config.root_directory.clone(),
-            root_exists,
+            root_exists: scanned_schema.is_some(),
+            stored_versions,
+            scanned_schema,
             detected_schema: None,
             meta,
             tables,
@@ -136,12 +131,9 @@ impl Report {
         report
     }
 
-    /// The recorded version, or without a record, this build's version when every row checks
-    /// strictly against this build's types.
+    /// The recorded version, or without a record, the scanned version when every row checks.
     fn detect_schema(&self) -> Option<String> {
-        if !self.root_exists {
-            return None;
-        }
+        let version = self.scanned_schema?;
         if let Some(record) = &self.meta.schema {
             let origin = match record.migrated_from {
                 Some(from) => format!("migrated from v{from}"),
@@ -153,9 +145,9 @@ impl Report {
             ));
         }
         Some(if self.all_rows_strict() {
-            format!("v{SCHEMA_VERSION} (no version record yet)")
+            format!("v{version} (no version record yet)")
         } else {
-            "unknown: some tables or rows do not match this build's layout".to_string()
+            format!("unknown: some tables or rows do not match schema v{version}")
         })
     }
 
@@ -243,9 +235,25 @@ impl Report {
             "tool:     strata-bridge-dbtool {}, schema v{}",
             self.tool_version, self.target_schema
         );
+        if !self.stored_versions.is_empty() {
+            let versions: Vec<String> = self
+                .stored_versions
+                .iter()
+                .map(|version| format!("v{version}"))
+                .collect();
+            let _ = writeln!(out, "versions: {}", versions.join(", "));
+        }
         match &self.detected_schema {
             Some(schema) => {
                 let _ = writeln!(out, "stored:   {schema}");
+                if let Some(version) = self.scanned_schema
+                    && version < SCHEMA_VERSION
+                {
+                    let _ = writeln!(
+                        out,
+                        "checked:  v{version} rows migrated to v{SCHEMA_VERSION}, nothing written"
+                    );
+                }
                 if let Some(fence) = &self.meta.fence {
                     let _ = writeln!(
                         out,
@@ -261,17 +269,39 @@ impl Report {
                     );
                 }
             }
-            None => {
-                let _ = writeln!(
-                    out,
-                    "stored:   nothing, the root directory does not exist (nothing was created)"
-                );
-            }
+            None => match self.stored_versions.last() {
+                Some(newer) => {
+                    let _ = writeln!(
+                        out,
+                        "stored:   nothing at v{SCHEMA_VERSION}; data at newer schema v{newer}: \
+                         use the release that wrote it"
+                    );
+                }
+                None => {
+                    let _ = writeln!(
+                        out,
+                        "stored:   nothing, the root directory does not exist (nothing was \
+                         created)"
+                    );
+                }
+            },
         }
         out
     }
 
     fn next_step(&self) -> String {
+        let version = self.scanned_schema.unwrap_or(SCHEMA_VERSION);
+        // Only v1 data predates version records.
+        let unfinished = (self.meta.schema.is_none() && version > 1)
+            || self.meta.fence.as_ref().is_some_and(|fence| {
+                version < SCHEMA_VERSION && fence.target_version == SCHEMA_VERSION
+            });
+        if unfinished {
+            return format!(
+                "a migration to schema v{SCHEMA_VERSION} did not finish: run \
+                 \"strata-bridge-dbtool migrate --write\" again"
+            );
+        }
         if let Some(fence) = &self.meta.fence {
             return format!(
                 "sealed: this data was copied to schema v{}; start the release that reads it",
@@ -279,15 +309,23 @@ impl Report {
             );
         }
         if !self.all_rows_strict() {
-            return "some tables or rows do not match this release's layout: run \
-                    \"strata-bridge-dbtool verify\" to list them"
-                .to_string();
+            return format!(
+                "some tables or rows do not match schema v{version}: run \
+                 \"strata-bridge-dbtool verify\" to list them"
+            );
         }
         match &self.meta.schema {
-            None => format!(
-                "every row matches schema v{SCHEMA_VERSION}, but no version is recorded: run \
-                 \"strata-bridge-dbtool init --adopt --write\" to record it"
-            ),
+            None => {
+                let then = if version < SCHEMA_VERSION {
+                    ", then \"strata-bridge-dbtool migrate\""
+                } else {
+                    ""
+                };
+                format!(
+                    "every row matches schema v{version}, but no version is recorded: run \
+                     \"strata-bridge-dbtool init --adopt --write\" to record it{then}"
+                )
+            }
             Some(record) if record.version == SCHEMA_VERSION => {
                 "ready: this release can start on this database".to_string()
             }
@@ -354,9 +392,11 @@ mod tests {
         let report = Report::new(
             &config,
             Scan::Opened(
-                scan(&client).await.unwrap(),
+                SCHEMA_VERSION,
+                scan(&client, SCHEMA_VERSION).await.unwrap(),
                 read_meta(&client).await.unwrap(),
             ),
+            vec![1],
         );
         let table = |name: &str| {
             report
@@ -390,14 +430,16 @@ mod tests {
         let report = Report::new(
             &config,
             Scan::Opened(
-                scan(&client).await.unwrap(),
+                SCHEMA_VERSION,
+                scan(&client, SCHEMA_VERSION).await.unwrap(),
                 read_meta(&client).await.unwrap(),
             ),
+            vec![1],
         );
         assert!(report.all_rows_strict());
         assert_eq!(
-            report.detected_schema.as_deref(),
-            Some("v1 (no version record yet)")
+            report.detected_schema,
+            Some(format!("v{SCHEMA_VERSION} (no version record yet)"))
         );
 
         drop(client);

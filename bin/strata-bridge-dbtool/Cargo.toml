@@ -12,11 +12,11 @@ path = "src/main.rs"
 
 [dependencies]
 strata-bridge-db.workspace = true
+strata-bridge-db-migrations.workspace = true
 
 anyhow.workspace = true
 clap.workspace = true
 foundationdb.workspace = true
-hex.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["std"] }
 tokio.workspace = true
