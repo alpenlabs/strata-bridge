@@ -12398,12 +12398,14 @@ name = "strata-bridge-dbtool"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bitcoin",
  "bitcoin-bosd 0.14.0",
  "clap",
  "foundationdb",
  "hex",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "strata-asm-bridge-types 0.6.0",
  "strata-bridge-db",
  "tokio",
