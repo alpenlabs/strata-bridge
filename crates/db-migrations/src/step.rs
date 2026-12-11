@@ -39,3 +39,25 @@ pub trait Step: Send + Sync {
 /// Every migration step this build ships, in version order. A build at schema version N
 /// carries the steps from each supported older version up to N.
 pub const STEPS: &[&dyn Step] = &[];
+
+/// Selects the contiguous chain of steps from `source` to `target`.
+pub(crate) fn chain<'a>(
+    steps: &[&'a dyn Step],
+    source: u32,
+    target: u32,
+) -> Result<Vec<&'a dyn Step>, StepError> {
+    (source..target)
+        .map(|version| {
+            steps
+                .iter()
+                .copied()
+                .find(|step| step.source_version() == version)
+                .ok_or_else(|| {
+                    StepError(format!(
+                        "this release has no migration step from schema v{version} to v{}",
+                        version + 1
+                    ))
+                })
+        })
+        .collect()
+}

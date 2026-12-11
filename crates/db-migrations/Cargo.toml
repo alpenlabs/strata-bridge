@@ -10,6 +10,12 @@ workspace = true
 strata-bridge-db.workspace = true
 strata-bridge-sm.workspace = true
 
+anyhow.workspace = true
+foundationdb.workspace = true
 postcard.workspace = true
 serde.workspace = true
 sha2.workspace = true
+
+[dev-dependencies]
+bitcoin.workspace = true
+tokio.workspace = true
