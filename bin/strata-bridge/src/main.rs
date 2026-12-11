@@ -152,8 +152,7 @@ async fn open_database(config: FdbConfig) -> anyhow::Result<FdbClient> {
     );
     client
         .record_first_open(concat!("strata-bridge ", env!("CARGO_PKG_VERSION")))
-        .await
-        .map_err(|err| anyhow::anyhow!("failed to record the first open: {err:?}"))?;
+        .await?;
     Ok(client)
 }
 
