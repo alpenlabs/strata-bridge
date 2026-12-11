@@ -5,7 +5,7 @@ use std::pin::Pin;
 use foundationdb::{
     Database, FdbBindingError, FdbError, KeySelector, RangeOption, TransactOption, Transaction,
     api::{FdbApiBuilder, NetworkAutoStop},
-    directory::{DirectoryError, DirectorySubspace},
+    directory::{Directory, DirectoryError, DirectoryLayer, DirectorySubspace},
     options::{NetworkOption, StreamingMode},
 };
 use strata_bridge_primitives::types::{DepositIdx, OperatorIdx};
@@ -14,7 +14,7 @@ use terrors::OneOf;
 use crate::{
     fdb::{
         cfg::Config,
-        dirs::Directories,
+        dirs::{Directories, SubSpaceId},
         errors::{LayerError, TransactionError},
         row_spec::{
             deposits::DepositStateKey,
@@ -22,6 +22,7 @@ use crate::{
             meta::MetaKey,
         },
     },
+    schema::{SCHEMA_VERSION, data_path},
     types::FundingAssignment,
 };
 
@@ -139,60 +140,72 @@ impl FdbClient {
         Ok((client, guard))
     }
 
-    /// Opens the bridge's directories, creating any that are missing. The network must already
-    /// be booted with [`boot_network`].
+    /// Opens the directories of this build's schema version, creating any that are missing. The
+    /// network must already be booted with [`boot_network`].
     pub async fn create_or_open(
         config: Config,
     ) -> Result<Self, OneOf<(FdbBindingError, FdbError, DirectoryError)>> {
-        Self::connect(config, DirectoryMode::CreateOrOpen).await
+        Self::connect(config, SCHEMA_VERSION, DirectoryMode::CreateOrOpen).await
     }
 
-    /// Opens the bridge's existing directories without creating any. The network must already be
-    /// booted with [`boot_network`].
+    /// Opens the existing directories of this build's schema version without creating any. The
+    /// network must already be booted with [`boot_network`].
     ///
-    /// Fails with [`DirectoryError::DirectoryDoesNotExists`] when the root directory or one of
-    /// its data subspaces is missing, and with [`DirectoryError::IncompatibleLayer`] when the root
-    /// belongs to another layer.
+    /// Fails with [`DirectoryError::DirectoryDoesNotExists`] when the directory or one of its
+    /// data subspaces is missing, and with [`DirectoryError::IncompatibleLayer`] when it belongs
+    /// to another layer.
     pub async fn open_existing(
         config: Config,
     ) -> Result<Self, OneOf<(FdbBindingError, FdbError, DirectoryError)>> {
-        Self::connect(config, DirectoryMode::OpenExisting).await
+        Self::connect(config, SCHEMA_VERSION, DirectoryMode::OpenExisting).await
     }
 
-    /// Opens the bridge's existing root directory and whichever of its subspaces exist, without
-    /// creating any. [`Directories::missing`] lists the others. The network must already be
-    /// booted with [`boot_network`].
+    /// Opens the existing directory of schema `version` and whichever of its subspaces exist,
+    /// without creating any. [`Directories::missing`] lists the others. The network must already
+    /// be booted with [`boot_network`].
     ///
-    /// Fails with [`DirectoryError::DirectoryDoesNotExists`] only when the root directory is
+    /// Fails with [`DirectoryError::DirectoryDoesNotExists`] only when the version's directory is
     /// missing.
     pub async fn open_partial(
         config: Config,
+        version: u32,
     ) -> Result<Self, OneOf<(FdbBindingError, FdbError, DirectoryError)>> {
-        Self::connect(config, DirectoryMode::OpenPartial).await
+        Self::connect(config, version, DirectoryMode::OpenPartial).await
+    }
+
+    /// Opens the existing directories of schema `version` without creating any.
+    pub async fn open_version(
+        config: Config,
+        version: u32,
+    ) -> Result<Self, OneOf<(FdbBindingError, FdbError, DirectoryError)>> {
+        Self::connect(config, version, DirectoryMode::OpenExisting).await
+    }
+
+    /// Opens the directories of schema `version`, creating any that are missing.
+    pub async fn create_version(
+        config: Config,
+        version: u32,
+    ) -> Result<Self, OneOf<(FdbBindingError, FdbError, DirectoryError)>> {
+        Self::connect(config, version, DirectoryMode::CreateOrOpen).await
     }
 
     async fn connect(
         config: Config,
+        version: u32,
         mode: DirectoryMode,
     ) -> Result<Self, OneOf<(FdbBindingError, FdbError, DirectoryError)>> {
         let db =
             Database::new(Some(&config.cluster_file_path.to_string_lossy())).map_err(OneOf::new)?;
 
-        let root_directory = config.root_directory.clone();
+        let path = data_path(&config.root_directory, version);
         let dirs = db
             .run(|trx, _| {
-                let root_directory = root_directory.clone();
+                let path = path.clone();
                 async move {
                     Ok(match mode {
-                        DirectoryMode::CreateOrOpen => {
-                            Directories::setup(&trx, &root_directory).await
-                        }
-                        DirectoryMode::OpenExisting => {
-                            Directories::open(&trx, &root_directory).await
-                        }
-                        DirectoryMode::OpenPartial => {
-                            Directories::open_partial(&trx, &root_directory).await
-                        }
+                        DirectoryMode::CreateOrOpen => Directories::setup(&trx, &path).await,
+                        DirectoryMode::OpenExisting => Directories::open(&trx, &path).await,
+                        DirectoryMode::OpenPartial => Directories::open_partial(&trx, &path).await,
                     })
                 }
             })
@@ -204,6 +217,42 @@ impl FdbClient {
             dirs,
             transact_options: config.retry.into_transact_options(),
         })
+    }
+
+    /// Lists the schema versions that have data directories under the configured root, in
+    /// ascending order. Empty when the root does not exist.
+    pub async fn stored_versions(
+        config: &Config,
+    ) -> Result<Vec<u32>, OneOf<(FdbBindingError, FdbError, DirectoryError)>> {
+        let db =
+            Database::new(Some(&config.cluster_file_path.to_string_lossy())).map_err(OneOf::new)?;
+        let root = vec![config.root_directory.clone()];
+        let children = db
+            .run(|trx, _| {
+                let root = root.clone();
+                async move {
+                    let layer = DirectoryLayer::default();
+                    Ok(match layer.exists(&trx, &root).await {
+                        Ok(true) => layer.list(&trx, &root).await,
+                        Ok(false) => Ok(Vec::new()),
+                        Err(err) => Err(err),
+                    })
+                }
+            })
+            .await
+            .map_err(OneOf::new)?
+            .map_err(OneOf::new)?;
+        let v1_subspace: &str = SubSpaceId::Deposits.into();
+        let mut versions: Vec<u32> = children
+            .iter()
+            .filter_map(|name| name.strip_prefix('v')?.parse().ok())
+            .collect();
+        if children.iter().any(|name| name == v1_subspace) {
+            versions.push(1);
+        }
+        versions.sort_unstable();
+        versions.dedup();
+        Ok(versions)
     }
 
     /// Returns the bridge's opened directories.
@@ -775,11 +824,16 @@ mod tests {
                     )
                     .await
                     .unwrap();
-                    let missing = Directories::open_partial(&trx, &root)
+                    let missing = Directories::open_partial(&trx, std::slice::from_ref(&root))
                         .await
                         .unwrap()
                         .missing;
-                    Ok((missing, Directories::open(&trx, &root).await.map(|_| ())))
+                    Ok((
+                        missing,
+                        Directories::open(&trx, std::slice::from_ref(&root))
+                            .await
+                            .map(|_| ()),
+                    ))
                 }
             })
             .await
@@ -813,7 +867,7 @@ mod tests {
             .db
             .run(|trx, _| {
                 let root = root.clone();
-                async move { Ok(Directories::open(&trx, &root).await) }
+                async move { Ok(Directories::open(&trx, &[root]).await) }
             })
             .await
             .unwrap()
@@ -825,7 +879,7 @@ mod tests {
             .db
             .run(|trx, _| {
                 let missing = missing.clone();
-                async move { Ok(Directories::open(&trx, &missing).await.map(|_| ())) }
+                async move { Ok(Directories::open(&trx, &[missing]).await.map(|_| ())) }
             })
             .await
             .unwrap();
