@@ -66,8 +66,9 @@ pub struct SMConfig {
 /// cap, since a wrong default would either leak capacity or let the bridge exceed the cap.
 const fn is_terminal(state: &DepositState) -> bool {
     match state {
-        DepositState::Spent { .. } | DepositState::Aborted | DepositState::Skipped => true,
-        DepositState::Created { .. }
+        DepositState::Spent { .. } | DepositState::Aborted | DepositState::Skipped(_) => true,
+        DepositState::ParticipationPending { .. }
+        | DepositState::Created { .. }
         | DepositState::GraphGenerated { .. }
         | DepositState::DepositNoncesCollected { .. }
         | DepositState::DepositPartialsCollected { .. }
@@ -928,7 +929,10 @@ mod tests {
     use strata_bridge_p2p_types::NagRequestPayload;
     use strata_bridge_primitives::types::{GraphIdx, P2POperatorPubKey};
     use strata_bridge_sm::{
-        deposit::events::{DepositEvent, NagReceivedEvent, NewBlockEvent as DepositNewBlock},
+        deposit::{
+            events::{DepositEvent, NagReceivedEvent, NewBlockEvent as DepositNewBlock},
+            state::SkipReason,
+        },
         graph::{
             duties::GraphDuty,
             events::{GraphEvent, NewBlockEvent as GraphNewBlock},
@@ -1068,7 +1072,8 @@ mod tests {
             assignee: None,
         };
         registry.deposits.get_mut(&1).unwrap().state = DepositState::Aborted;
-        registry.deposits.get_mut(&2).unwrap().state = DepositState::Skipped;
+        registry.deposits.get_mut(&2).unwrap().state =
+            DepositState::Skipped(SkipReason::DepositCap);
 
         assert_eq!(registry.num_active_deposits(), 1);
         assert_eq!(
@@ -1215,7 +1220,8 @@ mod tests {
         let covenant = insert_deposit_activated_at(&mut registry, 3, INITIAL_BLOCK_HEIGHT);
         insert_deposit_activated_at(&mut registry, 5, INITIAL_BLOCK_HEIGHT);
         registry.deposits.get_mut(&3).unwrap().state = DepositState::Aborted;
-        registry.deposits.get_mut(&5).unwrap().state = DepositState::Skipped;
+        registry.deposits.get_mut(&5).unwrap().state =
+            DepositState::Skipped(SkipReason::DepositCap);
 
         assert_eq!(
             registry.last_covenant_deposit_idx(covenant),

@@ -11,7 +11,7 @@ mod tests {
             duties::DepositDuty,
             errors::DSMError,
             events::{DepositConfirmedEvent, DepositEvent},
-            state::DepositState,
+            state::{DepositState, SkipReason},
             tests::*,
         },
         testing::transition::*,
@@ -154,7 +154,7 @@ mod tests {
     #[test]
     fn test_late_graph_available_after_skip_is_rejected() {
         test_deposit_invalid_transition(DepositInvalidTransition {
-            from_state: DepositState::Skipped,
+            from_state: DepositState::Skipped(SkipReason::DepositCap),
             event: DepositEvent::GraphMessage(GraphToDeposit::GraphAvailable {
                 claim_txid: generate_txid(),
                 operator_idx: 0,

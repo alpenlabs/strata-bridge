@@ -22,7 +22,10 @@ impl DepositSM {
 
         let operator_idxs = self.context().operator_table().operator_idxs();
         match self.state_mut() {
-            DepositState::Created {
+            DepositState::ParticipationPending {
+                last_block_height, ..
+            }
+            | DepositState::Created {
                 last_block_height, ..
             }
             | DepositState::GraphGenerated {
@@ -154,7 +157,7 @@ impl DepositSM {
                 })
             }
 
-            DepositState::Spent { .. } | DepositState::Aborted | DepositState::Skipped => {
+            DepositState::Spent { .. } | DepositState::Aborted | DepositState::Skipped(_) => {
                 Err(DSMError::rejected(
                     self.state().clone(),
                     new_block.into(),

@@ -8,7 +8,7 @@ mod tests {
     use crate::deposit::{
         duties::DepositDuty,
         events::{DepositEvent, RetryTickEvent},
-        state::DepositState,
+        state::{DepositState, SkipReason},
         tests::*,
     };
 
@@ -317,7 +317,7 @@ mod tests {
                 assignee: Some(TEST_ASSIGNEE),
             },
             DepositState::Aborted,
-            DepositState::Skipped,
+            DepositState::Skipped(SkipReason::DepositCap),
         ];
 
         for state in non_retriable_states {
