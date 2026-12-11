@@ -105,7 +105,7 @@ async fn main() -> Result<ExitCode> {
 /// Opens the bridge's directories without creating anything, or returns `None` when the root
 /// directory does not exist.
 async fn open(config: FdbConfig) -> Result<Option<FdbClient>> {
-    match FdbClient::open_partial(config).await {
+    match FdbClient::open_partial(config, SCHEMA_VERSION).await {
         Ok(opened) => Ok(Some(opened)),
         Err(err) => match err.narrow::<DirectoryError, _>() {
             Ok(DirectoryError::DirectoryDoesNotExists) => Ok(None),
@@ -234,7 +234,9 @@ mod tests {
             .unwrap();
         trx.commit().await.unwrap();
 
-        let unversioned = FdbClient::open_partial(config.clone()).await.unwrap();
+        let unversioned = FdbClient::open_partial(config.clone(), SCHEMA_VERSION)
+            .await
+            .unwrap();
         assert!(unversioned.dirs().meta.is_none());
         assert!(
             init(config.clone(), Some(unversioned), false, true)
@@ -242,11 +244,15 @@ mod tests {
                 .is_err()
         );
 
-        let unversioned = FdbClient::open_partial(config.clone()).await.unwrap();
+        let unversioned = FdbClient::open_partial(config.clone(), SCHEMA_VERSION)
+            .await
+            .unwrap();
         init(config.clone(), Some(unversioned), true, false)
             .await
             .unwrap();
-        let still_unversioned = FdbClient::open_partial(config.clone()).await.unwrap();
+        let still_unversioned = FdbClient::open_partial(config.clone(), SCHEMA_VERSION)
+            .await
+            .unwrap();
         assert!(
             still_unversioned.dirs().meta.is_none(),
             "a dry run writes nothing"

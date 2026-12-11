@@ -14,7 +14,9 @@
 //!
 //! The root directory name is configurable (defaulting to "strata-bridge-v1").
 //! This allows multiple bridge deployments to share the same FDB cluster if
-//! needed, and provides a versioning mechanism for future schema migrations.
+//! needed. Data of schema version 1 lives directly under the root; later
+//! versions live in a `vN` directory beneath it (see
+//! [`data_path`](crate::schema::data_path)).
 //!
 //! Within this directory, we have different subspaces for different purposes.
 //! Generally, you can imagine these subspaces as similar to tables in a relational
@@ -82,12 +84,11 @@ pub struct Directories {
 impl Directories {
     pub(crate) async fn setup(
         txn: &RetryableTransaction,
-        root_dir_name: &str,
+        path: &[String],
     ) -> Result<Self, DirectoryError> {
         let dir = DirectoryLayer::default();
-        let DirectoryOutput::DirectorySubspace(root) = dir
-            .create_or_open(txn, &[root_dir_name.to_string()], None, Some(LAYER_ID))
-            .await?
+        let DirectoryOutput::DirectorySubspace(root) =
+            dir.create_or_open(txn, path, None, Some(LAYER_ID)).await?
         else {
             panic!("should receive a root subspace")
         };
@@ -126,9 +127,9 @@ impl Directories {
     /// subspace is optional, since databases written before it existed lack it.
     pub(crate) async fn open(
         txn: &RetryableTransaction,
-        root_dir_name: &str,
+        path: &[String],
     ) -> Result<Self, DirectoryError> {
-        let dirs = Self::open_partial(txn, root_dir_name).await?;
+        let dirs = Self::open_partial(txn, path).await?;
         if dirs.missing.is_empty() {
             Ok(dirs)
         } else {
@@ -140,12 +141,10 @@ impl Directories {
     /// anything. The meta subspace is optional, as in [`Self::open`].
     pub(crate) async fn open_partial(
         txn: &RetryableTransaction,
-        root_dir_name: &str,
+        path: &[String],
     ) -> Result<Self, DirectoryError> {
         let dir = DirectoryLayer::default();
-        let DirectoryOutput::DirectorySubspace(root) = dir
-            .open(txn, &[root_dir_name.to_string()], Some(LAYER_ID))
-            .await?
+        let DirectoryOutput::DirectorySubspace(root) = dir.open(txn, path, Some(LAYER_ID)).await?
         else {
             panic!("should receive a root subspace")
         };
@@ -217,6 +216,20 @@ async fn open_existing_subdir(
     };
     Ok(sub)
 }
+
+/// Every subspace of a schema version's directory.
+pub const SUBSPACES: [SubSpaceId; 10] = [
+    SubSpaceId::Signatures,
+    SubSpaceId::Deposits,
+    SubSpaceId::Graphs,
+    SubSpaceId::Stakes,
+    SubSpaceId::ClaimFundingReservations,
+    SubSpaceId::StakeFundingReservations,
+    SubSpaceId::FulfillmentFunds,
+    SubSpaceId::OperatorSet,
+    SubSpaceId::SafeHarbour,
+    SubSpaceId::Meta,
+];
 
 /// Identifiers for the different subspaces in the database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

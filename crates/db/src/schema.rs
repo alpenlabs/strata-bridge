@@ -28,6 +28,18 @@ use crate::fdb::{
 /// Version of the stored layout this build reads and writes.
 pub const SCHEMA_VERSION: u32 = 1;
 
+/// Directory path holding the data of schema `version` under the configured `root`.
+///
+/// Version 1 is the layout written before versioned directories existed, directly under the
+/// root. Every other version lives in its own `vN` directory beneath the root, so a migration can
+/// write it next to the data it copies.
+pub fn data_path(root: &str, version: u32) -> Vec<String> {
+    match version {
+        1 => vec![root.to_string()],
+        version => vec![root.to_string(), format!("v{version}")],
+    }
+}
+
 /// How a table encodes its values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Codec {
