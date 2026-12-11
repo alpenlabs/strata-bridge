@@ -23,7 +23,7 @@ use strata_bridge_db::{
 };
 
 use crate::{
-    migrations::{STEPS, check_version},
+    migrations::{Outcome, STEPS, check_version},
     report::{Report, Scan},
 };
 
@@ -64,6 +64,28 @@ enum Command {
         #[arg(long)]
         write: bool,
     },
+    /// Copy the stored data forward to this release's schema. Does nothing when it is already
+    /// there. Stop the bridge first.
+    Migrate {
+        /// Apply the migration. Without it, only report what it would do.
+        #[arg(long)]
+        write: bool,
+    },
+    /// Discard a migration no node has started on yet, returning to the data it copied.
+    Undo {
+        /// Apply the change. Without it, only print what would happen.
+        #[arg(long)]
+        write: bool,
+    },
+    /// Delete the data of an older schema version that a completed migration copied forward.
+    Prune {
+        /// The schema version to delete.
+        #[arg(long)]
+        version: u32,
+        /// Apply the change. Without it, only print what would happen.
+        #[arg(long)]
+        write: bool,
+    },
 }
 
 /// The part of the bridge config this tool reads.
@@ -100,6 +122,58 @@ async fn main() -> Result<ExitCode> {
             init(config.db, adopt, write).await?;
             Ok(ExitCode::SUCCESS)
         }
+        Command::Migrate { write } => run_migrate(&config.db, write, cli.json).await,
+        Command::Undo { write } => {
+            print_summary(&migrations::undo(&config.db, write).await?, write);
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Prune { version, write } => {
+            print_summary(&migrations::prune(&config.db, version, write).await?, write);
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+async fn run_migrate(config: &FdbConfig, write: bool, json: bool) -> Result<ExitCode> {
+    let outcome = migrations::migrate(config, STEPS, write).await?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&outcome)?);
+        return Ok(ExitCode::SUCCESS);
+    }
+    let report = match &outcome {
+        Outcome::Current { version } => {
+            println!("already at schema v{version}; nothing to do");
+            return Ok(ExitCode::SUCCESS);
+        }
+        Outcome::Planned(report) | Outcome::Applied(report) => report,
+    };
+    println!(
+        "source: schema v{}   target: schema v{}",
+        report.source, report.target
+    );
+    for table in &report.tables {
+        println!(
+            "  {:<28} {:>9} read  {:>9} written",
+            table.table, table.read, table.written
+        );
+    }
+    println!("digest: {}", report.digest);
+    match outcome {
+        Outcome::Applied(_) => println!(
+            "migrated and verified; schema v{} is sealed and kept until pruned. Compare the \
+             digest with the other operators before starting the new release",
+            report.source
+        ),
+        _ => println!("dry run: nothing was written; re-run with --write to migrate"),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn print_summary(summary: &str, write: bool) {
+    if write {
+        println!("done: {summary}");
+    } else {
+        println!("would {summary}; re-run with --write to apply");
     }
 }
 
