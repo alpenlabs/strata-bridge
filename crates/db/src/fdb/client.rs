@@ -44,12 +44,35 @@ pub(super) async fn ensure_unsealed(
     Ok(())
 }
 
+/// Removes the directories at `path` and all data in them. For a version-1 path, which is the
+/// root itself, only its subspaces are removed. A failure aborts the transaction.
+async fn remove_dirs(trx: &Transaction, path: &[String]) -> Result<(), FdbBindingError> {
+    let layer = DirectoryLayer::default();
+    let paths: Vec<Vec<String>> = if path.len() == 1 {
+        SUBSPACES
+            .iter()
+            .map(|subspace| [path, &[subspace.to_string()]].concat())
+            .collect()
+    } else {
+        vec![path.to_vec()]
+    };
+    for path in paths {
+        layer
+            .remove_if_exists(trx, &path)
+            .await
+            .map_err(|err| FdbBindingError::CustomError(format!("{err:?}").into()))?;
+    }
+    Ok(())
+}
+
 type DecodedRows<RS> = Vec<(<RS as KVRowSpec>::Key, <RS as KVRowSpec>::Value)>;
 
 /// The main entity for interacting with the FoundationDB database.
 pub struct FdbClient {
     db: Database,
     dirs: Directories,
+    /// Directory path of the opened schema version.
+    path: Vec<String>,
     transact_options: TransactOption,
 }
 
@@ -72,6 +95,15 @@ enum DirectoryMode {
     /// Opens the root and whichever subspaces exist without creating anything; fails only if the
     /// root is missing. The absent subspaces are listed in [`Directories::missing`].
     OpenPartial,
+}
+
+/// Why [`FdbClient::discard_unopened`] left the data in place, with the raw record that says so.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiscardRefusal {
+    /// A node has opened the data: its first-open record.
+    Opened(Vec<u8>),
+    /// A migration to a later version has sealed the data: its fence.
+    Sealed(Vec<u8>),
 }
 
 /// A struct that must be dropped before the program exits.
@@ -215,6 +247,7 @@ impl FdbClient {
         Ok(Self {
             db,
             dirs,
+            path,
             transact_options: config.retry.into_transact_options(),
         })
     }
@@ -254,6 +287,95 @@ impl FdbClient {
         versions.sort_unstable();
         versions.dedup();
         Ok(versions)
+    }
+
+    /// Writes raw key/value pairs in one transaction. Keys must already carry this client's
+    /// subspace prefixes.
+    pub async fn write_raw_rows(&self, rows: &[(Vec<u8>, Vec<u8>)]) -> Result<(), FdbBindingError> {
+        self.db
+            .run(|trx, _| async move {
+                for (key, value) in rows {
+                    trx.set(key, value);
+                }
+                Ok(())
+            })
+            .await
+    }
+
+    /// Removes the fence, so nodes may write to this data again.
+    pub async fn clear_fence(&self) -> Result<(), OneOf<(FdbBindingError, LayerError)>> {
+        let key = MetaKey::Fence
+            .pack(&self.dirs)
+            .map_err(LayerError::failed_to_pack_key)
+            .map_err(OneOf::new)?;
+        self.db
+            .run(|trx, _| {
+                let key = key.clone();
+                async move {
+                    trx.clear(&key);
+                    Ok(())
+                }
+            })
+            .await
+            .map_err(OneOf::new)
+    }
+
+    /// Deletes every directory of this client's schema version and all data in them.
+    ///
+    /// For version 1, whose data sits directly under the root, only its subspaces are removed,
+    /// leaving the root and any later versions beneath it.
+    pub async fn remove_data(self) -> Result<(), FdbBindingError> {
+        let path = self.path.clone();
+        self.db
+            .run(|trx, _| {
+                let path = path.clone();
+                async move { remove_dirs(&trx, &path).await }
+            })
+            .await
+    }
+
+    /// Deletes this version's data and clears the fence of `source`, the data it was migrated
+    /// from, unless a node has opened this data or a later migration has sealed it: then nothing
+    /// changes and the reason is returned.
+    ///
+    /// All of it is one transaction. The deletion and the unsealing cannot be left half done,
+    /// and a node starting at the same time either records its first open before this commits,
+    /// which makes this refuse, or finds the version record gone and fails
+    /// [`Self::record_first_open`]. A later migration that seals this data before this commits
+    /// makes this refuse.
+    pub async fn discard_unopened(
+        self,
+        source: &Self,
+    ) -> Result<Option<DiscardRefusal>, FdbBindingError> {
+        let path = self.path.clone();
+        let first_open_key = MetaKey::FirstOpen.pack(&self.dirs).ok();
+        let own_fence_key = self.fence_key();
+        let source_fence_key = source.fence_key();
+        self.db
+            .run(|trx, _| {
+                let path = path.clone();
+                let first_open_key = first_open_key.clone();
+                let own_fence_key = own_fence_key.clone();
+                let source_fence_key = source_fence_key.clone();
+                async move {
+                    if let Some(key) = &first_open_key
+                        && let Some(first_open) = trx.get(key, false).await?
+                    {
+                        return Ok(Some(DiscardRefusal::Opened(first_open.to_vec())));
+                    }
+                    if let Some(key) = &own_fence_key
+                        && let Some(fence) = trx.get(key, false).await?
+                    {
+                        return Ok(Some(DiscardRefusal::Sealed(fence.to_vec())));
+                    }
+                    remove_dirs(&trx, &path).await?;
+                    if let Some(key) = &source_fence_key {
+                        trx.clear(key);
+                    }
+                    Ok(None)
+                }
+            })
+            .await
     }
 
     /// Returns the bridge's opened directories.
