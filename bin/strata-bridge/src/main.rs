@@ -8,9 +8,12 @@ use constants::{DEFAULT_THREAD_COUNT, DEFAULT_THREAD_STACK_SIZE};
 use mode::{operator, watchtower};
 use serde::de::DeserializeOwned;
 use strata_bridge_common::params::Params;
-use strata_bridge_db::fdb::{
-    cfg::Config as FdbConfig,
-    client::{FdbClient, MustDrop, boot_network},
+use strata_bridge_db::{
+    fdb::{
+        cfg::Config as FdbConfig,
+        client::{FdbClient, MustDrop, boot_network},
+    },
+    schema::SCHEMA_VERSION,
 };
 use strata_tasks::TaskManager;
 use tokio::runtime;
@@ -141,8 +144,9 @@ async fn open_database(config: FdbConfig) -> anyhow::Result<FdbClient> {
     let root_directory = config.root_directory.clone();
     let client = FdbClient::open_existing(config).await.map_err(|err| {
         anyhow::anyhow!(
-            "failed to open FDB root directory {root_directory} ({err:?}): run \
-             \"strata-bridge-dbtool init --write\" once to create it"
+            "failed to open the FDB directories of schema v{SCHEMA_VERSION} under \
+             {root_directory} ({err:?}): run \"strata-bridge-dbtool status\" to see what is \
+             stored and how to prepare it"
         )
     })?;
     let record = client.check_schema().await?;
@@ -152,8 +156,7 @@ async fn open_database(config: FdbConfig) -> anyhow::Result<FdbClient> {
     );
     client
         .record_first_open(concat!("strata-bridge ", env!("CARGO_PKG_VERSION")))
-        .await
-        .map_err(|err| anyhow::anyhow!("failed to record the first open: {err:?}"))?;
+        .await?;
     Ok(client)
 }
 

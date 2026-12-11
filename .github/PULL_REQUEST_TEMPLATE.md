@@ -13,6 +13,7 @@ Select the type of change your PR introduces (put an `x` in all that apply):
 - [ ] Bug fix (non-breaking change which fixes an issue)
 - [ ] New feature/Enhancement (non-breaking change which adds functionality or enhances an existing one)
 - [ ] Breaking change (fix or feature that would cause existing functionality to not work as expected)
+- [ ] Storage change (changes how stored rows encode: bumps `SCHEMA_VERSION` and adds a migration step, see [docs/db-migrations.md](https://github.com/alpenlabs/strata-bridge/blob/main/docs/db-migrations.md))
 - [ ] Documentation update
 - [ ] Refactor
 - [ ] New or updated tests
