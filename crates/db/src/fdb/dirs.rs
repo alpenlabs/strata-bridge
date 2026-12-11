@@ -217,6 +217,20 @@ async fn open_existing_subdir(
     Ok(sub)
 }
 
+/// Every subspace of a schema version's directory.
+pub const SUBSPACES: [SubSpaceId; 10] = [
+    SubSpaceId::Signatures,
+    SubSpaceId::Deposits,
+    SubSpaceId::Graphs,
+    SubSpaceId::Stakes,
+    SubSpaceId::ClaimFundingReservations,
+    SubSpaceId::StakeFundingReservations,
+    SubSpaceId::FulfillmentFunds,
+    SubSpaceId::OperatorSet,
+    SubSpaceId::SafeHarbour,
+    SubSpaceId::Meta,
+];
+
 /// Identifiers for the different subspaces in the database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SubSpaceId {
