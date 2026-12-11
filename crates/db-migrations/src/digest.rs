@@ -2,14 +2,16 @@
 //!
 //! Every operator migrating the same protocol state must arrive at the same digest. Fields that
 //! legitimately differ between operators are left out: each node's own index in its operator
-//! tables, local timeouts, how far each state machine has progressed, and the wallet funding
-//! rows.
+//! tables, local timeouts and proof pacing, how far each state machine has progressed, and the
+//! wallet funding rows.
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use strata_bridge_db::fdb::{dirs::SubSpaceId, row_spec::kv::SerializableValue};
 use strata_bridge_sm::{
-    deposit::machine::DepositSM, graph::machine::GraphSM, operator_set::OperatorSetSM,
+    deposit::machine::DepositSM,
+    graph::{config::GraphSMCfg, machine::GraphSM},
+    operator_set::OperatorSetSM,
     stake::machine::StakeSM,
 };
 
@@ -65,6 +67,18 @@ fn project(table: SubSpaceId, value: &[u8]) -> Result<Option<Vec<u8>>, String> {
         SubSpaceId::Graphs => {
             let sm = GraphSM::deserialize(value).map_err(decode_err)?;
             let ctx = sm.context();
+            // Each operator sets its own proof pacing, so it stays out of the digest.
+            let GraphSMCfg {
+                game_graph_params,
+                operator_fee,
+                admin,
+                payout_descs,
+                bridge_proof_predicate,
+                counterproof_predicate,
+                proof_delay_blocks: _,
+                proof_retry_blocks: _,
+                counterproof_delay_blocks: _,
+            } = sm.cfg().as_ref();
             encode(&(
                 ctx.covenant,
                 ctx.graph_idx,
@@ -72,7 +86,14 @@ fn project(table: SubSpaceId, value: &[u8]) -> Result<Option<Vec<u8>>, String> {
                 ctx.stake_outpoint,
                 ctx.unstaking_image,
                 ctx.operator_table.clone().into_public(),
-                sm.cfg().as_ref(),
+                (
+                    game_graph_params,
+                    operator_fee,
+                    admin,
+                    payout_descs,
+                    bridge_proof_predicate,
+                    counterproof_predicate,
+                ),
             ))?
         }
         SubSpaceId::Stakes => {

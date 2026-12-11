@@ -14,7 +14,7 @@ use terrors::OneOf;
 use crate::{
     fdb::{
         cfg::Config,
-        dirs::{Directories, SUBSPACES, SubSpaceId},
+        dirs::{Directories, SUBSPACES},
         errors::{LayerError, TransactionError},
         row_spec::{
             deposits::DepositStateKey,
@@ -244,7 +244,8 @@ impl FdbClient {
     }
 
     /// Lists the schema versions that have data directories under the configured root, in
-    /// ascending order. Empty when the root does not exist.
+    /// ascending order. Empty when the root does not exist. Version 1 is listed when any of its
+    /// subspaces sits directly under the root, so an incomplete v1 layout is not taken for none.
     pub async fn stored_versions(
         config: &Config,
     ) -> Result<Vec<u32>, OneOf<(FdbBindingError, FdbError, DirectoryError)>> {
@@ -266,12 +267,12 @@ impl FdbClient {
             .await
             .map_err(OneOf::new)?
             .map_err(OneOf::new)?;
-        let v1_subspace: &str = SubSpaceId::Deposits.into();
         let mut versions: Vec<u32> = children
             .iter()
             .filter_map(|name| name.strip_prefix('v')?.parse().ok())
             .collect();
-        if children.iter().any(|name| name == v1_subspace) {
+        let is_v1_subspace = |name: &String| SUBSPACES.iter().any(|sub| sub.to_string() == *name);
+        if children.iter().any(is_v1_subspace) {
             versions.push(1);
         }
         versions.sort_unstable();
