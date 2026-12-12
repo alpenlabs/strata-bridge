@@ -1213,7 +1213,7 @@ dependencies = [
 [[package]]
 name = "moho-recursive-proof"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/moho?tag=v0.6.0#6c2ec2d37bb376a74be914d779b72e67afecf99c"
+source = "git+https://github.com/alpenlabs//moho?branch=feat%2Fproof-migrate#2480063ec62c7bd56453d1d253a77f303848739c"
 dependencies = [
  "moho-types",
  "ssz",
@@ -1229,7 +1229,7 @@ dependencies = [
 [[package]]
 name = "moho-runtime-impl"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/moho?tag=v0.6.0#6c2ec2d37bb376a74be914d779b72e67afecf99c"
+source = "git+https://github.com/alpenlabs//moho?branch=feat%2Fproof-migrate#2480063ec62c7bd56453d1d253a77f303848739c"
 dependencies = [
  "moho-runtime-interface",
  "moho-types",
@@ -1240,7 +1240,7 @@ dependencies = [
 [[package]]
 name = "moho-runtime-interface"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/moho?tag=v0.6.0#6c2ec2d37bb376a74be914d779b72e67afecf99c"
+source = "git+https://github.com/alpenlabs//moho?branch=feat%2Fproof-migrate#2480063ec62c7bd56453d1d253a77f303848739c"
 dependencies = [
  "moho-types",
  "ssz",
@@ -1250,7 +1250,7 @@ dependencies = [
 [[package]]
 name = "moho-types"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/moho?tag=v0.6.0#6c2ec2d37bb376a74be914d779b72e67afecf99c"
+source = "git+https://github.com/alpenlabs//moho?branch=feat%2Fproof-migrate#2480063ec62c7bd56453d1d253a77f303848739c"
 dependencies = [
  "hex",
  "sha2 0.11.0",
@@ -2343,6 +2343,7 @@ dependencies = [
  "libm",
  "rand 0.8.6",
  "sha2 0.10.9",
+ "slop-algebra",
  "sp1-lib",
  "sp1-primitives",
 ]
@@ -2449,7 +2450,7 @@ checksum = "4af28eeb7c18ac2dbdb255d40bee63f203120e1db6b0024b177746ebec7049c1"
 [[package]]
 name = "strata-asm-admin-threshold-sig"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs//asm?branch=feat%2Fproof-migrate#a96fa027e459c727f4e3302c5edb308b80e4edc0"
 dependencies = [
  "arbitrary",
  "bitcoin",
@@ -2463,7 +2464,7 @@ dependencies = [
 [[package]]
 name = "strata-asm-admin-types"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs//asm?branch=feat%2Fproof-migrate#a96fa027e459c727f4e3302c5edb308b80e4edc0"
 dependencies = [
  "bitcoin",
  "serde",
@@ -2476,7 +2477,7 @@ dependencies = [
 [[package]]
 name = "strata-asm-bridge-types"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs//asm?branch=feat%2Fproof-migrate#a96fa027e459c727f4e3302c5edb308b80e4edc0"
 dependencies = [
  "arbitrary",
  "bitcoin",
@@ -2495,7 +2496,7 @@ dependencies = [
 [[package]]
 name = "strata-asm-checkpoint-types"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs//asm?branch=feat%2Fproof-migrate#a96fa027e459c727f4e3302c5edb308b80e4edc0"
 dependencies = [
  "serde",
  "ssz",
@@ -2515,7 +2516,7 @@ dependencies = [
 [[package]]
 name = "strata-asm-common"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs//asm?branch=feat%2Fproof-migrate#a96fa027e459c727f4e3302c5edb308b80e4edc0"
 dependencies = [
  "bitcoin",
  "ssz",
@@ -2537,7 +2538,7 @@ dependencies = [
 [[package]]
 name = "strata-asm-logs"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs//asm?branch=feat%2Fproof-migrate#a96fa027e459c727f4e3302c5edb308b80e4edc0"
 dependencies = [
  "strata-asm-checkpoint-types",
  "strata-asm-common",
@@ -2551,7 +2552,7 @@ dependencies = [
 [[package]]
 name = "strata-asm-manifest-types"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs//asm?branch=feat%2Fproof-migrate#a96fa027e459c727f4e3302c5edb308b80e4edc0"
 dependencies = [
  "serde",
  "ssz",
@@ -2571,7 +2572,7 @@ dependencies = [
 [[package]]
 name = "strata-asm-params"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs//asm?branch=feat%2Fproof-migrate#a96fa027e459c727f4e3302c5edb308b80e4edc0"
 dependencies = [
  "serde",
  "ssz",
@@ -2587,7 +2588,7 @@ dependencies = [
 [[package]]
 name = "strata-asm-proof-impl"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs//asm?branch=feat%2Fproof-migrate#a96fa027e459c727f4e3302c5edb308b80e4edc0"
 dependencies = [
  "bitcoin",
  "moho-runtime-impl",
@@ -2608,7 +2609,7 @@ dependencies = [
 [[package]]
 name = "strata-asm-proto-admin"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs//asm?branch=feat%2Fproof-migrate#a96fa027e459c727f4e3302c5edb308b80e4edc0"
 dependencies = [
  "arbitrary",
  "bitcoin",
@@ -2632,7 +2633,7 @@ dependencies = [
 [[package]]
 name = "strata-asm-proto-admin-txs"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs//asm?branch=feat%2Fproof-migrate#a96fa027e459c727f4e3302c5edb308b80e4edc0"
 dependencies = [
  "arbitrary",
  "bitcoin",
@@ -2654,7 +2655,7 @@ dependencies = [
 [[package]]
 name = "strata-asm-proto-bridge"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs//asm?branch=feat%2Fproof-migrate#a96fa027e459c727f4e3302c5edb308b80e4edc0"
 dependencies = [
  "bitcoin",
  "strata-asm-bridge-types",
@@ -2673,7 +2674,7 @@ dependencies = [
 [[package]]
 name = "strata-asm-proto-bridge-msgs"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs//asm?branch=feat%2Fproof-migrate#a96fa027e459c727f4e3302c5edb308b80e4edc0"
 dependencies = [
  "ssz",
  "ssz_derive",
@@ -2686,7 +2687,7 @@ dependencies = [
 [[package]]
 name = "strata-asm-proto-bridge-state"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs//asm?branch=feat%2Fproof-migrate#a96fa027e459c727f4e3302c5edb308b80e4edc0"
 dependencies = [
  "arbitrary",
  "bitcoin",
@@ -2706,7 +2707,7 @@ dependencies = [
 [[package]]
 name = "strata-asm-proto-bridge-txs"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs//asm?branch=feat%2Fproof-migrate#a96fa027e459c727f4e3302c5edb308b80e4edc0"
 dependencies = [
  "arbitrary",
  "bitcoin",
@@ -2723,7 +2724,7 @@ dependencies = [
 [[package]]
 name = "strata-asm-proto-checkpoint"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs//asm?branch=feat%2Fproof-migrate#a96fa027e459c727f4e3302c5edb308b80e4edc0"
 dependencies = [
  "bitcoin",
  "strata-asm-checkpoint-types",
@@ -2742,7 +2743,7 @@ dependencies = [
 [[package]]
 name = "strata-asm-proto-checkpoint-msgs"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs//asm?branch=feat%2Fproof-migrate#a96fa027e459c727f4e3302c5edb308b80e4edc0"
 dependencies = [
  "ssz",
  "ssz_derive",
@@ -2756,7 +2757,7 @@ dependencies = [
 [[package]]
 name = "strata-asm-proto-checkpoint-txs"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs//asm?branch=feat%2Fproof-migrate#a96fa027e459c727f4e3302c5edb308b80e4edc0"
 dependencies = [
  "strata-asm-checkpoint-types",
  "strata-asm-common",
@@ -2770,7 +2771,7 @@ dependencies = [
 [[package]]
 name = "strata-asm-spec"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs//asm?branch=feat%2Fproof-migrate#a96fa027e459c727f4e3302c5edb308b80e4edc0"
 dependencies = [
  "strata-asm-common",
  "strata-asm-params",
@@ -2782,7 +2783,7 @@ dependencies = [
 [[package]]
 name = "strata-asm-state"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs//asm?branch=feat%2Fproof-migrate#a96fa027e459c727f4e3302c5edb308b80e4edc0"
 dependencies = [
  "serde",
  "ssz",
@@ -2802,7 +2803,7 @@ dependencies = [
 [[package]]
 name = "strata-asm-stf"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs//asm?branch=feat%2Fproof-migrate#a96fa027e459c727f4e3302c5edb308b80e4edc0"
 dependencies = [
  "bitcoin",
  "ssz_types",
@@ -2957,7 +2958,7 @@ dependencies = [
 [[package]]
 name = "strata-btc-verification"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs//asm?branch=feat%2Fproof-migrate#a96fa027e459c727f4e3302c5edb308b80e4edc0"
 dependencies = [
  "arbitrary",
  "bitcoin",
@@ -2979,7 +2980,7 @@ dependencies = [
 [[package]]
 name = "strata-checkpoint-verification"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs//asm?branch=feat%2Fproof-migrate#a96fa027e459c727f4e3302c5edb308b80e4edc0"
 dependencies = [
  "bitcoin-bosd 0.14.0",
  "ssz",
@@ -3143,13 +3144,14 @@ dependencies = [
 [[package]]
 name = "strata-predicate"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/strata-common?tag=v0.6.0#80bf497552e631886aaa3f9c3326c4098266a975"
+source = "git+https://github.com/alpenlabs//strata-common?branch=feat%2Fproof-migrate#59f097e0530b9a0f1f61beec2c0cf15e83361071"
 dependencies = [
  "arbitrary",
  "borsh",
  "hex",
  "k256 0.14.0",
  "serde",
+ "sha2 0.10.9",
  "signature 3.0.0",
  "ssz",
  "ssz_codegen",
@@ -3653,6 +3655,7 @@ dependencies = [
  "bincode",
  "cfg-if",
  "serde",
+ "sha2 0.11.0",
  "sp1-zkvm",
  "zkaleido",
 ]

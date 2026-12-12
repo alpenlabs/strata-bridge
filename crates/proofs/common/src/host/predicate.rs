@@ -3,12 +3,34 @@
 
 use anyhow::{Context, Result};
 use sp1_sdk::{
-    HashableKey, ProvingKey,
+    HashableKey, ProvingKey, SP1VerifyingKey,
     blocking::{Prover, ProverClient},
 };
 use sp1_verifier::{GROTH16_VK_BYTES, VK_ROOT_BYTES};
 use strata_predicate::{PredicateKey, PredicateTypeId};
 use zkaleido_sp1_groth16_verifier::SP1Groth16Verifier;
+
+/// Derives the full SP1 verifying key of a guest `elf`.
+pub fn sp1_program_vkey(elf: &[u8]) -> Result<SP1VerifyingKey> {
+    let prover = ProverClient::builder().cpu().build();
+    let pk = prover
+        .setup(elf.to_vec().into())
+        .map_err(|e| anyhow::anyhow!("sp1 key setup: {e}"))?;
+    Ok(pk.verifying_key().clone())
+}
+
+/// Builds the [`PredicateTypeId::Sp1Compressed`] predicate for proofs of the program with
+/// verifying key `vk`: its `hash_u32` digest, each word little endian.
+pub fn sp1_compressed_predicate_key(vk: &SP1VerifyingKey) -> Result<PredicateKey> {
+    let condition: Vec<u8> = vk.hash_u32().iter().flat_map(|w| w.to_le_bytes()).collect();
+    PredicateKey::try_new(PredicateTypeId::Sp1Compressed, condition)
+        .context("build SP1 compressed predicate key")
+}
+
+/// [`sp1_compressed_predicate_key`] for a given `elf`, rendered as `Sp1Compressed:<hex>`.
+pub fn sp1_compressed_predicate_string(elf: &[u8]) -> Result<String> {
+    sp1_groth16_predicate_string_from_key(&sp1_compressed_predicate_key(&sp1_program_vkey(elf)?)?)
+}
 
 /// Extracts the SP1 program's 32-byte verifying-key digest from a guest `elf`.
 pub fn sp1_program_vkey_hash(elf: &[u8]) -> Result<[u8; 32]> {

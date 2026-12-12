@@ -16,7 +16,7 @@ use strata_bridge_connectors::{
     prelude::{ContestCounterproofWitness, ContestProofConnector},
 };
 use strata_bridge_counterproof::{
-    BitcoinTxOut, BridgeCounterproofHost, CounterproofInput, CounterproofMode, CounterproofProgram,
+    BitcoinTxOut, BridgeCounterproofHost, CounterproofInput, CounterproofMode, CounterproofProgram, CounterproofProgramInput,
     HeavierChainProof, RawBitcoinTx, statements::leq_little_endian,
 };
 use strata_bridge_primitives::{
@@ -27,6 +27,10 @@ use strata_bridge_primitives::{
 use strata_bridge_proof::{
     BridgeProofOutput, MerkleProofB32, MohoRecursiveOutput, MohoState, RecursiveMohoProof,
 };
+#[cfg(feature = "sp1")]
+use strata_bridge_proof_common::{ProofError, host::moho_deferred_proof};
+#[cfg(feature = "sp1")]
+use zkaleido::ZkVmError;
 use strata_bridge_proof_common::prove;
 use strata_bridge_sm::graph::config::GraphSMCfg;
 use strata_bridge_tx_graph::transactions::counterproof::CounterproofTx;
@@ -283,12 +287,27 @@ async fn generate_counterproof(
     let prove_start = std::time::Instant::now();
     let counterproof_data = match output_handles.counterproof_host.clone() {
         BridgeCounterproofHost::Native(host) => {
-            let _receipt = prove::<CounterproofProgram, _>(proof_input, host).await?;
+            let _receipt =
+                prove::<CounterproofProgram, _>(CounterproofProgramInput::new(proof_input), host)
+                    .await?;
             G16ProofRaw([0u8; N_WITHDRAWAL_INPUT_WIRES])
         }
         #[cfg(feature = "sp1")]
-        BridgeCounterproofHost::Sp1(host) => {
-            let receipt = prove::<CounterproofProgram, _>(proof_input, *host).await?;
+        BridgeCounterproofHost::Sp1 { host, moho_vk } => {
+            let program_input = match (&proof_input.mode, moho_vk) {
+                (CounterproofMode::HeavierChain(heavier_chain), Some(moho_vk)) => {
+                    let moho_proof = moho_deferred_proof(&heavier_chain.moho_proof, &moho_vk)
+                        .map_err(|e| {
+                            ProofError::ZkVm(ZkVmError::Other(format!(
+                                "build deferred moho proof: {e:#}"
+                            )))
+                        })?;
+                    CounterproofProgramInput::with_deferred_moho_proof(proof_input, moho_proof)
+                        .expect("mode is heavier chain")
+                }
+                _ => CounterproofProgramInput::new(proof_input),
+            };
+            let receipt = prove::<CounterproofProgram, _>(program_input, *host).await?;
             let parsed = Sp1Groth16Proof::parse(receipt.proof().as_bytes())
                 .expect("SP1 host must produce a parseable Groth16 proof");
             G16ProofRaw(parsed.proof.to_gnark_compressed_bytes())

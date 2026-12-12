@@ -10,6 +10,7 @@ ssz = { git = "https://github.com/alpenlabs/ssz-gen", tag = "v0.19.0" }
 strata-bridge-counterproof = { path = "../../../crates/proofs/bridge-counterproof" }
 zkaleido-sp1-guest-env = { git = "https://github.com/alpenlabs/zkaleido", tag = "v0.6.0", features = [
   "blake3",
+  "zkvm-verify",
 ] }
 
 [patch.crates-io]
@@ -18,3 +19,38 @@ secp256k1-sys = { git = "https://github.com/sp1-patches/rust-secp256k1", tag = "
 k256 = { git = "https://github.com/sp1-patches/elliptic-curves", tag = "patch-k256-13.4-sp1-6.2.0" }
 bn = { git = "https://github.com/sp1-patches/bn", package = "substrate-bn", tag = "patch-0.6.0-sp1-6.2.0-substrate-bn" }
 sha2-v0-10-8 = { git = "https://github.com/sp1-patches/RustCrypto-hashes", package = "sha2", tag = "patch-sha2-0.10.9-sp1-6.2.0" }
+
+# Sp1Compressed predicate, compressed Moho and ASM, until they are released.
+[patch."https://github.com/alpenlabs/strata-common"]
+strata-predicate = { git = "https://github.com/alpenlabs//strata-common", branch = "feat/proof-migrate" }
+
+[patch."https://github.com/alpenlabs/moho"]
+moho-recursive-proof = { git = "https://github.com/alpenlabs//moho", branch = "feat/proof-migrate" }
+moho-runtime-impl = { git = "https://github.com/alpenlabs//moho", branch = "feat/proof-migrate" }
+moho-runtime-interface = { git = "https://github.com/alpenlabs//moho", branch = "feat/proof-migrate" }
+moho-types = { git = "https://github.com/alpenlabs//moho", branch = "feat/proof-migrate" }
+
+[patch."https://github.com/alpenlabs/asm"]
+strata-asm-admin-threshold-sig = { git = "https://github.com/alpenlabs//asm", branch = "feat/proof-migrate" }
+strata-asm-admin-types = { git = "https://github.com/alpenlabs//asm", branch = "feat/proof-migrate" }
+strata-asm-bridge-types = { git = "https://github.com/alpenlabs//asm", branch = "feat/proof-migrate" }
+strata-asm-checkpoint-types = { git = "https://github.com/alpenlabs//asm", branch = "feat/proof-migrate" }
+strata-asm-common = { git = "https://github.com/alpenlabs//asm", branch = "feat/proof-migrate" }
+strata-asm-logs = { git = "https://github.com/alpenlabs//asm", branch = "feat/proof-migrate" }
+strata-asm-manifest-types = { git = "https://github.com/alpenlabs//asm", branch = "feat/proof-migrate" }
+strata-asm-params = { git = "https://github.com/alpenlabs//asm", branch = "feat/proof-migrate" }
+strata-asm-proof-impl = { git = "https://github.com/alpenlabs//asm", branch = "feat/proof-migrate" }
+strata-asm-proto-admin = { git = "https://github.com/alpenlabs//asm", branch = "feat/proof-migrate" }
+strata-asm-proto-admin-txs = { git = "https://github.com/alpenlabs//asm", branch = "feat/proof-migrate" }
+strata-asm-proto-bridge = { git = "https://github.com/alpenlabs//asm", branch = "feat/proof-migrate" }
+strata-asm-proto-bridge-msgs = { git = "https://github.com/alpenlabs//asm", branch = "feat/proof-migrate" }
+strata-asm-proto-bridge-state = { git = "https://github.com/alpenlabs//asm", branch = "feat/proof-migrate" }
+strata-asm-proto-bridge-txs = { git = "https://github.com/alpenlabs//asm", branch = "feat/proof-migrate" }
+strata-asm-proto-checkpoint = { git = "https://github.com/alpenlabs//asm", branch = "feat/proof-migrate" }
+strata-asm-proto-checkpoint-msgs = { git = "https://github.com/alpenlabs//asm", branch = "feat/proof-migrate" }
+strata-asm-proto-checkpoint-txs = { git = "https://github.com/alpenlabs//asm", branch = "feat/proof-migrate" }
+strata-asm-spec = { git = "https://github.com/alpenlabs//asm", branch = "feat/proof-migrate" }
+strata-asm-state = { git = "https://github.com/alpenlabs//asm", branch = "feat/proof-migrate" }
+strata-asm-stf = { git = "https://github.com/alpenlabs//asm", branch = "feat/proof-migrate" }
+strata-btc-verification = { git = "https://github.com/alpenlabs//asm", branch = "feat/proof-migrate" }
+strata-checkpoint-verification = { git = "https://github.com/alpenlabs//asm", branch = "feat/proof-migrate" }

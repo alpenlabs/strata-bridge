@@ -21,6 +21,7 @@ hex.workspace = true
 k256.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, optional = true }
+bincode = { workspace = true, optional = true }
 sp1-sdk = { workspace = true, optional = true }
 sp1-verifier = { workspace = true, optional = true }
 thiserror.workspace = true
@@ -34,6 +35,7 @@ zkaleido-sp1-host = { workspace = true, optional = true }
 [features]
 default = []
 sp1 = [
+  "dep:bincode",
   "dep:serde_json",
   "dep:sp1-sdk",
   "dep:sp1-verifier",

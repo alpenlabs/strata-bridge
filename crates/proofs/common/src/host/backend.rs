@@ -13,7 +13,7 @@ use anyhow::Result;
 use strata_predicate::PredicateKey;
 use tracing::info;
 #[cfg(feature = "sp1")]
-use zkaleido::ZkVmExecutor;
+use zkaleido::{VerifyingKey, ZkVmExecutor, ZkVmVkProvider};
 use zkaleido_native_adapter::{NativeHost, NativeMachine};
 #[cfg(feature = "sp1")]
 use zkaleido_sp1_host::SP1Host;
@@ -29,7 +29,13 @@ pub enum Host {
     Native(NativeHost),
     /// SP1 host loaded from a compiled guest ELF.
     #[cfg(feature = "sp1")]
-    Sp1(Box<SP1Host>),
+    Sp1 {
+        /// The guest's host.
+        host: Box<SP1Host>,
+        /// Full verifying key of the Moho guest, present when the guest verifies Moho proofs
+        /// as SP1 compressed (deferred) proofs.
+        moho_vk: Option<VerifyingKey>,
+    },
 }
 
 impl Host {
@@ -42,7 +48,7 @@ impl Host {
         match self {
             Self::Native(_) => [0; 32],
             #[cfg(feature = "sp1")]
-            Self::Sp1(host) => host.program_id().0,
+            Self::Sp1 { host, .. } => host.program_id().0,
         }
     }
 
@@ -51,10 +57,20 @@ impl Host {
     #[cfg_attr(not(feature = "sp1"), allow(clippy::missing_const_for_fn))]
     pub fn sp1_predicate(&self) -> Result<Option<PredicateKey>> {
         #[cfg(feature = "sp1")]
-        if let Host::Sp1(host) = self {
+        if let Host::Sp1 { host, .. } = self {
             return Ok(Some(sp1_groth16_predicate_key(host.program_id().0)?));
         }
         Ok(None)
+    }
+
+    /// The Moho guest's full verifying key, when this host proves a guest that verifies Moho
+    /// proofs as SP1 compressed proofs.
+    #[cfg(feature = "sp1")]
+    pub const fn moho_vk(&self) -> Option<&VerifyingKey> {
+        match self {
+            Self::Native(_) => None,
+            Self::Sp1 { moho_vk, .. } => moho_vk.as_ref(),
+        }
     }
 }
 
@@ -72,7 +88,10 @@ where
 {
     match cfg {
         #[cfg(feature = "sp1")]
-        ProofBackendConfig::Sp1 { elf_path } => {
+        ProofBackendConfig::Sp1 {
+            elf_path,
+            moho_elf_path,
+        } => {
             info!(proof = proof_name, elf_path = %elf_path.display(), "sp1 host: reading guest ELF");
             let read_started = Instant::now();
             let elf = std::fs::read(elf_path).with_context(|| {
@@ -94,7 +113,21 @@ where
                 elapsed_ms = init_started.elapsed().as_millis() as u64,
                 "sp1 host: SP1Host::init complete",
             );
-            Ok(Host::Sp1(Box::new(host)))
+            let moho_vk = match moho_elf_path {
+                Some(path) => {
+                    let elf = std::fs::read(path).with_context(|| {
+                        format!("failed to read Moho guest ELF at {}", path.display())
+                    })?;
+                    let vk = SP1Host::init(&elf).await.vk();
+                    info!(proof = proof_name, moho_elf_path = %path.display(), "sp1 host: loaded Moho verifying key");
+                    Some(vk)
+                }
+                None => None,
+            };
+            Ok(Host::Sp1 {
+                host: Box::new(host),
+                moho_vk,
+            })
         }
         ProofBackendConfig::Native {
             schnorr_signing_key,

@@ -17,6 +17,6 @@ cfg_if::cfg_if! {
 
         pub use genesis::{load_genesis, load_genesis_from_paths, load_genesis_from_predicate};
         pub use host::{BridgeCounterproofHost, ProofBackendConfig, build_host};
-        pub use program::CounterproofProgram;
+        pub use program::{CounterproofProgram, CounterproofProgramInput};
     }
 }

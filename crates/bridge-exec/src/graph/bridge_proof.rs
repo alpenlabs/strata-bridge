@@ -16,9 +16,11 @@ use strata_asm_rpc::traits::{AsmMohoApiClient, AsmProofApiClient};
 use strata_bridge_connectors::{Connector, prelude::ContestProofConnector};
 use strata_bridge_primitives::types::{BitcoinBlockHeight, DepositIdx, OperatorIdx};
 use strata_bridge_proof::{
-    BridgeProofHost, BridgeProofInput, BridgeProofProgram, MerkleProofB32, MohoRecursiveOutput,
-    RecursiveMohoProof,
+    BridgeProofHost, BridgeProofInput, BridgeProofProgram, BridgeProofProgramInput, MerkleProofB32,
+    MohoRecursiveOutput, RecursiveMohoProof,
 };
+#[cfg(feature = "sp1")]
+use strata_bridge_proof_common::host::moho_deferred_proof;
 use strata_bridge_proof_common::{ProofError, prove};
 use strata_bridge_tx_graph::transactions::{
     bridge_proof::{BridgeProofData, BridgeProofTx},
@@ -382,9 +384,25 @@ async fn generate_bridge_proof(
     info!(%anchor_height, "generating bridge proof");
     let prove_start = std::time::Instant::now();
     let receipt = match output_handles.bridge_proof_host.clone() {
-        BridgeProofHost::Native(host) => prove::<BridgeProofProgram, _>(proof_input, host).await?,
+        BridgeProofHost::Native(host) => {
+            prove::<BridgeProofProgram, _>(BridgeProofProgramInput::new(proof_input), host).await?
+        }
         #[cfg(feature = "sp1")]
-        BridgeProofHost::Sp1(host) => prove::<BridgeProofProgram, _>(proof_input, *host).await?,
+        BridgeProofHost::Sp1 { host, moho_vk } => {
+            let program_input = match moho_vk {
+                Some(moho_vk) => {
+                    let moho_proof = moho_deferred_proof(&proof_input.moho_proof, &moho_vk)
+                        .map_err(|e| {
+                            ProofError::ZkVm(ZkVmError::Other(format!(
+                                "build deferred moho proof: {e:#}"
+                            )))
+                        })?;
+                    BridgeProofProgramInput::with_deferred_moho_proof(proof_input, moho_proof)
+                }
+                None => BridgeProofProgramInput::new(proof_input),
+            };
+            prove::<BridgeProofProgram, _>(program_input, *host).await?
+        }
     };
     info!(
         %anchor_height,

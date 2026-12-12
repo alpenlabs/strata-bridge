@@ -16,6 +16,10 @@ pub enum ProofBackendConfig {
     Sp1 {
         /// Absolute path to the compiled SP1 guest ELF.
         elf_path: PathBuf,
+        /// Absolute path to the Moho guest ELF. Set when the guest verifies Moho proofs as SP1
+        /// compressed proofs, whose deferred verification needs Moho's full verifying key.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        moho_elf_path: Option<PathBuf>,
     },
 
     /// Native backend. The signing key fixes the predicate identity of the host:
@@ -32,7 +36,14 @@ impl fmt::Debug for ProofBackendConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             #[cfg(feature = "sp1")]
-            Self::Sp1 { elf_path } => f.debug_struct("Sp1").field("elf_path", elf_path).finish(),
+            Self::Sp1 {
+                elf_path,
+                moho_elf_path,
+            } => f
+                .debug_struct("Sp1")
+                .field("elf_path", elf_path)
+                .field("moho_elf_path", moho_elf_path)
+                .finish(),
             Self::Native { .. } => f
                 .debug_struct("Native")
                 .field("schnorr_signing_key", &"<redacted>")

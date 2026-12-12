@@ -117,6 +117,14 @@ pub fn generate_moho_state<const N: usize>(
     (moho_state, moho_proof, inclusion_proofs)
 }
 
+/// Returns `proof` without its witness bytes.
+///
+/// Used for a proof the guest verifies as an SP1 deferred proof: SP1's recursion checks the
+/// proof supplied alongside the input, so carrying its bytes in the input only costs cycles.
+pub fn strip_moho_witness(proof: &RecursiveMohoProof) -> RecursiveMohoProof {
+    RecursiveMohoProof::new(proof.attestation().clone(), vec![])
+}
+
 /// Asserts that `claim_unlock` is present in the bridge-v1 export-entries
 /// Merkle mountain range by verifying the `inclusion_proof`.
 ///
