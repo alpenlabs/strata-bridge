@@ -65,28 +65,54 @@ if [ "$BRIDGE_PROOF_SP1" = "1" ]; then
         mkdir -p "$BRIDGE_PROOF_ASM_PARAMS_DIR"
         export BRIDGE_PROOF_NUM_OPERATORS="${BRIDGE_PROOF_NUM_OPERATORS:-2}"
 
-        # Opt-in: real SP1 Groth16 ASM+Moho proving. Fetch the asm/moho guest ELFs from the
-        # releases of the pinned asm/moho tags, derive their Sp1Groth16 predicates, and (later)
+        # Opt-in: real SP1 ASM+Moho proving. Fetch the asm/moho guest ELFs from the
+        # releases of the pinned asm/moho tags, derive their SP1 predicates, and (later)
         # point the asm-runner at the ELFs. Without this, the asm-runner signs native Schnorr
         # attestations and the vk files stay Bip340Schnorr.
         if [ "$BRIDGE_PROOF_SP1_ASM" = "1" ]; then
             read -r MOHO_REF_TYPE MOHO_REF < <(extract_cargo_git_ref moho-types)
             GUEST_ELFS_DIR="$(realpath functional-tests)/.guest-elfs"
-            BRIDGE_PROOF_ASM_ELF_PATH="$(fetch_asm_release_elf "$ASM_REF_TYPE" "$ASM_REF")"
-            BRIDGE_PROOF_MOHO_ELF_PATH="$(fetch_release_elf moho "$MOHO_REF_TYPE" "$MOHO_REF")"
+            # BRIDGE_PROOF_LOCAL_{ASM,MOHO}_ELF point at locally built guests (both or
+            # neither), used in place of the release ELFs.
+            if [ "${BRIDGE_PROOF_LOCAL_ASM_ELF:+1}" != "${BRIDGE_PROOF_LOCAL_MOHO_ELF:+1}" ]; then
+                echo "ERROR: set both BRIDGE_PROOF_LOCAL_ASM_ELF and BRIDGE_PROOF_LOCAL_MOHO_ELF, or neither" >&2
+                exit 1
+            fi
+            if [ "${BRIDGE_PROOF_SP1_COMPRESSED_MOHO:-0}" = "1" ] && [ -z "${BRIDGE_PROOF_LOCAL_ASM_ELF:-}" ]; then
+                echo "ERROR: BRIDGE_PROOF_SP1_COMPRESSED_MOHO=1 requires BRIDGE_PROOF_LOCAL_{ASM,MOHO}_ELF (the release guests prove Groth16)" >&2
+                exit 1
+            fi
+            if [ -n "${BRIDGE_PROOF_LOCAL_ASM_ELF:-}" ]; then
+                BRIDGE_PROOF_ASM_ELF_PATH="$(realpath "$BRIDGE_PROOF_LOCAL_ASM_ELF")"
+                BRIDGE_PROOF_MOHO_ELF_PATH="$(realpath "$BRIDGE_PROOF_LOCAL_MOHO_ELF")"
+            else
+                BRIDGE_PROOF_ASM_ELF_PATH="$(fetch_asm_release_elf "$ASM_REF_TYPE" "$ASM_REF")"
+                BRIDGE_PROOF_MOHO_ELF_PATH="$(fetch_release_elf moho "$MOHO_REF_TYPE" "$MOHO_REF")"
+            fi
             export BRIDGE_PROOF_ASM_ELF_PATH BRIDGE_PROOF_MOHO_ELF_PATH
 
-            # Derive the Sp1Groth16 predicates the bridge proof verifies against. These
-            # match the asm-runner's own, which it derives from the same ELFs.
+            # Derive the predicates the bridge proof verifies against. These match the
+            # asm-runner's own, which it derives from the same ELFs. With
+            # BRIDGE_PROOF_SP1_COMPRESSED_MOHO=1 the ASM and Moho guests prove compressed
+            # (STARK) proofs and the bridge guests verify the Moho proof as a deferred proof.
+            PREDICATE_ARGS=""
+            unset BRIDGE_PROOF_DEFERRED_MOHO_ELF
+            if [ "${BRIDGE_PROOF_SP1_COMPRESSED_MOHO:-0}" = "1" ]; then
+                PREDICATE_ARGS="--compressed"
+                export BRIDGE_PROOF_DEFERRED_MOHO_ELF="$BRIDGE_PROOF_MOHO_ELF_PATH"
+            fi
             cargo build --release -p proof-datatool --features sp1
             # Assign before exporting so a failed derivation trips `set -e`.
-            BRIDGE_PROOF_SP1_ASM_PREDICATE="$(target/release/proof-datatool sp1-predicate "$BRIDGE_PROOF_ASM_ELF_PATH")"
-            BRIDGE_PROOF_SP1_MOHO_PREDICATE="$(target/release/proof-datatool sp1-predicate "$BRIDGE_PROOF_MOHO_ELF_PATH")"
+            BRIDGE_PROOF_SP1_ASM_PREDICATE="$(target/release/proof-datatool sp1-predicate $PREDICATE_ARGS "$BRIDGE_PROOF_ASM_ELF_PATH")"
+            BRIDGE_PROOF_SP1_MOHO_PREDICATE="$(target/release/proof-datatool sp1-predicate $PREDICATE_ARGS "$BRIDGE_PROOF_MOHO_ELF_PATH")"
             export BRIDGE_PROOF_SP1_ASM_PREDICATE BRIDGE_PROOF_SP1_MOHO_PREDICATE
-            ASM_RELEASE_PREDICATE="$(tr -d '[:space:]' < "$(dirname "$BRIDGE_PROOF_ASM_ELF_PATH")/asm-predicate.txt")"
-            if [ "$BRIDGE_PROOF_SP1_ASM_PREDICATE" != "$ASM_RELEASE_PREDICATE" ]; then
-                echo "ERROR: asm.elf predicate does not match the release's $ASM_RELEASE_NETWORK-asm-predicate.txt" >&2
-                exit 1
+            # A release ships the predicate of its asm.elf; locally built guests have none.
+            if [ -z "${BRIDGE_PROOF_LOCAL_ASM_ELF:-}" ]; then
+                ASM_RELEASE_PREDICATE="$(tr -d '[:space:]' < "$(dirname "$BRIDGE_PROOF_ASM_ELF_PATH")/asm-predicate.txt")"
+                if [ "$BRIDGE_PROOF_SP1_ASM_PREDICATE" != "$ASM_RELEASE_PREDICATE" ]; then
+                    echo "ERROR: asm.elf predicate does not match the release's $ASM_RELEASE_NETWORK-asm-predicate.txt" >&2
+                    exit 1
+                fi
             fi
             echo "ASM predicate:  $BRIDGE_PROOF_SP1_ASM_PREDICATE"
             echo "MOHO predicate: $BRIDGE_PROOF_SP1_MOHO_PREDICATE"

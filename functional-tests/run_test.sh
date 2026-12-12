@@ -163,14 +163,24 @@ ASM_RUNNER_FEATURES=""
 if [ "$BRIDGE_PROOF_SP1_ASM" = "1" ]; then
     ASM_RUNNER_FEATURES="--features sp1"
 fi
-echo "installing strata-asm-runner ($ASM_REF_TYPE $ASM_REF) $ASM_RUNNER_FEATURES"
-RUSTFLAGS="" cargo install \
-    --locked \
-    --git https://github.com/alpenlabs/asm \
-    "--$ASM_REF_TYPE" "$ASM_REF" \
-    $ASM_RUNNER_FEATURES \
-    --root "$CARGO_LOCAL_BIN" \
-    strata-asm-runner
+# ASM_RUNNER_LOCAL_PATH installs the runner from a local asm checkout instead of the pinned ref.
+if [ -n "${ASM_RUNNER_LOCAL_PATH:-}" ]; then
+    echo "installing strata-asm-runner from $ASM_RUNNER_LOCAL_PATH $ASM_RUNNER_FEATURES"
+    RUSTFLAGS="" cargo install \
+        --locked \
+        --path "$ASM_RUNNER_LOCAL_PATH/bin/asm-runner" \
+        $ASM_RUNNER_FEATURES \
+        --root "$CARGO_LOCAL_BIN"
+else
+    echo "installing strata-asm-runner ($ASM_REF_TYPE $ASM_REF) $ASM_RUNNER_FEATURES"
+    RUSTFLAGS="" cargo install \
+        --locked \
+        --git https://github.com/alpenlabs/asm \
+        "--$ASM_REF_TYPE" "$ASM_REF" \
+        $ASM_RUNNER_FEATURES \
+        --root "$CARGO_LOCAL_BIN" \
+        strata-asm-runner
+fi
 
 export PATH=$BIN_PATH:$PATH
 popd > /dev/null

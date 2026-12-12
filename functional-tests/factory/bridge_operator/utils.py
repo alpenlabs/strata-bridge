@@ -193,10 +193,15 @@ def _dev_mode_from_env() -> bool:
     return os.environ.get("BRIDGE_DEV_MODE") == "1"
 
 
+def _deferred_moho_elf() -> str | None:
+    """Moho guest ELF whose proofs the bridge guests verify as SP1 compressed proofs."""
+    return os.environ.get("BRIDGE_PROOF_DEFERRED_MOHO_ELF") or None
+
+
 def _build_bridge_proof_config() -> ProofBackendConfig:
     sp1_elf = os.environ.get("BRIDGE_PROOF_SP1_ELF")
     if sp1_elf:
-        return ProofBackendConfig(kind="sp1", elf_path=sp1_elf)
+        return ProofBackendConfig(kind="sp1", elf_path=sp1_elf, moho_elf_path=_deferred_moho_elf())
     return ProofBackendConfig(
         kind="native",
         schnorr_signing_key=NATIVE_TEST_BRIDGE_PROOF_SIGNING_KEY,
@@ -206,7 +211,7 @@ def _build_bridge_proof_config() -> ProofBackendConfig:
 def _build_counterproof_config() -> ProofBackendConfig:
     sp1_elf = os.environ.get("BRIDGE_COUNTERPROOF_SP1_ELF")
     if sp1_elf:
-        return ProofBackendConfig(kind="sp1", elf_path=sp1_elf)
+        return ProofBackendConfig(kind="sp1", elf_path=sp1_elf, moho_elf_path=_deferred_moho_elf())
     return ProofBackendConfig(
         kind="native",
         schnorr_signing_key=NATIVE_TEST_COUNTERPROOF_SIGNING_KEY,

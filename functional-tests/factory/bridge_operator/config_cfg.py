@@ -137,6 +137,7 @@ class ProofBackendConfig:
     kind: str
     schnorr_signing_key: str | None = None
     elf_path: str | None = None
+    moho_elf_path: str | None = None
 
 
 @dataclass
