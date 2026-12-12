@@ -75,7 +75,7 @@ mod tests {
                 ack_timelock: relative::Height::from_height(35),
                 nack_timelock: relative::Height::from_height(30),
                 contested_payout_timelock: relative::Height::from_height(60),
-                counterproof_n_data: NonZero::new(128 + 4).unwrap(),
+                counterproof_n_data: NonZero::new(192 + 4).unwrap(),
                 deposit_amount: TEST_DEPOSIT_AMOUNT,
                 stake_amount: Amount::from_sat(100_000_000),
             },

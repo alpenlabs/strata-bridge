@@ -31,7 +31,6 @@ strata-asm-rpc = { workspace = true, features = ["client"] }
 strata-identifiers.workspace = true
 strata-mosaic-client-api.workspace = true
 zkaleido.workspace = true
-zkaleido-sp1-groth16-verifier = { workspace = true, optional = true }
 
 bitcoin.workspace = true
 bitcoin-bosd = { workspace = true, features = ["address"] }
@@ -46,6 +45,7 @@ reqwest.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 ssz.workspace = true
+tempfile = { workspace = true, optional = true }
 terrors.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
@@ -70,7 +70,7 @@ wiremock.workspace = true
 [features]
 default = []
 sp1 = [
+  "dep:tempfile",
   "strata-bridge-proof/sp1",
   "strata-bridge-counterproof/sp1",
-  "dep:zkaleido-sp1-groth16-verifier",
 ]

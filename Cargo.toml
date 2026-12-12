@@ -112,9 +112,9 @@ strata-asm-worker = { git = "https://github.com/alpenlabs/asm", tag = "v0.6.2" }
 strata-test-utils-arb = { git = "https://github.com/alpenlabs/asm", tag = "v0.6.2" }
 
 # Dependencies from alpenlabs/mosaic
-mosaic-common = { git = "https://github.com/alpenlabs/mosaic", tag = "v0.4.3" }
-mosaic-rpc-api = { git = "https://github.com/alpenlabs/mosaic", tag = "v0.4.3" }
-mosaic-rpc-types = { git = "https://github.com/alpenlabs/mosaic", tag = "v0.4.3" }
+mosaic-common = { git = "https://github.com/alpenlabs/mosaic", branch = "feat/proof-migrate" }
+mosaic-rpc-api = { git = "https://github.com/alpenlabs/mosaic", branch = "feat/proof-migrate" }
+mosaic-rpc-types = { git = "https://github.com/alpenlabs/mosaic", branch = "feat/proof-migrate" }
 
 # Dependencies from alpenlabs/strata-common
 strata-btc-types = { git = "https://github.com/alpenlabs/strata-common", tag = "v0.6.0" }

@@ -16,8 +16,8 @@ use strata_bridge_connectors::{
     prelude::{ContestCounterproofWitness, ContestProofConnector},
 };
 use strata_bridge_counterproof::{
-    BitcoinTxOut, BridgeCounterproofHost, CounterproofInput, CounterproofMode, CounterproofProgram, CounterproofProgramInput,
-    HeavierChainProof, RawBitcoinTx, statements::leq_little_endian,
+    BitcoinTxOut, BridgeCounterproofHost, CounterproofInput, CounterproofMode, CounterproofProgram,
+    CounterproofProgramInput, HeavierChainProof, RawBitcoinTx, statements::leq_little_endian,
 };
 use strata_bridge_primitives::{
     operator_table::OperatorTable,
@@ -27,11 +27,9 @@ use strata_bridge_primitives::{
 use strata_bridge_proof::{
     BridgeProofOutput, MerkleProofB32, MohoRecursiveOutput, MohoState, RecursiveMohoProof,
 };
+use strata_bridge_proof_common::prove;
 #[cfg(feature = "sp1")]
 use strata_bridge_proof_common::{ProofError, host::moho_deferred_proof};
-#[cfg(feature = "sp1")]
-use zkaleido::ZkVmError;
-use strata_bridge_proof_common::prove;
 use strata_bridge_sm::graph::config::GraphSMCfg;
 use strata_bridge_tx_graph::transactions::counterproof::CounterproofTx;
 use strata_identifiers::Buf32;
@@ -39,7 +37,7 @@ use strata_mosaic_client_api::types::{G16ProofRaw, N_WITHDRAWAL_INPUT_WIRES, Rol
 use tracing::{info, warn};
 use zkaleido::ProofReceipt;
 #[cfg(feature = "sp1")]
-use zkaleido_sp1_groth16_verifier::Sp1Groth16Proof;
+use zkaleido::ZkVmError;
 
 use crate::{
     chain::{self, CpfpKind, publish_signed_transaction},
@@ -252,12 +250,128 @@ async fn generate_and_publish_counterproof(
     .await
 }
 
+/// Names a `g16-pipeline` binary that writes sample BLS12-381 Groth16 proofs.
+#[cfg(feature = "sp1")]
+const BLS_SAMPLE_BIN_ENV: &str = "BRIDGE_COUNTERPROOF_BLS_SAMPLE_BIN";
+
+/// Selects which file of the sample set is used, `valid` unless set.
+#[cfg(feature = "sp1")]
+const BLS_SAMPLE_VARIANT_ENV: &str = "BRIDGE_COUNTERPROOF_BLS_SAMPLE_VARIANT";
+
+/// Source of sample BLS12-381 Groth16 proofs for the Mosaic withdrawal inputs.
+///
+/// Temporary: SP1 has no BLS12-381 Groth16 prover, so the proof that reaches the circuit is a
+/// sample of a stand-in relation with the public inputs of an SP1 counterproof. It does not
+/// attest to the counterproof statement, and a node using it must not guard real funds.
+#[cfg(feature = "sp1")]
+#[derive(Debug, Clone)]
+struct BlsSampleSource {
+    /// Path of the `g16-pipeline` binary.
+    bin: String,
+    /// File stem of the sample to use.
+    variant: String,
+}
+
+#[cfg(feature = "sp1")]
+impl BlsSampleSource {
+    /// Reads the source from [`BLS_SAMPLE_BIN_ENV`] and [`BLS_SAMPLE_VARIANT_ENV`].
+    fn from_env() -> Result<Self, ProofError> {
+        let bin = std::env::var(BLS_SAMPLE_BIN_ENV).map_err(|_| {
+            sample_error(format!(
+                "no BLS12-381 Groth16 prover is available; set {BLS_SAMPLE_BIN_ENV} to use a \
+                 sample proof"
+            ))
+        })?;
+        let variant = std::env::var(BLS_SAMPLE_VARIANT_ENV).unwrap_or_else(|_| "valid".to_owned());
+        if variant.is_empty()
+            || !variant
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            return Err(sample_error(format!(
+                "{BLS_SAMPLE_VARIANT_ENV} must be a sample name, got {variant:?}"
+            )));
+        }
+
+        Ok(Self { bin, variant })
+    }
+
+    /// Returns the sample proof whose public input is `operator_pubkey` followed by the
+    /// little-endian `game_index`.
+    async fn proof(
+        &self,
+        operator_pubkey: [u8; 32],
+        game_index: NonZero<u32>,
+    ) -> Result<G16ProofRaw, ProofError> {
+        let pubkey_hex: String = operator_pubkey.iter().map(|b| format!("{b:02x}")).collect();
+        let out_dir = tempfile::tempdir()
+            .map_err(|e| sample_error(format!("create sample directory: {e}")))?;
+
+        let output = tokio::process::Command::new(&self.bin)
+            .arg("sample-sp1-bls12-381")
+            .arg("--out")
+            .arg(out_dir.path())
+            .arg("--operator-pubkey")
+            .arg(&pubkey_hex)
+            .arg("--game-idx")
+            .arg(game_index.to_string())
+            .output()
+            .await
+            .map_err(|e| sample_error(format!("run {}: {e}", self.bin)))?;
+        if !output.status.success() {
+            return Err(sample_error(format!(
+                "{} sample-sp1-bls12-381 exited with {}: {}",
+                self.bin,
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+
+        let path = out_dir.path().join(format!("{}.json", self.variant));
+        let json = tokio::fs::read(&path)
+            .await
+            .map_err(|e| sample_error(format!("read {}: {e}", path.display())))?;
+        let proof = parse_sample_proof(&json)
+            .map_err(|e| sample_error(format!("{}: {e}", path.display())))?;
+        warn!(
+            %game_index,
+            variant = %self.variant,
+            "using sample BLS12-381 Groth16 proof; the counterproof statement is not attested",
+        );
+
+        Ok(proof)
+    }
+}
+
+/// Wraps a sample-proof failure as a [`ProofError`].
+#[cfg(feature = "sp1")]
+const fn sample_error(msg: String) -> ProofError {
+    ProofError::ZkVm(ZkVmError::Other(msg))
+}
+
+/// Extracts the `groth16_proof` bytes of a sample file.
+#[cfg(feature = "sp1")]
+fn parse_sample_proof(json: &[u8]) -> Result<G16ProofRaw, String> {
+    let sample: serde_json::Value =
+        serde_json::from_slice(json).map_err(|e| format!("parse sample: {e}"))?;
+    let proof: Vec<u8> = serde_json::from_value(sample["groth16_proof"].clone())
+        .map_err(|e| format!("groth16_proof: {e}"))?;
+    let proof: [u8; N_WITHDRAWAL_INPUT_WIRES] = proof.try_into().map_err(|p: Vec<u8>| {
+        format!(
+            "sample proof is {} bytes, expected {N_WITHDRAWAL_INPUT_WIRES}",
+            p.len()
+        )
+    })?;
+
+    Ok(G16ProofRaw(proof))
+}
+
 /// Prepares the prover inputs and generates the counterproof, returning the
 /// [`G16ProofRaw`].
 ///
-/// Under the SP1 host, the receipt's SP1-wrapped Groth16 proof is unwrapped
-/// and gnark-compressed into a [`G16ProofRaw`]. Under the native host a zero-filled [`G16ProofRaw`]
-/// is returned as a stand-in.
+/// Under the SP1 host, the counterproof is proven and a sample BLS12-381 Groth16 proof for the
+/// same public input becomes the [`G16ProofRaw`]. Under the native host a zero-filled
+/// [`G16ProofRaw`] is returned as a stand-in.
 #[expect(clippy::too_many_arguments)]
 async fn generate_counterproof(
     graph_cfg: &GraphSMCfg,
@@ -294,6 +408,9 @@ async fn generate_counterproof(
         }
         #[cfg(feature = "sp1")]
         BridgeCounterproofHost::Sp1 { host, moho_vk } => {
+            // The Mosaic circuit verifies a Groth16 proof over BLS12-381, which SP1 does not
+            // produce. The withdrawal inputs carry a sample proof for this game instead.
+            let sample_source = BlsSampleSource::from_env()?;
             let program_input = match (&proof_input.mode, moho_vk) {
                 (CounterproofMode::HeavierChain(heavier_chain), Some(moho_vk)) => {
                     let moho_proof = moho_deferred_proof(&heavier_chain.moho_proof, &moho_vk)
@@ -308,9 +425,18 @@ async fn generate_counterproof(
                 _ => CounterproofProgramInput::new(proof_input),
             };
             let receipt = prove::<CounterproofProgram, _>(program_input, *host).await?;
-            let parsed = Sp1Groth16Proof::parse(receipt.proof().as_bytes())
-                .expect("SP1 host must produce a parseable Groth16 proof");
-            G16ProofRaw(parsed.proof.to_gnark_compressed_bytes())
+            info!(
+                %deposit_idx,
+                %game_index,
+                %operator_idx,
+                proof_len = receipt.proof().as_bytes().len(),
+                "sp1 counterproof generated over BN254",
+            );
+            let operator_pubkey = operator_table
+                .idx_to_btc_x_only_key(&operator_idx)
+                .expect("operator_idx must be present in the operator table")
+                .serialize();
+            sample_source.proof(operator_pubkey, game_index).await?
         }
     };
     info!(
@@ -612,5 +738,24 @@ mod tests {
 
         assert_eq!(claim_unlock.deposit_idx, 7);
         assert_eq!(claim_unlock.operator_pubkey.0, expected);
+    }
+
+    #[cfg(feature = "sp1")]
+    #[test]
+    fn sample_proof_parses_the_groth16_proof_bytes() {
+        let bytes: Vec<u8> = (0..N_WITHDRAWAL_INPUT_WIRES).map(|i| i as u8).collect();
+        let json = serde_json::json!({ "groth16_proof": bytes }).to_string();
+
+        let proof = parse_sample_proof(json.as_bytes()).expect("well-formed sample");
+        assert_eq!(proof.0.as_slice(), bytes.as_slice());
+    }
+
+    #[cfg(feature = "sp1")]
+    #[test]
+    fn sample_proof_rejects_other_lengths_and_missing_proofs() {
+        let short = serde_json::json!({ "groth16_proof": vec![0u8; 128] }).to_string();
+        assert!(parse_sample_proof(short.as_bytes()).is_err());
+        assert!(parse_sample_proof(b"{}").is_err());
+        assert!(parse_sample_proof(b"not json").is_err());
     }
 }
