@@ -134,3 +134,25 @@ circuit only while that vkey is unchanged.
 - **The valid test times out waiting for a verdict:** look for `evaluate_and_sign` in
   `_dd/<run-id>/_fn_valid_counterproof_acked/operator-0/bridge_node/service.log`.
 - For error triage across the service logs, see the main README's Debugging section.
+
+## Sample BLS12-381 proof (temporary)
+
+The Mosaic circuit on this branch verifies a Groth16 proof over BLS12-381, which SP1 cannot
+produce yet. Until it can, a watchtower built with `--features sp1` proves the SP1 counterproof
+as before and then puts a sample BLS12-381 proof for the same game into the withdrawal inputs.
+The sample belongs to a stand-in relation, so these runs exercise garbling, evaluation and the
+ACK/NACK paths on the real circuit, not the soundness of the counterproof.
+
+| Variable | Meaning |
+| --- | --- |
+| `BRIDGE_COUNTERPROOF_BLS_SAMPLE_BIN` | Path of a `g16-pipeline` binary with the `sample-sp1-bls12-381` command. Required for counterproofs in SP1 mode. |
+| `BRIDGE_COUNTERPROOF_BLS_SAMPLE_VARIANT` | Which sample file is used. `valid` (default) for `fn_valid_counterproof_acked`, a corrupted one such as `flipped_proof_bit` for `fn_invalid_counterproof_nackd`. Each test checks it at startup. |
+| `MOSAIC_CIRCUIT_PATH` | Must point at a circuit generated for the sample key (`g16-pipeline gen-bls12-381` on the folded key). The harness does not generate it. |
+| `BRIDGE_DEV_MODE=1` | Allowed with the sample binary set, because the circuit embeds the sample key and not the counterproof vkey. |
+
+In `fn_invalid_counterproof_nackd` the stale guest ELFs still decide whether the watchtower
+counterproofs at all; the NACK itself comes from the corrupted sample proof.
+
+Measured with reduced cut-and-choose and two operators: about 25 minutes of Mosaic setup per
+deposit, 213 GiB of garbling tables per operator, and 5 to 6 minutes to evaluate a counterproof.
+The circuit file is 368 GB.

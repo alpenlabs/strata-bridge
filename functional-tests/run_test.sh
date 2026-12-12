@@ -34,7 +34,10 @@ esac
 # The full circuit is generated from this run's counterproof vkey, so the bridge startup
 # checks pass on their merits and must stay on; skipping them would silently drop the
 # coverage the mode exists for (see BRIDGE_DEV_MODE in sp1-env.bash.sample).
-if [ "$MOSAIC_CIRCUIT_MODE" = "full" ] && [ "${BRIDGE_DEV_MODE:-}" = "1" ]; then
+# A circuit for the sample BLS12-381 key (BRIDGE_COUNTERPROOF_BLS_SAMPLE_BIN) embeds that key,
+# not the counterproof vkey, so the startup check cannot pass and dev mode is allowed.
+if [ "$MOSAIC_CIRCUIT_MODE" = "full" ] && [ "${BRIDGE_DEV_MODE:-}" = "1" ] \
+    && [ -z "${BRIDGE_COUNTERPROOF_BLS_SAMPLE_BIN:-}" ]; then
     echo "ERROR: MOSAIC_CIRCUIT_MODE=full requires BRIDGE_DEV_MODE=0; set it in sp1-env.bash" >&2
     exit 1
 fi
@@ -51,7 +54,7 @@ extract_cargo_git_ref() {
     local crate="$1"
     local dep_line
     dep_line=$(grep -E "^[[:space:]]*${crate}[[:space:]]*=" Cargo.toml | head -n 1)
-    if [[ "$dep_line" =~ (rev|tag)[[:space:]]*=[[:space:]]*\"([^\"]+)\" ]]; then
+    if [[ "$dep_line" =~ (rev|tag|branch)[[:space:]]*=[[:space:]]*\"([^\"]+)\" ]]; then
         echo "${BASH_REMATCH[1]} ${BASH_REMATCH[2]}"
         return
     fi
@@ -109,6 +112,12 @@ if [ "$MOSAIC_CIRCUIT_MODE" = "full" ]; then
     # hour-long circuit generation and mosaic setup.
     if [ "${SP1_PROVER:-mock}" = "mock" ]; then
         echo "ERROR: MOSAIC_CIRCUIT_MODE=full requires a real SP1 prover (SP1_PROVER=cpu|cuda|network), not mock" >&2
+        exit 1
+    fi
+    # g16 generation builds the circuit for the counterproof vkey; one for the sample
+    # BLS12-381 key has to be supplied.
+    if [ -n "${BRIDGE_COUNTERPROOF_BLS_SAMPLE_BIN:-}" ] && [ -z "${MOSAIC_CIRCUIT_PATH:-}" ]; then
+        echo "ERROR: BRIDGE_COUNTERPROOF_BLS_SAMPLE_BIN requires MOSAIC_CIRCUIT_PATH (a circuit for the sample key)" >&2
         exit 1
     fi
     if [ -n "${MOSAIC_CIRCUIT_PATH:-}" ]; then

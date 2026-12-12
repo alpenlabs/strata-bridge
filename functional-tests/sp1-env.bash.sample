@@ -78,3 +78,19 @@ export BITCOIN_ZMQ_HASHTX_PORT=${BITCOIN_ZMQ_HASHTX_PORT:-28333}
 export BITCOIN_ZMQ_RAWBLOCK_PORT=${BITCOIN_ZMQ_RAWBLOCK_PORT:-28334}
 export BITCOIN_ZMQ_RAWTX_PORT=${BITCOIN_ZMQ_RAWTX_PORT:-28335}
 export BITCOIN_ZMQ_SEQUENCE_PORT=${BITCOIN_ZMQ_SEQUENCE_PORT:-28336}
+
+# --- Compressed (STARK) ASM and Moho proofs -------------------------------------------------
+# Prove ASM and Moho as SP1 compressed proofs and have the bridge guests verify the Moho proof
+# as a deferred proof. Needs locally built guests and asm-runner (set all four together).
+# export BRIDGE_PROOF_SP1_COMPRESSED_MOHO=1
+# export BRIDGE_PROOF_LOCAL_ASM_ELF=/path/to/asm.elf
+# export BRIDGE_PROOF_LOCAL_MOHO_ELF=/path/to/moho.elf
+# export ASM_RUNNER_LOCAL_PATH=/path/to/asm
+
+# --- Sample BLS12-381 counterproof (temporary, see tests/full_mosaic/README.md) -------------
+# export BRIDGE_COUNTERPROOF_BLS_SAMPLE_BIN=/path/to/g16-pipeline
+# export BRIDGE_COUNTERPROOF_BLS_SAMPLE_VARIANT=valid
+# export MOSAIC_CIRCUIT_PATH=/path/to/v5c.ckt
+
+# Multiplier for the Mosaic-bound waits (default 1, or 3 under full cut-and-choose).
+# export MOSAIC_WAIT_SCALE=1

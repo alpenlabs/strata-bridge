@@ -98,6 +98,16 @@ class FullMosaicValidCounterproofAckedTest(StrataTestBase):
                 "see tests/full_mosaic/README.md"
             )
 
+        # With a sample BLS12-381 proof in place of the SP1 one, the sample variant decides
+        # what the circuit sees; this test needs the valid one.
+        if (
+            os.environ.get("BRIDGE_COUNTERPROOF_BLS_SAMPLE_BIN")
+            and os.environ.get("BRIDGE_COUNTERPROOF_BLS_SAMPLE_VARIANT", "valid") != "valid"
+        ):
+            raise RuntimeError(
+                "this test needs BRIDGE_COUNTERPROOF_BLS_SAMPLE_VARIANT unset or 'valid'"
+            )
+
         # Single source of truth: the asm-params baked by gen_asm_params_external.py
         # determines how many operator key sets the bridge subprotocol covers, so the
         # test must launch exactly that many operator nodes or N/N signing breaks.

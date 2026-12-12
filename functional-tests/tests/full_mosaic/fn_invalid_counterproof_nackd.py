@@ -72,6 +72,11 @@ class FullMosaicInvalidCounterproofNackdTest(StrataTestBase):
     evaluator extracts the fault secret, op-0 signs the NACK, and the game ends in a
     contested payout with op-0's stake untouched.
 
+    With `BRIDGE_COUNTERPROOF_BLS_SAMPLE_BIN` set, the withdrawal inputs carry a sample
+    BLS12-381 proof instead of the SP1 one, and the NACK comes from the corrupted sample
+    selected by `BRIDGE_COUNTERPROOF_BLS_SAMPLE_VARIANT`; the stale artifacts still decide
+    whether the watchtower counterproofs at all.
+
     Pairs with fn_valid_counterproof_acked.py: same flow, same deposit index, opposite
     outcome. Deposit index 0 (game index 1, odd) is the index at which the toy circuit can
     NEVER produce a NACK, so a NACK appearing here is itself evidence that the real
@@ -97,6 +102,17 @@ class FullMosaicInvalidCounterproofNackdTest(StrataTestBase):
             raise RuntimeError(
                 "tests/full_mosaic requires MOSAIC_CIRCUIT_MODE=full; "
                 "see tests/full_mosaic/README.md"
+            )
+
+        # With a sample BLS12-381 proof in place of the SP1 one, the sample variant decides
+        # what the circuit sees; this test needs a corrupted one.
+        if (
+            os.environ.get("BRIDGE_COUNTERPROOF_BLS_SAMPLE_BIN")
+            and os.environ.get("BRIDGE_COUNTERPROOF_BLS_SAMPLE_VARIANT", "valid") == "valid"
+        ):
+            raise RuntimeError(
+                "this test needs a corrupted sample proof; set "
+                "BRIDGE_COUNTERPROOF_BLS_SAMPLE_VARIANT (for example flipped_proof_bit)"
             )
 
         self.stale_counterproof_elf = os.environ.get("BRIDGE_STALE_COUNTERPROOF_SP1_ELF")
@@ -212,7 +228,7 @@ class FullMosaicInvalidCounterproofNackdTest(StrataTestBase):
             for idx in watchtower_idxs
         }
         for idx in watchtower_idxs:
-            wait_until_bridge_ready(bridge_rpcs[idx], timeout=600)
+            wait_until_bridge_ready(bridge_rpcs[idx])
         self.logger.info("Watchtowers restarted with stale artifacts")
 
         # 2. Complete a deposit. The stale keys touch nothing in deposit handling, graph

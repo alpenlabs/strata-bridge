@@ -13,7 +13,10 @@ MOSAIC_KEYS_PATH = Path(__file__).parent.parent / "artifacts" / "mosaic.json"
 # then ~85 min transferring the 7 retained tables, so the 2h stake wait sized for reduced
 # mode times out mid-transfer. Tests scale only their mosaic-bound waits by this, so a
 # genuine hang still fails fast.
-MOSAIC_WAIT_SCALE = 3 if os.environ.get("MOSAIC_CUT_AND_CHOOSE") == "full" else 1
+MOSAIC_WAIT_SCALE = int(
+    os.environ.get("MOSAIC_WAIT_SCALE")
+    or (3 if os.environ.get("MOSAIC_CUT_AND_CHOOSE") == "full" else 1)
+)
 
 
 @dataclass
