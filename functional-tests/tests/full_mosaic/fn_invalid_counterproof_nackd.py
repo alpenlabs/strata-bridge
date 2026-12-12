@@ -77,8 +77,8 @@ class FullMosaicInvalidCounterproofNackdTest(StrataTestBase):
     NEVER produce a NACK, so a NACK appearing here is itself evidence that the real
     circuit is in play.
 
-    1. Complete a deposit while every node is still canonical.
-    2. Restart the watchtowers with the stale artifacts.
+    1. Restart the watchtowers with the stale artifacts.
+    2. Complete a deposit.
     3. Mock checkpoint assigns the withdrawal to op-0, which fulfills and claims.
     4. dev-cli contests on behalf of a watchtower; op-0 posts a real, valid bridge proof.
     5. Each stale watchtower rejects the valid proof and publishes a counterproof.
@@ -184,31 +184,8 @@ class FullMosaicInvalidCounterproofNackdTest(StrataTestBase):
         assigned_idx = 0  # send_mock_checkpoint_from_tip assigns to node 0 by default
         watchtower_idxs = [i for i in range(self.num_operators) if i != assigned_idx]
 
-        # 1. Complete a deposit while every node is still canonical. The stale keys touch
-        # nothing in deposit handling, graph generation or N/N signing, but doing this
-        # first keeps the divergence out of the setup path entirely.
-        drt_txid = dev_cli.send_deposit_request(bridge_rpc_url(bridge_nodes[0]))
-        self.logger.info(f"Broadcasted DRT: {drt_txid}")
-        deposit_id = wait_until_drt_recognized(bridge_rpc, drt_txid, timeout=3600)
-        deposit_info = wait_until_deposit_status(
-            bridge_rpc,
-            deposit_id,
-            RpcDepositStatusComplete,
-            timeout=7200 * MOSAIC_WAIT_SCALE,
-        )
-        contested_deposit_txid = deposit_info.get("status").get("deposit_txid")
-        assert contested_deposit_txid is not None, "Completed deposit has no deposit_txid"
-        assert deposit_id == self.CONTESTED_DEPOSIT_IDX, (
-            f"first deposit landed at index {deposit_id}, expected "
-            f"{self.CONTESTED_DEPOSIT_IDX} (see docstring)"
-        )
-        self.logger.info(f"Deposit {deposit_id} completed, txid {contested_deposit_txid}")
-
-        assigned_stake_txid = confirmed_stake_txid_for_operator(
-            bridge_rpc, bitcoin_rpc, assigned_idx
-        )
-
-        # 2. Restart the watchtowers with the stale artifacts.
+        # 1. Restart the watchtowers with the stale artifacts. A graph keeps the config it
+        # was created under, so the stale predicates must be in place before the deposit.
         self.logger.info(
             f"Staling watchtowers {watchtower_idxs}: "
             f"bridge_proof_predicate={self.stale_bridge_proof_predicate}, "
@@ -237,6 +214,29 @@ class FullMosaicInvalidCounterproofNackdTest(StrataTestBase):
         for idx in watchtower_idxs:
             wait_until_bridge_ready(bridge_rpcs[idx], timeout=600)
         self.logger.info("Watchtowers restarted with stale artifacts")
+
+        # 2. Complete a deposit. The stale keys touch nothing in deposit handling, graph
+        # generation or N/N signing.
+        drt_txid = dev_cli.send_deposit_request(bridge_rpc_url(bridge_nodes[0]))
+        self.logger.info(f"Broadcasted DRT: {drt_txid}")
+        deposit_id = wait_until_drt_recognized(bridge_rpc, drt_txid, timeout=3600)
+        deposit_info = wait_until_deposit_status(
+            bridge_rpc,
+            deposit_id,
+            RpcDepositStatusComplete,
+            timeout=7200 * MOSAIC_WAIT_SCALE,
+        )
+        contested_deposit_txid = deposit_info.get("status").get("deposit_txid")
+        assert contested_deposit_txid is not None, "Completed deposit has no deposit_txid"
+        assert deposit_id == self.CONTESTED_DEPOSIT_IDX, (
+            f"first deposit landed at index {deposit_id}, expected "
+            f"{self.CONTESTED_DEPOSIT_IDX} (see docstring)"
+        )
+        self.logger.info(f"Deposit {deposit_id} completed, txid {contested_deposit_txid}")
+
+        assigned_stake_txid = confirmed_stake_txid_for_operator(
+            bridge_rpc, bitcoin_rpc, assigned_idx
+        )
 
         # 3. Assign the withdrawal to op-0, which fulfills and claims for real.
         tip_hash = bitcoin_rpc.proxy.getblockhash(bitcoin_rpc.proxy.getblockcount())
