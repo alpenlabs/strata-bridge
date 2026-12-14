@@ -4,11 +4,11 @@ use std::{
     fmt::Debug,
     num::{NonZeroU32, NonZeroUsize},
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use bdk_bitcoind_rpc::{
-    bitcoincore_rpc::{self, jsonrpc, RpcApi},
+    bitcoincore_rpc::{self, jsonrpc, Auth, RpcApi},
     BitcoindRpcErrorExt, BlockEvent, Emitter,
 };
 use bdk_wallet::{
@@ -314,6 +314,29 @@ const MAX_MEMPOOL_LISTINGS: usize = 8;
 
 /// Transactions that one fetch asks the node for at most.
 const MEMPOOL_FETCH_BATCH: NonZeroUsize = NonZeroUsize::new(100).expect("a batch holds an entry");
+
+/// How long the node client waits on one request: a round trip plus a lookup of every entry in a
+/// batch, since the node answers a batch only after it has executed every call in it.
+const NODE_RPC_TIMEOUT: Duration = Duration::from_secs(15)
+    .saturating_add(Duration::from_millis(500).saturating_mul(MEMPOOL_FETCH_BATCH.get() as u32));
+
+/// A client of the node at `url` whose request timeout holds a full fetch batch.
+pub fn bitcoin_core_client(
+    url: &str,
+    auth: Auth,
+) -> Result<bitcoincore_rpc::Client, bitcoincore_rpc::Error> {
+    let (user, pass) = auth.get_user_pass()?;
+    let mut transport = jsonrpc::simple_http::SimpleHttpTransport::builder()
+        .url(url)
+        .map_err(jsonrpc::Error::from)?
+        .timeout(NODE_RPC_TIMEOUT);
+    if let Some(user) = user {
+        transport = transport.auth(user, pass);
+    }
+    Ok(bitcoincore_rpc::Client::from_jsonrpc(
+        jsonrpc::Client::with_transport(transport.build()),
+    ))
+}
 
 /// Reads the mempool of `source` and fetches every transaction in it, each stamped `now`. BDK takes
 /// the conflicting transaction seen last as canonical. The transactions are asked for
@@ -669,7 +692,7 @@ mod tests {
     #[serial_test::serial]
     async fn a_node_answers_a_batch_with_its_mempool_and_misses() {
         let node = node();
-        let client = bitcoincore_rpc::Client::new(
+        let client = bitcoin_core_client(
             &node.rpc_url(),
             bitcoincore_rpc::Auth::CookieFile(node.params.cookie_file.clone()),
         )

@@ -12,7 +12,7 @@ use operator_wallet::{
     BlockId, DEFAULT_PERSIST_EVERY_BLOCKS, GeneralCustody, OperatorWallet, OperatorWalletConfig,
     SqliteStore, WalletKind,
     general::fireblocks::{CheckedVault, FireblocksConfig, FireblocksSigner},
-    sync::Backend,
+    sync::{Backend, bitcoin_core_client},
 };
 use secret_service_client::SecretServiceClient;
 use secret_service_proto::v2::traits::{SchnorrSigner, SecretService};
@@ -45,7 +45,7 @@ pub(in crate::mode) async fn init_operator_wallet(
         config.btc_client.pass.to_string(),
     );
     let bitcoin_rpc_client = Arc::new(
-        bitcoincore_rpc::Client::new(config.btc_client.url.as_str(), auth)
+        bitcoin_core_client(config.btc_client.url.as_str(), auth)
             .expect("should be able to create bitcoin client"),
     );
     debug!(?bitcoin_rpc_client, "bitcoin rpc client");
