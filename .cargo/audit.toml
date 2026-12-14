@@ -72,4 +72,16 @@ ignore = [
   "RUSTSEC-2026-0649",
   "RUSTSEC-2026-0650",
   "RUSTSEC-2026-0659",
+
+  # ecdsa 0.17.0 via k256 0.14.0: libp2p-identity and dev-cli in the
+  # workspace, strata-bridge-proof-common, strata-predicate and
+  # zkaleido-native-adapter in both SP1 guests. Fixed in 0.17.1, which is
+  # younger than the 14-day min-publish-age cooldown in .cargo/config.toml.
+  # Prehash signing derives the nonce and the message scalar from different
+  # bit windows of the prehash, which only differ for a curve whose order is
+  # not a whole number of bytes: in practice NIST P-521. No lockfile holds
+  # p521; every ecdsa use here is secp256k1 or P-256, whose 256-bit orders
+  # make the two windows the same bits.
+  # Remove once 0.17.1 clears the cooldown and all three lockfiles are bumped.
+  "RUSTSEC-2026-0675",
 ]
