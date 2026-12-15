@@ -21,6 +21,12 @@ impl GraphSM {
         let all_operator_ids = operator_table.operator_idxs();
 
         let duties = match self.state() {
+            // Until this node takes part, it asks peers for nothing: each answer would make the
+            // graph owner generate its graph data again.
+            GraphState::Created {
+                awaiting_participation: true,
+                ..
+            } => Vec::new(),
             GraphState::Created { .. } => {
                 let operator_idx = self.context().graph_idx().operator;
                 let operator_pubkey = operator_table
