@@ -78,6 +78,7 @@ impl GraphSM {
                     last_bridge_proof_attempt_height,
                     stake_spent,
                     payout_connector_spent,
+                    payout_blocker: self.state.payout_blocker(),
                 };
 
                 Ok(GSMOutput::with_duties(duties))
@@ -89,8 +90,8 @@ impl GraphSM {
                 signatures,
                 fulfillment_txid,
                 contest_block_height,
-                proof,
                 bridge_proof_tx,
+                proof,
                 stake_spent,
                 payout_connector_spent,
                 ..
@@ -121,6 +122,7 @@ impl GraphSM {
                     last_bridge_proof_attempt_height: None,
                     stake_spent,
                     payout_connector_spent,
+                    payout_blocker: self.state.payout_blocker(),
                 };
 
                 Ok(GSMOutput::with_duties(nack_duties))
@@ -183,6 +185,7 @@ impl GraphSM {
                     last_bridge_proof_attempt_height,
                     stake_spent,
                     payout_connector_spent,
+                    payout_blocker: self.state.payout_blocker(),
                 };
 
                 Ok(GSMOutput::with_duties(duties))

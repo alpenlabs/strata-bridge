@@ -10,12 +10,16 @@ use strata_bridge_orchestrator::{
 use strata_bridge_primitives::types::{DepositIdx, GraphIdx, OperatorIdx};
 use strata_bridge_rpc::types::{
     RpcActiveClaim, RpcAggregateSignatures, RpcBridgeDutyStatus, RpcClaimPhase,
-    RpcCovenantAdmission, RpcCurrentCovenant, RpcGraphData, RpcMemberShortfall,
-    RpcReimbursementStatus, RpcStakeShortfall, RpcStakeState, RpcWithdrawalStatus,
+    RpcCovenantAdmission, RpcCurrentCovenant, RpcGraphData, RpcMemberShortfall, RpcPayoutBlocker,
+    RpcPayoutKind, RpcReimbursementStatus, RpcStakeShortfall, RpcStakeState, RpcWithdrawalStatus,
 };
 use strata_bridge_sm::{
     deposit::state::DepositState,
-    graph::{config::GraphSMCfg, context::GraphSMCtx, state::GraphState},
+    graph::{
+        config::GraphSMCfg,
+        context::GraphSMCtx,
+        state::{GraphState, PayoutBlocker, PayoutKind},
+    },
     stake::state::StakeState,
 };
 
@@ -237,46 +241,31 @@ pub(super) const fn withdrawal_status(deposit_state: &DepositState) -> Option<Rp
 
 /// Converts a graph state into the reimbursement status exposed by the monitoring RPC.
 pub(super) const fn reimbursement_status(state: &GraphState) -> RpcReimbursementStatus {
+    if let Some((claim_txid, phase)) = claim_phase(state) {
+        return RpcReimbursementStatus::InProgress { claim_txid, phase };
+    }
+
     match state {
-        GraphState::Claimed { graph_summary, .. } => RpcReimbursementStatus::InProgress {
-            claim_txid: graph_summary.claim,
-            phase: RpcClaimPhase::Claimed,
-        },
-        GraphState::Contested { graph_summary, .. } => RpcReimbursementStatus::InProgress {
-            claim_txid: graph_summary.claim,
-            phase: RpcClaimPhase::Contested,
-        },
-        GraphState::BridgeProofPosted { graph_summary, .. } => RpcReimbursementStatus::InProgress {
-            claim_txid: graph_summary.claim,
-            phase: RpcClaimPhase::BridgeProofPosted,
-        },
-        GraphState::BridgeProofTimedout { claim_txid, .. } => RpcReimbursementStatus::InProgress {
-            claim_txid: *claim_txid,
-            phase: RpcClaimPhase::BridgeProofTimedout,
-        },
-        GraphState::CounterProofPosted { graph_summary, .. } => {
-            RpcReimbursementStatus::InProgress {
-                claim_txid: graph_summary.claim,
-                phase: RpcClaimPhase::CounterProofPosted,
-            }
-        }
-        GraphState::AllNackd { claim_txid, .. } => RpcReimbursementStatus::InProgress {
-            claim_txid: *claim_txid,
-            phase: RpcClaimPhase::AllNackd,
-        },
-        GraphState::Acked { claim_txid, .. } => RpcReimbursementStatus::InProgress {
-            claim_txid: *claim_txid,
-            phase: RpcClaimPhase::Acked,
-        },
         GraphState::Withdrawn {
             claim_txid,
             payout_txid,
+            payout_kind,
         } => RpcReimbursementStatus::Complete {
             claim_txid: *claim_txid,
             payout_txid: *payout_txid,
+            payout_kind: match payout_kind {
+                PayoutKind::Uncontested => RpcPayoutKind::Uncontested,
+                PayoutKind::Contested => RpcPayoutKind::Contested,
+            },
         },
-        GraphState::Slashed { claim_txid, .. } => RpcReimbursementStatus::Slashed {
+        GraphState::Slashed {
+            claim_txid,
+            contest_txid,
+            slash_txid,
+        } => RpcReimbursementStatus::Slashed {
             claim_txid: *claim_txid,
+            contest_txid: *contest_txid,
+            slash_txid: *slash_txid,
         },
         GraphState::Aborted {
             claim_txid: Some(claim_txid),
@@ -284,9 +273,6 @@ pub(super) const fn reimbursement_status(state: &GraphState) -> RpcReimbursement
         } => RpcReimbursementStatus::Aborted {
             claim_txid: *claim_txid,
         },
-        GraphState::Aborted {
-            claim_txid: None, ..
-        } => RpcReimbursementStatus::NotStarted,
         _ => RpcReimbursementStatus::NotStarted,
     }
 }
@@ -295,63 +281,32 @@ pub(super) const fn active_claim_from_state(
     operator: OperatorIdx,
     state: &GraphState,
 ) -> Option<RpcActiveClaim> {
-    let (claim_txid, fulfillment_txid, phase) = match state {
+    let fulfillment_txid = match state {
         GraphState::Claimed {
-            graph_summary,
-            fulfillment_txid,
-            ..
-        } => (
-            graph_summary.claim,
-            fulfillment_txid,
-            RpcClaimPhase::Claimed,
-        ),
-        GraphState::Contested {
-            graph_summary,
-            fulfillment_txid,
-            ..
-        } => (
-            graph_summary.claim,
-            fulfillment_txid,
-            RpcClaimPhase::Contested,
-        ),
-        GraphState::BridgeProofPosted {
-            graph_summary,
-            fulfillment_txid,
-            ..
-        } => (
-            graph_summary.claim,
-            fulfillment_txid,
-            RpcClaimPhase::BridgeProofPosted,
-        ),
-        GraphState::BridgeProofTimedout {
-            claim_txid,
-            fulfillment_txid,
-            ..
-        } => (
-            *claim_txid,
-            fulfillment_txid,
-            RpcClaimPhase::BridgeProofTimedout,
-        ),
-        GraphState::CounterProofPosted {
-            graph_summary,
-            fulfillment_txid,
-            ..
-        } => (
-            graph_summary.claim,
-            fulfillment_txid,
-            RpcClaimPhase::CounterProofPosted,
-        ),
-        GraphState::AllNackd {
-            claim_txid,
-            fulfillment_txid,
-            ..
-        } => (*claim_txid, fulfillment_txid, RpcClaimPhase::AllNackd),
-        GraphState::Acked {
-            claim_txid,
-            fulfillment_txid,
-            ..
-        } => (*claim_txid, fulfillment_txid, RpcClaimPhase::Acked),
+            fulfillment_txid, ..
+        }
+        | GraphState::Contested {
+            fulfillment_txid, ..
+        }
+        | GraphState::BridgeProofPosted {
+            fulfillment_txid, ..
+        }
+        | GraphState::BridgeProofTimedout {
+            fulfillment_txid, ..
+        }
+        | GraphState::CounterProofPosted {
+            fulfillment_txid, ..
+        }
+        | GraphState::AllNackd {
+            fulfillment_txid, ..
+        }
+        | GraphState::Acked {
+            fulfillment_txid, ..
+        } => fulfillment_txid,
         _ => return None,
+    };
+    let Some((claim_txid, phase)) = claim_phase(state) else {
+        return None;
     };
 
     Some(RpcActiveClaim {
@@ -360,6 +315,85 @@ pub(super) const fn active_claim_from_state(
         fulfilled: fulfillment_txid.is_some(),
         phase,
     })
+}
+
+/// Returns the claim txid and challenge-response phase of a graph whose claim is still active.
+const fn claim_phase(state: &GraphState) -> Option<(Txid, RpcClaimPhase)> {
+    let (claim_txid, phase) = match state {
+        GraphState::Claimed { graph_summary, .. } => (graph_summary.claim, RpcClaimPhase::Claimed),
+        GraphState::Contested { graph_summary, .. } => (
+            graph_summary.claim,
+            RpcClaimPhase::Contested {
+                contest_txid: graph_summary.contest,
+            },
+        ),
+        GraphState::BridgeProofPosted { graph_summary, .. } => (
+            graph_summary.claim,
+            RpcClaimPhase::BridgeProofPosted {
+                contest_txid: graph_summary.contest,
+            },
+        ),
+        GraphState::BridgeProofTimedout { graph_summary, .. } => (
+            graph_summary.claim,
+            RpcClaimPhase::BridgeProofTimedout {
+                contest_txid: graph_summary.contest,
+            },
+        ),
+        GraphState::CounterProofPosted { graph_summary, .. } => (
+            graph_summary.claim,
+            RpcClaimPhase::CounterProofPosted {
+                contest_txid: graph_summary.contest,
+            },
+        ),
+        GraphState::AllNackd {
+            claim_txid,
+            contest_txid,
+            ..
+        } => (
+            *claim_txid,
+            RpcClaimPhase::AllNackd {
+                contest_txid: *contest_txid,
+            },
+        ),
+        GraphState::Acked {
+            claim_txid,
+            contest_txid,
+            ..
+        } => (
+            *claim_txid,
+            RpcClaimPhase::Acked {
+                contest_txid: *contest_txid,
+            },
+        ),
+        _ => return None,
+    };
+
+    let Some(blocker) = state.payout_blocker() else {
+        return Some((claim_txid, phase));
+    };
+    let reason = match blocker {
+        PayoutBlocker::Admin => RpcPayoutBlocker::Admin,
+        PayoutBlocker::Unstaking => RpcPayoutBlocker::Unstaking,
+        PayoutBlocker::AdminAndUnstaking => RpcPayoutBlocker::AdminAndUnstaking,
+    };
+    let contest_txid = match phase {
+        RpcClaimPhase::Claimed => None,
+        RpcClaimPhase::Contested { contest_txid }
+        | RpcClaimPhase::BridgeProofPosted { contest_txid }
+        | RpcClaimPhase::BridgeProofTimedout { contest_txid }
+        | RpcClaimPhase::CounterProofPosted { contest_txid }
+        | RpcClaimPhase::AllNackd { contest_txid }
+        | RpcClaimPhase::Acked { contest_txid } => Some(contest_txid),
+        RpcClaimPhase::Blocked { contest_txid, .. } => contest_txid,
+    };
+
+    Some((
+        claim_txid,
+        RpcClaimPhase::Blocked {
+            contest_txid,
+            reason,
+        },
+    ))
 }
 
 pub(super) fn graph_data_response(
