@@ -102,7 +102,7 @@ fn event_accepted_from_contested_pov() {
         CounterproofData {
             txid: event.tx.compute_txid(),
             conf_height: event.counterproof_block_height,
-            completed_signatures: test_completed_signatures(),
+            completed_signatures: Some(test_completed_signatures()),
         },
     );
 
@@ -160,7 +160,7 @@ fn counterproof_ends_delay(
         CounterproofData {
             txid: event.tx.compute_txid(),
             conf_height: counterproof_height,
-            completed_signatures: test_completed_signatures(),
+            completed_signatures: Some(test_completed_signatures()),
         },
     );
 
@@ -204,7 +204,7 @@ fn event_accepted_from_contested_nonpov() {
         CounterproofData {
             txid: event.tx.compute_txid(),
             conf_height: event.counterproof_block_height,
-            completed_signatures: test_completed_signatures(),
+            completed_signatures: Some(test_completed_signatures()),
         },
     );
 
@@ -247,7 +247,7 @@ fn event_accepted_from_bridge_proof_posted_pov() {
         CounterproofData {
             txid: event.tx.compute_txid(),
             conf_height: event.counterproof_block_height,
-            completed_signatures: test_completed_signatures(),
+            completed_signatures: Some(test_completed_signatures()),
         },
     );
 
@@ -283,7 +283,7 @@ fn event_accepted_from_bridge_proof_posted_nonpov() {
         CounterproofData {
             txid: event.tx.compute_txid(),
             conf_height: event.counterproof_block_height,
-            completed_signatures: test_completed_signatures(),
+            completed_signatures: Some(test_completed_signatures()),
         },
     );
 
@@ -338,7 +338,7 @@ fn counterproof_accumulates(last_attempt: Option<u64>, attempt_due: bool) {
         CounterproofData {
             txid: event.tx.compute_txid(),
             conf_height: event.counterproof_block_height,
-            completed_signatures: test_completed_signatures(),
+            completed_signatures: Some(test_completed_signatures()),
         },
     );
 
@@ -397,7 +397,7 @@ fn event_duplicate() {
         CounterproofData {
             txid: event.tx.compute_txid(),
             conf_height: event.counterproof_block_height,
-            completed_signatures: test_completed_signatures(),
+            completed_signatures: Some(test_completed_signatures()),
         },
     );
 
@@ -511,6 +511,23 @@ fn event_rejected_malformed_counterproof_signature_nonpov() {
             },
         },
     );
+}
+
+/// The stored encoding round-trips a counterproof with and without NACK material.
+#[test]
+fn counterproof_data_roundtrips_with_and_without_signatures() {
+    for completed_signatures in [None, Some(test_completed_signatures())] {
+        let data = CounterproofData {
+            txid: test_counterproof_tx().compute_txid(),
+            conf_height: COUNTERPROOF_BLOCK_HEIGHT,
+            completed_signatures,
+        };
+        let bytes = postcard::to_allocvec(&data).unwrap();
+        assert_eq!(
+            postcard::from_bytes::<CounterproofData>(&bytes).unwrap(),
+            data
+        );
+    }
 }
 
 /// Returns `true` if the state is valid for [`GraphEvent::CounterProofConfirmed`].
