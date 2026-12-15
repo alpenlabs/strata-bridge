@@ -39,7 +39,8 @@ mod tests {
             deposit_params.game_index,
             &cfg.game_graph_params,
             &setup_params,
-        );
+        )
+        .expect("game connectors are valid");
         let graph_idx = ctx.graph_idx();
         let operator_table = test_operator_table(N_TEST_OPERATORS, TEST_POV_IDX);
 

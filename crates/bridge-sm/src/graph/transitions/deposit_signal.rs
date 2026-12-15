@@ -8,7 +8,7 @@ use crate::{
         config::GraphSMCfg,
         duties::GraphDuty,
         errors::{GSMError, GSMResult},
-        machine::{GSMOutput, GraphSM, generate_game_graph},
+        machine::{GSMOutput, GraphSM, regenerate_game_graph},
         state::{AbortReason, GraphState},
     },
     signals::DepositToGraph,
@@ -113,7 +113,7 @@ impl GraphSM {
                 *coop_payout_failed = true;
 
                 // Generate the game graph to access the claim tx for duty emission
-                let game_graph = generate_game_graph(&cfg, &graph_ctx, graph_data);
+                let game_graph = regenerate_game_graph(&cfg, &graph_ctx, graph_data);
 
                 let duties =
                     if self.context().operator_idx() == self.context().operator_table().pov_idx() {

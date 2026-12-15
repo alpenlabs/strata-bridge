@@ -19,7 +19,7 @@ use crate::{
             GraphDataGeneratedEvent, GraphNoncesReceivedEvent, GraphPartialsReceivedEvent,
             WithdrawalAssignedEvent,
         },
-        machine::{GSMOutput, GraphSM, generate_game_graph},
+        machine::{GSMOutput, GraphSM, generate_game_graph, regenerate_game_graph},
         state::GraphState,
         watchtower::watchtower_slot_for_operator,
     },
@@ -81,7 +81,16 @@ impl GraphSM {
                     adaptor_pubkeys: graph_data_event.adaptor_pubkeys.clone(),
                     fault_pubkeys: graph_data_event.fault_pubkeys.clone(),
                 };
-                let game_graph = generate_game_graph(&cfg, self.context(), &deposit_params);
+                let game_graph = match generate_game_graph(&cfg, self.context(), &deposit_params) {
+                    Ok(game_graph) => game_graph,
+                    Err(err) => {
+                        return Err(GSMError::rejected(
+                            self.state().clone(),
+                            graph_data_event.into(),
+                            format!("graph data does not yield a valid game graph: {err}"),
+                        ));
+                    }
+                };
 
                 // As the operator who owns this graph, we do not need to verify adaptor
                 // signatures. Transition directly to `AdaptorsVerified` state
@@ -212,7 +221,7 @@ impl GraphSM {
                 graph_data,
                 graph_summary,
             } => {
-                let game_graph = generate_game_graph(&cfg, self.context(), graph_data);
+                let game_graph = regenerate_game_graph(&cfg, self.context(), graph_data);
                 let graph_inpoints = game_graph.musig_inpoints().pack();
                 let (graph_tweaks, sighashes): (Vec<TaprootTweak>, Vec<Message>) = game_graph
                     .musig_signing_info()
@@ -333,7 +342,7 @@ impl GraphSM {
                     .pack();
 
                     // Generate the game graph to access the infos for duty emission
-                    let game_graph = generate_game_graph(&cfg, &graph_ctx, graph_data);
+                    let game_graph = regenerate_game_graph(&cfg, &graph_ctx, graph_data);
 
                     // Emit duties to publish partial signatures
                     let claim_txid = game_graph.claim.as_ref().compute_txid();
@@ -453,7 +462,7 @@ impl GraphSM {
 
                 // Validate the individual partial sigs
                 // Generate the game graph to access signing infos for verification
-                let game_graph = generate_game_graph(&cfg, &graph_ctx, graph_data);
+                let game_graph = regenerate_game_graph(&cfg, &graph_ctx, graph_data);
                 let signing_infos = game_graph.musig_signing_info().pack();
                 let operator_pubnonces = pubnonces
                     .get(&partials_received_event.operator_idx)

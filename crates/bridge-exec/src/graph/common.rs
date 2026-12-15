@@ -101,7 +101,9 @@ pub(super) async fn generate_graph_data(
             .collect::<Result<_, _>>()
             .map_err(invalid_mosaic_key)?,
     };
-    let game_graph = generate_game_graph(graph_cfg, ctx, &deposit_params);
+    let game_graph = generate_game_graph(graph_cfg, ctx, &deposit_params).map_err(|e| {
+        ExecutorError::InvalidTxStructure(format!("game graph cannot be constructed: {e}"))
+    })?;
     info!(?graph_idx, "game graph constructed");
 
     init_evaluator_with_peers(

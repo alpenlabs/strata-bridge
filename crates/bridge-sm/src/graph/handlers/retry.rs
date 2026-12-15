@@ -1,16 +1,13 @@
 use std::sync::Arc;
 
-use strata_bridge_tx_graph::{
-    game_graph::GameConnectors,
-    transactions::prelude::{CounterproofNackData, CounterproofNackTx},
-};
+use strata_bridge_tx_graph::transactions::prelude::{CounterproofNackData, CounterproofNackTx};
 
 use crate::graph::{
     config::GraphSMCfg,
     duties::GraphDuty,
     errors::{GSMError, GSMResult},
     events::RetryTickEvent,
-    machine::{GSMOutput, GraphSM, generate_game_graph},
+    machine::{GSMOutput, GraphSM, regenerate_game_connectors, regenerate_game_graph},
     state::GraphState,
     watchtower::watchtower_slot_for_operator,
 };
@@ -22,7 +19,7 @@ impl GraphSM {
             GraphState::GraphGenerated { graph_data, .. }
                 if self.context().operator_idx() != self.context().operator_table().pov_idx() =>
             {
-                let game_graph = generate_game_graph(&cfg, self.context(), graph_data);
+                let game_graph = regenerate_game_graph(&cfg, self.context(), graph_data);
                 let pov_operator_idx = self.context().operator_table().pov_idx();
                 let counterproof_idx = watchtower_slot_for_operator(
                     self.context().operator_table(),
@@ -80,7 +77,7 @@ impl GraphSM {
                 && self.context().operator_idx() == self.context().operator_table().pov_idx()
                 && self.context().operator_idx() == *assignee =>
             {
-                let game_graph = generate_game_graph(&cfg, self.context(), graph_data);
+                let game_graph = regenerate_game_graph(&cfg, self.context(), graph_data);
 
                 vec![GraphDuty::PublishClaim {
                     graph_idx: self.context().graph_idx(),
@@ -129,12 +126,7 @@ impl GraphSM {
                 let is_pov_graph = self.context().operator_idx() == pov_idx;
 
                 if is_pov_graph {
-                    let setup_params = self.context().generate_setup_params(&cfg, graph_data);
-                    let connectors = GameConnectors::new(
-                        graph_data.game_index,
-                        &cfg.game_graph_params,
-                        &setup_params,
-                    );
+                    let connectors = regenerate_game_connectors(&cfg, self.context(), graph_data);
 
                     // Retry pending NACKs; `notify_new_block` paces the bridge proof.
                     counterproofs_and_confs

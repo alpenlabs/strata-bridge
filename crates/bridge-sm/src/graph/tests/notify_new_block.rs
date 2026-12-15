@@ -178,7 +178,8 @@ mod tests {
         let new_height = CLAIM_BLOCK_HEIGHT + CONTEST_TIMELOCK_BLOCKS + 1;
 
         // Compute expected finalized uncontested payout transaction
-        let game_graph = generate_game_graph(&cfg, &ctx, &test_deposit_params());
+        let game_graph =
+            generate_game_graph(&cfg, &ctx, &test_deposit_params()).expect("game graph is valid");
         let signatures = mock_game_signatures(&game_graph);
         let uncontested_sigs =
             GameFunctor::unpack(signatures.clone(), ctx.watchtower_pubkeys().len())
@@ -215,7 +216,8 @@ mod tests {
         let fulfillment_txid = generate_txid();
         let new_height = CLAIM_BLOCK_HEIGHT + CONTEST_TIMELOCK_BLOCKS + 1;
 
-        let game_graph = generate_game_graph(&cfg, &ctx, &test_deposit_params());
+        let game_graph =
+            generate_game_graph(&cfg, &ctx, &test_deposit_params()).expect("game graph is valid");
         let signatures = mock_game_signatures(&game_graph);
 
         test_transition::<GraphSM, _, _, _, _, _, _, _>(
@@ -309,7 +311,8 @@ mod tests {
         let proof_timelock = u64::from(cfg.game_graph_params.proof_timelock.value());
         let new_height = contest_height + proof_timelock + 1;
 
-        let game_graph = generate_game_graph(&cfg, &ctx, &test_deposit_params());
+        let game_graph =
+            generate_game_graph(&cfg, &ctx, &test_deposit_params()).expect("game graph is valid");
         let signatures = mock_game_signatures(&game_graph);
         let bridge_proof_timeout_sigs =
             GameFunctor::unpack(signatures.clone(), ctx.watchtower_pubkeys().len())
@@ -355,7 +358,8 @@ mod tests {
         let proof_timelock = u64::from(cfg.game_graph_params.proof_timelock.value());
         let new_height = contest_height + proof_timelock + 1;
 
-        let game_graph = generate_game_graph(&cfg, &ctx, &test_deposit_params());
+        let game_graph =
+            generate_game_graph(&cfg, &ctx, &test_deposit_params()).expect("game graph is valid");
         let signatures = mock_game_signatures(&game_graph);
         // Mid-retry, so the owner's proof attempt does not fire on this block.
         let attempted = |state| with_last_bridge_proof_attempt(state, Some(new_height - 1));
@@ -384,7 +388,8 @@ mod tests {
         let payout_timelock = u64::from(cfg.game_graph_params.contested_payout_timelock.value());
         let new_height = contest_height + payout_timelock + 1;
 
-        let game_graph = generate_game_graph(&cfg, &ctx, &test_deposit_params());
+        let game_graph =
+            generate_game_graph(&cfg, &ctx, &test_deposit_params()).expect("game graph is valid");
         let signatures = mock_game_signatures(&game_graph);
         let slash_sigs = GameFunctor::unpack(signatures.clone(), ctx.watchtower_pubkeys().len())
             .expect("Failed to unpack signatures")
@@ -422,8 +427,9 @@ mod tests {
         let contest_height = LATER_BLOCK_HEIGHT;
         let payout_timelock = u64::from(cfg.game_graph_params.contested_payout_timelock.value());
         let new_height = contest_height + payout_timelock + 1;
-        let signatures =
-            mock_game_signatures(&generate_game_graph(&cfg, &ctx, &test_deposit_params()));
+        let signatures = mock_game_signatures(
+            &generate_game_graph(&cfg, &ctx, &test_deposit_params()).expect("game graph is valid"),
+        );
 
         let valid_claim_states = [
             contested_state_with(contest_height, signatures.clone()),
@@ -642,7 +648,8 @@ mod tests {
         let payout_timelock = u64::from(cfg.game_graph_params.contested_payout_timelock.value());
         let new_height = contest_height + payout_timelock + 1;
 
-        let game_graph = generate_game_graph(&cfg, &ctx, &test_deposit_params());
+        let game_graph =
+            generate_game_graph(&cfg, &ctx, &test_deposit_params()).expect("game graph is valid");
         let signatures = mock_game_signatures(&game_graph);
         // Mid-retry, so the owner's proof attempt does not fire on this block.
         let attempted = |state| with_last_bridge_proof_attempt(state, Some(new_height - 1));
@@ -689,7 +696,8 @@ mod tests {
         let payout_timelock = u64::from(cfg.game_graph_params.contested_payout_timelock.value());
         let new_height = contest_height + payout_timelock + 1;
 
-        let game_graph = generate_game_graph(&cfg, &ctx, &test_deposit_params());
+        let game_graph =
+            generate_game_graph(&cfg, &ctx, &test_deposit_params()).expect("game graph is valid");
         let signatures = mock_game_signatures(&game_graph);
         let slash_sigs = GameFunctor::unpack(signatures.clone(), ctx.watchtower_pubkeys().len())
             .expect("Failed to unpack signatures")
@@ -726,7 +734,8 @@ mod tests {
         let payout_timelock = u64::from(cfg.game_graph_params.contested_payout_timelock.value());
         let new_height = contest_height + payout_timelock + 1;
 
-        let game_graph = generate_game_graph(&cfg, &ctx, &test_deposit_params());
+        let game_graph =
+            generate_game_graph(&cfg, &ctx, &test_deposit_params()).expect("game graph is valid");
         let signatures = mock_game_signatures(&game_graph);
 
         test_transition::<GraphSM, _, _, _, _, _, _, _>(
@@ -811,7 +820,8 @@ mod tests {
         let ack_timelock = u64::from(cfg.game_graph_params.ack_timelock.value());
         let new_height = contest_height + ack_timelock + 1;
 
-        let game_graph = generate_game_graph(&cfg, &ctx, &test_deposit_params());
+        let game_graph =
+            generate_game_graph(&cfg, &ctx, &test_deposit_params()).expect("game graph is valid");
         let signatures = mock_game_signatures(&game_graph);
         let contested_payout_sigs =
             GameFunctor::unpack(signatures.clone(), ctx.watchtower_pubkeys().len())
@@ -871,7 +881,8 @@ mod tests {
         let payout_timelock = u64::from(cfg.game_graph_params.contested_payout_timelock.value());
         let new_height = contest_height + payout_timelock + 1;
 
-        let game_graph = generate_game_graph(&cfg, &ctx, &test_deposit_params());
+        let game_graph =
+            generate_game_graph(&cfg, &ctx, &test_deposit_params()).expect("game graph is valid");
         let signatures = mock_game_signatures(&game_graph);
         let slash_sigs = GameFunctor::unpack(signatures.clone(), ctx.watchtower_pubkeys().len())
             .expect("Failed to unpack signatures")
@@ -910,7 +921,8 @@ mod tests {
         // Exceeds both timelocks; POV should emit contested payout, not slash
         let new_height = contest_height + payout_timelock + 1;
 
-        let game_graph = generate_game_graph(&cfg, &ctx, &test_deposit_params());
+        let game_graph =
+            generate_game_graph(&cfg, &ctx, &test_deposit_params()).expect("game graph is valid");
         let signatures = mock_game_signatures(&game_graph);
         let contested_payout_sigs =
             GameFunctor::unpack(signatures.clone(), ctx.watchtower_pubkeys().len())
@@ -948,7 +960,8 @@ mod tests {
         let ack_timelock = u64::from(cfg.game_graph_params.ack_timelock.value());
         let new_height = contest_height + ack_timelock + 1;
 
-        let game_graph = generate_game_graph(&cfg, &ctx, &test_deposit_params());
+        let game_graph =
+            generate_game_graph(&cfg, &ctx, &test_deposit_params()).expect("game graph is valid");
         let signatures = mock_game_signatures(&game_graph);
         let contested_payout_sigs =
             GameFunctor::unpack(signatures.clone(), ctx.watchtower_pubkeys().len())
@@ -1028,7 +1041,8 @@ mod tests {
         let payout_timelock = u64::from(cfg.game_graph_params.contested_payout_timelock.value());
         let new_height = contest_height + payout_timelock + 1;
 
-        let game_graph = generate_game_graph(&cfg, &ctx, &test_deposit_params());
+        let game_graph =
+            generate_game_graph(&cfg, &ctx, &test_deposit_params()).expect("game graph is valid");
         let signatures = mock_game_signatures(&game_graph);
         let slash_sigs = GameFunctor::unpack(signatures.clone(), ctx.watchtower_pubkeys().len())
             .expect("Failed to unpack signatures")
@@ -1077,7 +1091,8 @@ mod tests {
         let proof_timelock = u64::from(cfg.game_graph_params.proof_timelock.value());
         let new_height = contest_height + proof_timelock + 1;
 
-        let game_graph = generate_game_graph(&cfg, &ctx, &test_deposit_params());
+        let game_graph =
+            generate_game_graph(&cfg, &ctx, &test_deposit_params()).expect("game graph is valid");
         let signatures = mock_game_signatures(&game_graph);
         let bridge_proof_timeout_sigs =
             GameFunctor::unpack(signatures.clone(), ctx.watchtower_pubkeys().len())
@@ -1266,7 +1281,8 @@ mod tests {
             },
         )]);
 
-        let game_graph = generate_game_graph(&cfg, &ctx, &test_deposit_params());
+        let game_graph =
+            generate_game_graph(&cfg, &ctx, &test_deposit_params()).expect("game graph is valid");
         let signatures = mock_game_signatures(&game_graph);
         let sigs = GameFunctor::unpack(signatures.clone(), ctx.watchtower_pubkeys().len())
             .expect("Failed to unpack signatures");
@@ -1505,7 +1521,8 @@ mod tests {
         let payout_timelock = u64::from(cfg.game_graph_params.contested_payout_timelock.value());
         let new_height = contest_height + payout_timelock + 1;
 
-        let game_graph = generate_game_graph(&cfg, &ctx, &test_deposit_params());
+        let game_graph =
+            generate_game_graph(&cfg, &ctx, &test_deposit_params()).expect("game graph is valid");
         let signatures = mock_game_signatures(&game_graph);
         let slash_sigs = GameFunctor::unpack(signatures.clone(), ctx.watchtower_pubkeys().len())
             .expect("Failed to unpack signatures")
@@ -1643,7 +1660,8 @@ mod tests {
         let ack_timelock = u64::from(cfg.game_graph_params.ack_timelock.value());
         let new_height = contest_height + ack_timelock + 1;
 
-        let game_graph = generate_game_graph(&cfg, &ctx, &test_deposit_params());
+        let game_graph =
+            generate_game_graph(&cfg, &ctx, &test_deposit_params()).expect("game graph is valid");
         let signatures = mock_game_signatures(&game_graph);
         let contested_payout_sigs =
             GameFunctor::unpack(signatures.clone(), ctx.watchtower_pubkeys().len())
@@ -1715,7 +1733,8 @@ mod tests {
         let payout_timelock = u64::from(cfg.game_graph_params.contested_payout_timelock.value());
         let new_height = contest_height + payout_timelock + 1;
 
-        let game_graph = generate_game_graph(&cfg, &ctx, &test_deposit_params());
+        let game_graph =
+            generate_game_graph(&cfg, &ctx, &test_deposit_params()).expect("game graph is valid");
         let signatures = mock_game_signatures(&game_graph);
 
         test_transition::<GraphSM, _, _, _, _, _, _, _>(
@@ -1748,7 +1767,8 @@ mod tests {
         let payout_timelock = u64::from(cfg.game_graph_params.contested_payout_timelock.value());
         let new_height = contest_height + payout_timelock + 1;
 
-        let game_graph = generate_game_graph(&cfg, &ctx, &test_deposit_params());
+        let game_graph =
+            generate_game_graph(&cfg, &ctx, &test_deposit_params()).expect("game graph is valid");
         let signatures = mock_game_signatures(&game_graph);
         let contested_payout_sigs =
             GameFunctor::unpack(signatures.clone(), ctx.watchtower_pubkeys().len())

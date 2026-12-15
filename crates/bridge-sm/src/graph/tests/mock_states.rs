@@ -652,7 +652,8 @@ pub(super) fn test_graph_generated_state() -> GraphState {
         deposit_outpoint: sm.context.deposit_outpoint(),
         ..test_deposit_params()
     };
-    let graph = generate_game_graph(&cfg, sm.context(), &deposit_params);
+    let graph =
+        generate_game_graph(&cfg, sm.context(), &deposit_params).expect("game graph is valid");
 
     GraphState::GraphGenerated {
         last_block_height: INITIAL_BLOCK_HEIGHT,

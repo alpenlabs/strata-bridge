@@ -63,7 +63,8 @@ fn expected_nack_duty(counterprover_idx: u32) -> GraphDuty {
         deposit_params.game_index,
         &cfg.game_graph_params,
         &setup_params,
-    );
+    )
+    .expect("game connectors are valid");
 
     let watchtower_slot = watchtower_slot_for_operator(
         test_graph_sm_ctx().operator_table(),

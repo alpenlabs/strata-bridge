@@ -12339,6 +12339,7 @@ dependencies = [
  "strata-bridge-primitives",
  "strata-bridge-test-utils",
  "strata-crypto 0.6.0",
+ "thiserror 2.0.18",
  "tracing",
 ]
 
@@ -12733,6 +12734,7 @@ dependencies = [
  "strata-bridge-primitives",
  "strata-bridge-test-utils",
  "strata-l1-txfmt",
+ "thiserror 2.0.18",
  "tokio",
  "tracing",
 ]

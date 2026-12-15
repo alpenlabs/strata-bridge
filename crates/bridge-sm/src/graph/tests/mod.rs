@@ -221,7 +221,8 @@ pub(super) fn test_graph_data(cfg: &Arc<GraphSMCfg>) -> (DepositParams, GameGrap
     let ctx = test_graph_sm_ctx();
     let deposit_params = test_deposit_params();
 
-    let graph = machine::generate_game_graph(cfg, &ctx, &deposit_params);
+    let graph =
+        machine::generate_game_graph(cfg, &ctx, &deposit_params).expect("game graph is valid");
 
     (deposit_params, graph)
 }
@@ -509,7 +510,8 @@ pub(super) fn expected_potential_counterproof_duty(
     bridge_proof_tx: &Transaction,
 ) -> GraphDuty {
     let graph_data = test_deposit_params();
-    let game_graph = machine::generate_game_graph(cfg, sm.context(), &graph_data);
+    let game_graph =
+        machine::generate_game_graph(cfg, sm.context(), &graph_data).expect("game graph is valid");
     let watchtower_idx = watchtower_slot_for_operator(
         sm.context().operator_table(),
         sm.context().operator_idx(),
@@ -550,7 +552,8 @@ pub(super) fn expected_bridge_proof_duty_at(
         deposit_params.game_index,
         &cfg.game_graph_params,
         &setup_params,
-    );
+    )
+    .expect("game connectors are valid");
 
     GraphDuty::GenerateAndPublishBridgeProof {
         graph_idx: ctx.graph_idx(),

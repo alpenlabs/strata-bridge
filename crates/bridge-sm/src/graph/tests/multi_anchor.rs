@@ -34,7 +34,8 @@ fn watchtower_resolves_its_own_leaf() {
     let cfg = test_graph_sm_cfg();
     let owner_ctx = test_graph_sm_ctx();
     let wt_ctx = watchtower_pov_ctx();
-    let game_graph = generate_game_graph(&cfg, &owner_ctx, &test_deposit_params());
+    let game_graph =
+        generate_game_graph(&cfg, &owner_ctx, &test_deposit_params()).expect("game graph is valid");
 
     let expected_slot = crate::graph::watchtower::watchtower_slot_for_operator(
         owner_ctx.operator_table(),

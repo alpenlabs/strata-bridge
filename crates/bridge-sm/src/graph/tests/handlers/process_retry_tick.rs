@@ -70,7 +70,8 @@ mod tests {
         let GraphState::GraphGenerated { graph_data, .. } = state else {
             panic!("expected GraphGenerated state");
         };
-        let game_graph = generate_game_graph(&cfg, sm.context(), &graph_data);
+        let game_graph =
+            generate_game_graph(&cfg, sm.context(), &graph_data).expect("game graph is valid");
         let pov_operator_idx = sm.context().operator_table().pov_idx();
         let pov_counterproof_idx = expected_pov_counterproof_idx(&sm);
         let expected_sighashes = game_graph.counterproofs[pov_counterproof_idx]
@@ -110,7 +111,8 @@ mod tests {
             stake_spent: None,
         };
         let sm = create_sm(state.clone());
-        let game_graph = generate_game_graph(&cfg, sm.context(), &test_deposit_params());
+        let game_graph = generate_game_graph(&cfg, sm.context(), &test_deposit_params())
+            .expect("game graph is valid");
 
         test_pov_owned_handler_output(
             cfg,
@@ -328,7 +330,8 @@ mod tests {
     /// Builds mock signatures and the [`GraphDuty::PublishContest`] the non-PoV watchtower is
     /// expected to emit for the given context.
     fn expected_contest(cfg: &GraphSMCfg, context: &GraphSMCtx) -> (Vec<Signature>, GraphDuty) {
-        let game_graph = generate_game_graph(cfg, context, &test_deposit_params());
+        let game_graph =
+            generate_game_graph(cfg, context, &test_deposit_params()).expect("game graph is valid");
         let signatures = mock_game_signatures(&game_graph);
         let watchtower_index = watchtower_slot_for_operator(
             context.operator_table(),
@@ -493,7 +496,8 @@ mod tests {
     fn test_retry_tick_emits_potential_counterproof_in_bridge_proof_posted_when_proof_valid() {
         let cfg = test_graph_sm_cfg();
         let sm = create_nonpov_sm(bridge_proof_posted_state());
-        let game_graph = generate_game_graph(&cfg, sm.context(), &test_deposit_params());
+        let game_graph = generate_game_graph(&cfg, sm.context(), &test_deposit_params())
+            .expect("game graph is valid");
         let signatures = mock_game_signatures(&game_graph);
         let state = bridge_proof_posted_state_with(LATER_BLOCK_HEIGHT, signatures);
         let expected_duty = expected_counterproof_duty(&cfg, &sm, &state);
@@ -520,7 +524,8 @@ mod tests {
         let cfg = Arc::new(cfg);
 
         let sm = create_nonpov_sm(bridge_proof_posted_state());
-        let game_graph = generate_game_graph(&cfg, sm.context(), &test_deposit_params());
+        let game_graph = generate_game_graph(&cfg, sm.context(), &test_deposit_params())
+            .expect("game graph is valid");
         let signatures = mock_game_signatures(&game_graph);
         let state = bridge_proof_posted_state_with(LATER_BLOCK_HEIGHT, signatures);
         let expected_duty = expected_counterproof_duty(&cfg, &sm, &state);
@@ -606,7 +611,8 @@ mod tests {
 
         let setup_params = sm.context().generate_setup_params(cfg, graph_data);
         let connectors =
-            GameConnectors::new(graph_data.game_index, &cfg.game_graph_params, &setup_params);
+            GameConnectors::new(graph_data.game_index, &cfg.game_graph_params, &setup_params)
+                .expect("game connectors are valid");
 
         let watchtower_slot = watchtower_slot_for_operator(
             sm.context().operator_table(),
@@ -823,7 +829,8 @@ mod tests {
      {
         let cfg = test_graph_sm_cfg();
         let sm = create_nonpov_sm(counter_proof_posted_state());
-        let game_graph = generate_game_graph(&cfg, sm.context(), &test_deposit_params());
+        let game_graph = generate_game_graph(&cfg, sm.context(), &test_deposit_params())
+            .expect("game graph is valid");
         let signatures = mock_game_signatures(&game_graph);
         let state = counter_proof_posted_state_with_signatures(
             Some(dummy_proof_receipt()),
@@ -874,7 +881,8 @@ mod tests {
         let cfg = Arc::new(cfg);
 
         let sm = create_nonpov_sm(counter_proof_posted_state());
-        let game_graph = generate_game_graph(&cfg, sm.context(), &test_deposit_params());
+        let game_graph = generate_game_graph(&cfg, sm.context(), &test_deposit_params())
+            .expect("game graph is valid");
         let signatures = mock_game_signatures(&game_graph);
         let state = counter_proof_posted_state_with_signatures(
             Some(dummy_proof_receipt()),

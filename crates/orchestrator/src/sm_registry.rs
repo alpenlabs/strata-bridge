@@ -1838,7 +1838,9 @@ mod tests {
                 .map(|_| generate_xonly_pubkey())
                 .collect(),
         };
-        let graph_summary = generate_game_graph(&cfg, graph.context(), &graph_data).summarize();
+        let graph_summary = generate_game_graph(&cfg, graph.context(), &graph_data)
+            .expect("game graph is valid")
+            .summarize();
 
         graph.state = GraphState::Claimed {
             last_block_height: INITIAL_BLOCK_HEIGHT,

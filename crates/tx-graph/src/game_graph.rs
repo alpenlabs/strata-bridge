@@ -12,9 +12,11 @@ use strata_bridge_connectors::{
         ContestCounterproofOutput, ContestPayoutConnector, ContestProofConnector,
         ContestSlashConnector, CounterproofConnector, NOfNConnector,
     },
+    timelocked::ContestProofConnectorError,
     SigningInfo,
 };
 use strata_l1_txfmt::MagicBytes;
+use thiserror::Error;
 
 use crate::{
     musig_functor::{GameFunctor, WatchtowerFunctor},
@@ -28,6 +30,14 @@ use crate::{
         PresignedTx,
     },
 };
+
+/// Error that can occur when constructing a [`GameGraph`] or its [`GameConnectors`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum GameGraphError {
+    /// The contest proof connector cannot be constructed.
+    #[error("invalid contest proof connector: {0}")]
+    ContestProofConnector(#[from] ContestProofConnectorError),
+}
 
 /// Data that is needed to construct a [`GameGraph`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -246,7 +256,11 @@ impl GameGraph {
     ///
     /// This method panics if the configured admin multisig has no pubkeys, a zero threshold, or a
     /// threshold greater than the number of admin pubkeys.
-    pub fn new(data: GameData) -> (Self, GameConnectors) {
+    ///
+    /// # Errors
+    ///
+    /// This method fails if the [`GameConnectors`] cannot be constructed.
+    pub fn new(data: GameData) -> Result<(Self, GameConnectors), GameGraphError> {
         let protocol = data.protocol;
         let setup = data.setup;
         let keys = &setup.keys;
@@ -268,7 +282,7 @@ impl GameGraph {
             "too many watchtowers"
         );
 
-        let connectors = GameConnectors::new(deposit.game_index, &protocol, &setup);
+        let connectors = GameConnectors::new(deposit.game_index, &protocol, &setup)?;
 
         let claim_data = ClaimData {
             claim_funds: deposit.claim_funds,
@@ -399,7 +413,7 @@ impl GameGraph {
             slash,
         };
 
-        (game_graph, connectors)
+        Ok((game_graph, connectors))
     }
 
     /// Summarizes the game graph.
@@ -531,7 +545,15 @@ impl GameConnectors {
     ///
     /// This method panics if the configured admin multisig has no pubkeys, a zero threshold, or a
     /// threshold greater than the number of admin pubkeys.
-    pub fn new(game_index: NonZero<u32>, protocol: &ProtocolParams, setup: &SetupParams) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// This method fails if the operator key cannot be tweaked with the game index.
+    pub fn new(
+        game_index: NonZero<u32>,
+        protocol: &ProtocolParams,
+        setup: &SetupParams,
+    ) -> Result<Self, GameGraphError> {
         let keys = &setup.keys;
 
         assert_eq!(
@@ -581,7 +603,7 @@ impl GameConnectors {
             game_index,
             protocol.proof_timelock,
             crate::fee::contest_proof_surcharge(),
-        );
+        )?;
         let contest_payout =
             ContestPayoutConnector::new(protocol.network, n_of_n_pubkey, protocol.ack_timelock);
         let contest_slash = ContestSlashConnector::new(
@@ -624,7 +646,7 @@ impl GameConnectors {
             .collect();
         let stake = NOfNConnector::new(protocol.network, n_of_n_pubkey, protocol.stake_amount);
 
-        Self {
+        Ok(Self {
             claim_contest,
             claim_admin_payout,
             claim_unstaking_payout,
@@ -635,7 +657,7 @@ impl GameConnectors {
             contest_counterproof,
             counterproof,
             stake,
-        }
+        })
     }
 }
 
@@ -869,7 +891,7 @@ mod tests {
         let signer = Signer::generate();
         let game_data = get_game_data(&mut node, &signer);
         let game_index = game_data.deposit.game_index;
-        let (game, connectors) = GameGraph::new(game_data);
+        let (game, connectors) = GameGraph::new(game_data).expect("game graph is valid");
         let presigned = game
             .musig_signing_info()
             .map(|x| x.sign(&signer.n_of_n_keypair));

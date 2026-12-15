@@ -2,14 +2,19 @@
 
 use bitcoin::hashes::{Hash, sha256};
 use strata_bridge_tx_graph::{
-    game_graph::{DepositParams, GameConnectors},
+    game_graph::DepositParams,
     transactions::prelude::{UnstakingBlockPayoutData, UnstakingBlockPayoutTx},
 };
 use tracing::warn;
 
 use crate::{
     cross_sm_context::CrossSmContext,
-    graph::{config::GraphSMCfg, duties::GraphDuty, machine::GraphSM, state::GraphState},
+    graph::{
+        config::GraphSMCfg,
+        duties::GraphDuty,
+        machine::{GraphSM, regenerate_game_connectors},
+        state::GraphState,
+    },
 };
 
 impl GraphSM {
@@ -46,14 +51,7 @@ impl GraphSM {
         }
 
         let candidate = BurnCandidate::from_state(self.state())?;
-        let setup_params = self
-            .context()
-            .generate_setup_params(cfg, candidate.graph_data);
-        let connectors = GameConnectors::new(
-            candidate.graph_data.game_index,
-            &cfg.game_graph_params,
-            &setup_params,
-        );
+        let connectors = regenerate_game_connectors(cfg, self.context(), candidate.graph_data);
         let unstaking_burn_tx = UnstakingBlockPayoutTx::new(
             UnstakingBlockPayoutData {
                 claim_txid: candidate.claim_txid,
