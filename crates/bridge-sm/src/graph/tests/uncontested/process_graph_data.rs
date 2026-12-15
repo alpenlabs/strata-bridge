@@ -3,19 +3,25 @@
 mod tests {
     use std::collections::BTreeMap;
 
-    use strata_bridge_primitives::types::GraphIdx;
-    use strata_bridge_test_utils::bitcoin::generate_txid;
+    use bitcoin::secp256k1::{PublicKey, SECP256K1, SecretKey};
+    use strata_bridge_primitives::{
+        operator_table::OperatorTable,
+        types::{GraphIdx, OperatorIdx},
+    };
+    use strata_bridge_test_utils::{bitcoin::generate_txid, bridge_fixtures::test_operator_table};
 
     use crate::{
         graph::{
             duties::GraphDuty,
             errors::GSMError,
             events::{GraphDataGeneratedEvent, GraphEvent},
+            machine::GraphSM,
             state::GraphState,
             tests::{
-                GraphInvalidTransition, INITIAL_BLOCK_HEIGHT, TEST_NONPOV_IDX, create_nonpov_sm,
-                create_sm, get_state, test_deposit_params, test_graph_invalid_transition,
-                test_graph_invalid_transition_with, test_graph_summary,
+                GraphInvalidTransition, INITIAL_BLOCK_HEIGHT, N_TEST_OPERATORS, TEST_NONPOV_IDX,
+                TEST_POV_IDX, create_nonpov_sm, create_sm, get_state, test_deposit_params,
+                test_graph_invalid_transition, test_graph_invalid_transition_with,
+                test_graph_sm_cfg, test_graph_sm_ctx, test_graph_summary,
             },
         },
         testing::EventSequence,
@@ -214,5 +220,71 @@ mod tests {
             event: GraphEvent::GraphDataProduced(test_graph_data_event()),
             expected_error: |e| matches!(e, GSMError::Rejected { .. }),
         });
+    }
+
+    /// Deposit index whose game index tweak sends the covenant key `-6G` to infinity.
+    const TWEAK_CANCELLING_DEPOSIT_IDX: u32 = 5;
+
+    /// Creates a [`GraphSM`] in [`GraphState::Created`] whose owner has the covenant key `-6G`.
+    fn create_sm_owned_by_tweak_cancelling_key(pov_idx: OperatorIdx) -> GraphSM {
+        let secret: SecretKey = "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd036413b"
+            .parse()
+            .expect("valid secret key");
+        let owner_key = PublicKey::from_secret_key(SECP256K1, &secret);
+        let honest = test_operator_table(N_TEST_OPERATORS, pov_idx);
+        let entries = honest
+            .operator_idxs()
+            .into_iter()
+            .map(|idx| {
+                let p2p_key = honest.idx_to_p2p_key(&idx).unwrap().clone();
+                let btc_key = if idx == TEST_POV_IDX {
+                    owner_key
+                } else {
+                    honest.idx_to_btc_key(&idx).unwrap()
+                };
+                (idx, p2p_key, btc_key)
+            })
+            .collect();
+        let operator_table = OperatorTable::new(entries, OperatorTable::select_idx(pov_idx))
+            .expect("valid operator table");
+
+        let mut context = test_graph_sm_ctx();
+        context.graph_idx.deposit = TWEAK_CANCELLING_DEPOSIT_IDX;
+        context.operator_table = operator_table;
+
+        GraphSM {
+            context,
+            cfg: test_graph_sm_cfg(),
+            state: GraphState::Created {
+                last_block_height: INITIAL_BLOCK_HEIGHT,
+            },
+        }
+    }
+
+    fn assert_graph_data_rejected_for_tweak_cancelling_key(pov_idx: OperatorIdx) {
+        let mut sm = create_sm_owned_by_tweak_cancelling_key(pov_idx);
+        let initial_state = sm.state().clone();
+        let mut event = test_graph_data_event();
+        event.graph_idx = sm.context().graph_idx();
+
+        let err = sm
+            .process_graph_data(test_graph_sm_cfg(), event)
+            .expect_err("graph data must be rejected");
+
+        assert!(
+            matches!(&err, GSMError::Rejected { reason, .. } if reason.contains("valid game graph")),
+            "unexpected error: {err}"
+        );
+        assert_eq!(sm.state(), &initial_state);
+    }
+
+    #[test]
+    fn test_process_graph_data_rejects_tweak_cancelling_owner_key_pov_operator() {
+        assert_graph_data_rejected_for_tweak_cancelling_key(TEST_POV_IDX);
+    }
+
+    #[test]
+    fn test_process_graph_data_rejects_tweak_cancelling_owner_key_nonpov_operator() {
+        assert_graph_data_rejected_for_tweak_cancelling_key(TEST_NONPOV_IDX);
     }
 }
