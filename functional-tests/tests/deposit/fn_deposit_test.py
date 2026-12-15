@@ -21,24 +21,28 @@ from utils.utils import (
     wait_until_logs_match,
 )
 
+# Log lines the deposit and graph executors emit when they nag a peer.
+NAG_LOG_MESSAGES = (
+    "nagging peer for missing data",
+    "executing nag duty to request missing graph peer data",
+)
+
 
 @flexitest.register
 class BridgeDepositTest(StrataTestBase):
     """
     Test that a deposit can be made and completed successfully in a bridge network environment.
 
-    Then broadcast multiple DRTs before restarting all operator nodes,
+    Then broadcast multiple DRTs before stopping all operator nodes, restart all but one,
     and verify that:
     - the restarted nodes recognize the DRTs,
-    - emit nags if necessary, and
-    - complete the deposits while maintaining P2P connectivity.
+    - emit nags for the operator that is still down, and
+    - complete the deposits once it is back while maintaining P2P connectivity.
     """
 
     def __init__(self, ctx: flexitest.InitContext):
-        # `nag_interval_ms=1_000` ensures a nag tick fires while the deposit SM is still in a
-        # naggable state post-restart. With the default 10s interval and fast P2P recovery,
-        # the SM can race through every naggable state between ticks and the nag assertion
-        # below would never observe a deposit-level nag.
+        # `nag_interval_ms=1_000` keeps the wait for the post-restart nag short; the default
+        # interval is 10s.
         ctx.set_env(
             BridgeNetworkEnv(
                 bridge_config_params=BridgeConfigParams(nag_interval_ms=1_000),
@@ -46,10 +50,8 @@ class BridgeDepositTest(StrataTestBase):
         )
 
     def main(self, ctx: flexitest.RunContext):
-        # Number of DRTs to broadcast before restarting the operators. Tuned so that at least one
-        # deposit is still in progress post-restart long enough for a nag to be emitted. Bump this
-        # up if the nag assertion below starts flaking; shrink it if deposits get slower and a
-        # single DRT reliably stays in progress for the nag window.
+        # Number of DRTs to broadcast before restarting the operators. At least one deposit must
+        # still be waiting on peer data when the operators stop, or no nag is emitted afterwards.
         CONCURRENT_DRT_COUNT = 1
         bridge_nodes, bridge_rpcs = get_bridge_nodes_and_rpcs(ctx)
         bridge_rpc = bridge_rpcs[0]
@@ -118,8 +120,12 @@ class BridgeDepositTest(StrataTestBase):
             [bridge_node.props["logfile"] for bridge_node in bridge_nodes]
         )
 
-        self.logger.info("Restarting all operator nodes")
-        for i in range(num_operators):
+        # The last operator stays down until a nag is observed, so the others are left waiting
+        # on its data across several nag ticks.
+        held_back_operator = num_operators - 1
+
+        self.logger.info(f"Restarting all operator nodes except {held_back_operator}")
+        for i in range(held_back_operator):
             self.logger.info(f"Restarting operator node {i}")
             bridge_nodes[i].start()
             wait_until_bridge_ready(bridge_rpcs[i])
@@ -139,11 +145,15 @@ class BridgeDepositTest(StrataTestBase):
         self.logger.info("Waiting for a post-restart nag emission in operator logs")
         wait_until_logs_match(
             operator_log_offsets,
-            lambda line: "nagging peer for missing data" in line,
+            lambda line: any(nag_log in line for nag_log in NAG_LOG_MESSAGES),
             timeout=60,
             error_msg="Timed out waiting for post-restart nag emission",
         )
         self.logger.info("Observed post-restart nag emission in operator logs")
+
+        self.logger.info(f"Restarting operator node {held_back_operator}")
+        bridge_nodes[held_back_operator].start()
+        wait_until_bridge_ready(bridge_rpcs[held_back_operator])
 
         self.logger.info("Verifying P2P connectivity among bridge nodes before deposit")
         wait_until_p2p_connected(bridge_rpcs)
