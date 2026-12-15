@@ -19,7 +19,7 @@ use super::{
     BlockCovenant, ConfirmedExit, ExitKind, ExitObservation, MembershipUpdate, OperatorSetError,
     OperatorSetEvent, OperatorSetSM, OperatorSetSignal, ParsedExit,
 };
-use crate::state_machine::StateMachine;
+use crate::{projection::ProtocolProjection, state_machine::StateMachine};
 
 fn operator(index: u32, activation: u64, deactivation: Option<u64>) -> ScheduledOperator {
     let secret = SecretKey::from_slice(&[u8::try_from(index + 1).unwrap(); 32]).unwrap();
@@ -1229,5 +1229,73 @@ fn covenant_lookup_distinguishes_repeated_signing_sets_by_effective_admin_bounda
         sm.covenant_at(noop_height),
         Ok(roundtrip),
         "A no-op removal must not establish an admin boundary"
+    );
+}
+
+#[test]
+fn projection_covers_keys_of_operators_not_yet_active() {
+    let initialization_height = 10;
+    let activation_height = 20;
+    let future_operator = 2;
+    let pending = vec![update(activation_height, &[future_operator], &[1])];
+
+    let rekeyed = {
+        let secret = SecretKey::from_slice(&[0x42; 32]).unwrap();
+        let key = PublicKey::from_secret_key(SECP256K1, &secret)
+            .x_only_public_key()
+            .0;
+        let original = operator(future_operator, activation_height, None);
+        ScheduledOperator::new(
+            future_operator,
+            key,
+            original.p2p_key().clone(),
+            Descriptor::new_p2tr(&key.serialize()).unwrap(),
+            activation_height,
+            None,
+        )
+        .unwrap()
+    };
+    let other = OperatorSetSchedule::new(vec![
+        operator(0, initialization_height, None),
+        operator(1, initialization_height, Some(activation_height)),
+        rekeyed,
+    ])
+    .unwrap();
+
+    let sm = OperatorSetSM::new(initialization_height, schedule(), pending.clone()).unwrap();
+    let other_sm = OperatorSetSM::new(initialization_height, other, pending).unwrap();
+    let encode = |sm: &OperatorSetSM| {
+        postcard::to_allocvec(&sm.protocol_projection()).expect("projection must serialize")
+    };
+
+    assert_eq!(
+        sm.current_covenant, other_sm.current_covenant,
+        "Both states must share the covenant in force at height {initialization_height}"
+    );
+    assert_ne!(
+        encode(&sm),
+        encode(&other_sm),
+        "A different key for operator {future_operator}, active from height {activation_height}, must change the projection"
+    );
+}
+
+#[test]
+fn projection_covers_exits_that_bar_a_pending_addition() {
+    let initialization_height = 10;
+    let activation_height = 20;
+    let exited_operator = 2;
+    let pending = vec![update(activation_height, &[exited_operator], &[])];
+
+    let sm = OperatorSetSM::new(initialization_height, schedule(), pending).unwrap();
+    let mut other_sm = sm.clone();
+    other_sm.exited_operators.insert(exited_operator);
+    let encode = |sm: &OperatorSetSM| {
+        postcard::to_allocvec(&sm.protocol_projection()).expect("projection must serialize")
+    };
+
+    assert_ne!(
+        encode(&sm),
+        encode(&other_sm),
+        "An exit of operator {exited_operator} decides whether its addition at height {activation_height} applies, so it must change the projection"
     );
 }

@@ -3,11 +3,28 @@
 use serde::{Deserialize, Serialize};
 use strata_bridge_tx_graph::stake_graph::ProtocolParams;
 
+use crate::projection::ProtocolProjection;
+
 /// Configuration for a stake state machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct StakeSMCfg {
     /// The static configurations of the unstaking graph that are inherent to the protocol.
     pub protocol_params: ProtocolParams,
+}
+
+/// The protocol-level part of a [`StakeSMCfg`]: all of it.
+#[derive(Debug, Serialize)]
+pub struct StakeProtocolCfg<'a> {
+    protocol_params: &'a ProtocolParams,
+}
+
+impl ProtocolProjection for StakeSMCfg {
+    type View<'a> = StakeProtocolCfg<'a>;
+
+    fn protocol_projection(&self) -> Self::View<'_> {
+        let Self { protocol_params } = self;
+        StakeProtocolCfg { protocol_params }
+    }
 }
 
 #[cfg(test)]

@@ -4,6 +4,8 @@ use bitcoin::{Amount, FeeRate, Network};
 use serde::{Deserialize, Serialize};
 use strata_l1_txfmt::MagicBytes;
 
+use crate::projection::ProtocolProjection;
+
 /// Configuration for a deposit state machine.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct DepositSMCfg {
@@ -58,6 +60,42 @@ impl DepositSMCfg {
     }
 }
 
+/// The protocol-level part of a [`DepositSMCfg`].
+#[derive(Debug, Serialize)]
+pub struct DepositProtocolCfg {
+    network: Network,
+    deposit_amount: Amount,
+    operator_fee: Amount,
+    magic_bytes: MagicBytes,
+    recovery_delay: u16,
+    sweep_fee_rate: FeeRate,
+}
+
+impl ProtocolProjection for DepositSMCfg {
+    type View<'a> = DepositProtocolCfg;
+
+    fn protocol_projection(&self) -> Self::View<'_> {
+        let Self {
+            network,
+            // How long a node waits for the cooperative payout is its own setting.
+            cooperative_payout_timeout_blocks: _,
+            deposit_amount,
+            operator_fee,
+            magic_bytes,
+            recovery_delay,
+            sweep_fee_rate,
+        } = self;
+        DepositProtocolCfg {
+            network: *network,
+            deposit_amount: *deposit_amount,
+            operator_fee: *operator_fee,
+            magic_bytes: *magic_bytes,
+            recovery_delay: *recovery_delay,
+            sweep_fee_rate: *sweep_fee_rate,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use strata_bridge_test_utils::bridge_fixtures::{
@@ -67,13 +105,8 @@ mod tests {
 
     use super::*;
 
-    /// `Network` and `MagicBytes` serialize differently depending on `is_human_readable`, and this
-    /// config is persisted with postcard (non-human-readable). An upstream bump that switched
-    /// either to a string-only impl would otherwise only surface when a node failed to recover its
-    /// state machines.
-    #[test]
-    fn postcard_roundtrip() {
-        let cfg = DepositSMCfg {
+    fn test_cfg() -> DepositSMCfg {
+        DepositSMCfg {
             network: Network::Regtest,
             cooperative_payout_timeout_blocks: 144,
             deposit_amount: TEST_DEPOSIT_AMOUNT,
@@ -81,7 +114,37 @@ mod tests {
             magic_bytes: TEST_MAGIC_BYTES.into(),
             recovery_delay: TEST_RECOVERY_DELAY,
             sweep_fee_rate: TEST_SWEEP_FEE_RATE,
+        }
+    }
+
+    fn projection(cfg: &DepositSMCfg) -> Vec<u8> {
+        postcard::to_allocvec(&cfg.protocol_projection()).expect("projection must serialize")
+    }
+
+    #[test]
+    fn protocol_projection_leaves_out_the_local_payout_timeout() {
+        let cfg = test_cfg();
+
+        let other_timeout = DepositSMCfg {
+            cooperative_payout_timeout_blocks: cfg.cooperative_payout_timeout_blocks + 1,
+            ..cfg.clone()
         };
+        assert_eq!(projection(&other_timeout), projection(&cfg));
+
+        let other_delay = DepositSMCfg {
+            recovery_delay: cfg.recovery_delay + 1,
+            ..cfg.clone()
+        };
+        assert_ne!(projection(&other_delay), projection(&cfg));
+    }
+
+    /// `Network` and `MagicBytes` serialize differently depending on `is_human_readable`, and this
+    /// config is persisted with postcard (non-human-readable). An upstream bump that switched
+    /// either to a string-only impl would otherwise only surface when a node failed to recover its
+    /// state machines.
+    #[test]
+    fn postcard_roundtrip() {
+        let cfg = test_cfg();
 
         let bytes = postcard::to_allocvec(&cfg).expect("config must serialize");
         let decoded: DepositSMCfg = postcard::from_bytes(&bytes).expect("config must deserialize");

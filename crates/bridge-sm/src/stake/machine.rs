@@ -5,10 +5,11 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    projection::{MachineProjection, ProtocolProjection},
     signals::Signal,
     stake::{
-        config::StakeSMCfg,
-        context::StakeSMCtx,
+        config::{StakeProtocolCfg, StakeSMCfg},
+        context::{StakeProtocolCtx, StakeSMCtx},
         duties::StakeDuty,
         errors::{SSMError, SSMResult},
         events::{NagTickEvent, RetryTickEvent, StakeEvent},
@@ -26,6 +27,23 @@ pub struct StakeSM {
     pub cfg: Arc<StakeSMCfg>,
     /// The current state.
     pub state: StakeState,
+}
+
+impl ProtocolProjection for StakeSM {
+    type View<'a> = MachineProjection<StakeProtocolCtx, StakeProtocolCfg<'a>>;
+
+    fn protocol_projection(&self) -> Self::View<'_> {
+        let Self {
+            context,
+            cfg,
+            // How far the machine has progressed differs between operators.
+            state: _,
+        } = self;
+        MachineProjection {
+            context: context.protocol_projection(),
+            cfg: cfg.protocol_projection(),
+        }
+    }
 }
 
 impl StateMachine for StakeSM {
