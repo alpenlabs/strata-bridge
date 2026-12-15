@@ -152,6 +152,10 @@ class FdbFactory(PortProbingFactory):
             # Operation not permitted".
             "-i",
             f"fdb-test-{cluster_id}",
+            # fdbserver exits with io_timeout when a commit outlasts these limits (10s and 120s
+            # by default), which a stalled CI runner disk can exceed.
+            "--knob_tlog_max_create_duration=120",
+            "--knob_max_storage_commit_time=600",
         ]
 
         props = {
