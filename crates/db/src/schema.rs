@@ -7,6 +7,7 @@
 use std::fmt::{self, Display};
 
 use foundationdb::directory::DirectorySubspace;
+use strata_bridge_sm::projection::ProtocolProjection;
 
 use crate::fdb::{
     dirs::{Directories, SubSpaceId},
@@ -72,6 +73,9 @@ impl Display for Codec {
 /// Strict check of one stored row, given its full key and value bytes.
 pub type RowCheck = fn(&Directories, &[u8], &[u8]) -> Result<(), RowError>;
 
+/// Encodes the protocol-level part of one stored value, given its bytes.
+pub type RowProjection = fn(&[u8]) -> Result<Vec<u8>, RowError>;
+
 /// A table stored in its own subspace.
 #[derive(Debug, Clone, Copy)]
 pub struct Table {
@@ -83,6 +87,9 @@ pub struct Table {
     pub dir: fn(&Directories) -> &DirectorySubspace,
     /// Checks one stored row with [`check_row`].
     pub check_row: RowCheck,
+    /// Encodes the part of a stored value that every operator holds identically, or `None` for
+    /// a table whose rows are local to each operator.
+    pub protocol_projection: Option<RowProjection>,
 }
 
 /// Every table the bridge stores, in directory setup order.
@@ -92,54 +99,63 @@ pub const TABLES: [Table; 9] = [
         codec: Codec::Raw,
         dir: |dirs| &dirs.signatures,
         check_row: check_row::<SignatureRowSpec>,
+        protocol_projection: None,
     },
     Table {
         subspace: SubSpaceId::Deposits,
         codec: Codec::Postcard,
         dir: |dirs| &dirs.deposits,
         check_row: check_row::<DepositStateRowSpec>,
+        protocol_projection: Some(project_row::<DepositStateRowSpec>),
     },
     Table {
         subspace: SubSpaceId::Graphs,
         codec: Codec::Postcard,
         dir: |dirs| &dirs.graphs,
         check_row: check_row::<GraphStateRowSpec>,
+        protocol_projection: Some(project_row::<GraphStateRowSpec>),
     },
     Table {
         subspace: SubSpaceId::Stakes,
         codec: Codec::Postcard,
         dir: |dirs| &dirs.stakes,
         check_row: check_row::<StakeStateRowSpec>,
+        protocol_projection: Some(project_row::<StakeStateRowSpec>),
     },
     Table {
         subspace: SubSpaceId::ClaimFundingReservations,
         codec: Codec::Consensus,
         dir: |dirs| &dirs.claim_funding_reservations,
         check_row: check_row::<ClaimFundingReservationRowSpec>,
+        protocol_projection: None,
     },
     Table {
         subspace: SubSpaceId::StakeFundingReservations,
         codec: Codec::Consensus,
         dir: |dirs| &dirs.stake_funding_reservations,
         check_row: check_row::<StakeFundingReservationRowSpec>,
+        protocol_projection: None,
     },
     Table {
         subspace: SubSpaceId::FulfillmentFunds,
         codec: Codec::Consensus,
         dir: |dirs| &dirs.fulfillment_funds,
         check_row: check_row::<WithdrawalFundingRowSpec>,
+        protocol_projection: None,
     },
     Table {
         subspace: SubSpaceId::OperatorSet,
         codec: Codec::Postcard,
         dir: |dirs| &dirs.operator_set,
         check_row: check_row::<OperatorSetRowSpec>,
+        protocol_projection: Some(project_row::<OperatorSetRowSpec>),
     },
     Table {
         subspace: SubSpaceId::SafeHarbour,
         codec: Codec::Postcard,
         dir: |dirs| &dirs.safe_harbour,
         check_row: check_row::<SafeHarbourRowSpec>,
+        protocol_projection: Some(project_whole_row::<SafeHarbourRowSpec>),
     },
 ];
 
@@ -160,6 +176,8 @@ pub enum RowError {
         /// Length of the value encoded again.
         reencoded_len: usize,
     },
+    /// The value decoded but its protocol-level part did not encode.
+    Projection(String),
 }
 
 impl Display for RowError {
@@ -176,6 +194,7 @@ impl Display for RowError {
                 "value does not encode back to the stored bytes ({stored_len} stored, \
                  {reencoded_len} re-encoded)"
             ),
+            Self::Projection(err) => write!(f, "protocol-level part does not encode: {err}"),
         }
     }
 }
@@ -213,6 +232,26 @@ pub fn decode_value_strict<V: SerializableValue>(bytes: &[u8]) -> Result<V, RowE
         });
     }
     Ok(value)
+}
+
+/// Strictly decodes a stored value of `RS` and encodes its protocol-level part.
+///
+/// The value's type decides which of its fields are protocol-level; this decides the bytes.
+pub fn project_row<RS>(value: &[u8]) -> Result<Vec<u8>, RowError>
+where
+    RS: KVRowSpec,
+    RS::Value: ProtocolProjection,
+{
+    let decoded = decode_value_strict::<RS::Value>(value)?;
+    postcard::to_allocvec(&decoded.protocol_projection())
+        .map_err(|err| RowError::Projection(err.to_string()))
+}
+
+/// Strictly decodes a stored value of `RS` whose every byte is protocol-level, and returns it
+/// as stored.
+pub fn project_whole_row<RS: KVRowSpec>(value: &[u8]) -> Result<Vec<u8>, RowError> {
+    decode_value_strict::<RS::Value>(value)?;
+    Ok(value.to_vec())
 }
 
 #[cfg(test)]
@@ -296,6 +335,39 @@ mod tests {
         let bytes = safe_harbour_address().serialize().expect("serialize");
         let result = decode_value_strict::<SafeHarborAddress>(&bytes[..bytes.len() - 1]);
         assert!(matches!(result, Err(RowError::Value(_))));
+    }
+
+    #[test]
+    fn only_operator_local_tables_have_no_protocol_projection() {
+        let local: Vec<_> = TABLES
+            .iter()
+            .filter(|table| table.protocol_projection.is_none())
+            .map(|table| table.subspace)
+            .collect();
+        assert_eq!(
+            local,
+            [
+                SubSpaceId::Signatures,
+                SubSpaceId::ClaimFundingReservations,
+                SubSpaceId::StakeFundingReservations,
+                SubSpaceId::FulfillmentFunds,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_whole_row_projects_to_its_stored_bytes_once_strictly_decoded() {
+        let mut bytes = safe_harbour_address().serialize().expect("serialize");
+        assert_eq!(
+            project_whole_row::<SafeHarbourRowSpec>(&bytes),
+            Ok(bytes.clone())
+        );
+
+        bytes.push(0xff);
+        assert!(matches!(
+            project_whole_row::<SafeHarbourRowSpec>(&bytes),
+            Err(RowError::ValueNotCanonical { .. })
+        ));
     }
 
     #[test]
