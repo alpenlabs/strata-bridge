@@ -13,24 +13,25 @@ use crate::{
     graph::{
         duties::GraphDuty,
         errors::GSMError,
-        events::{CounterProofConfirmedEvent, GraphEvent},
-        machine::GraphSM,
+        events::{CounterProofConfirmedEvent, GraphEvent, NewBlockEvent},
+        machine::{GraphSM, generate_game_graph},
         state::{CounterproofData, GraphState},
         tests::{
             GraphInvalidTransition, GraphTransition, LATER_BLOCK_HEIGHT, TEST_NONPOV_IDX,
-            TEST_POV_IDX, TestGraphTxKind, create_nonpov_sm, create_sm, dummy_proof_receipt,
-            expected_bridge_proof_duty_at, get_state,
+            TEST_POV_IDX, create_nonpov_sm, create_sm, dummy_proof_receipt,
+            expected_bridge_proof_duty_at, get_state, mock_game_signatures,
             mock_states::{
                 TEST_BRIDGE_PROOF_TX, TEST_FULFILLMENT_TXID, TEST_GRAPH_SUMMARY,
-                all_state_variants, bridge_proof_posted_state, contested_state,
-                contested_state_with_heights, with_last_bridge_proof_attempt,
+                all_state_variants, bridge_proof_posted_state, bridge_proof_posted_state_with,
+                contested_state, contested_state_with_heights, with_last_bridge_proof_attempt,
             },
             test_completed_signatures, test_counterproof_tx, test_deposit_params,
-            test_graph_invalid_transition, test_graph_invalid_transition_with, test_graph_sm_cfg,
-            test_graph_sm_cfg_with_delay, test_graph_sm_ctx, test_graph_transition, with_cfg,
+            test_graph_invalid_transition, test_graph_sm_cfg, test_graph_sm_cfg_with_delay,
+            test_graph_sm_ctx, test_graph_transition, with_cfg,
         },
         watchtower::watchtower_slot_for_operator,
     },
+    state_machine::StateMachine,
     testing::test_transition,
 };
 
@@ -463,54 +464,103 @@ fn event_invalid() {
     }
 }
 
-/// POV operator: a counterproof with the right txid but a witness of the wrong
-/// shape is rejected before any duty is emitted.
-#[test]
-fn event_rejected_invalid_counterproof_witness() {
-    // Empty-witness tx — same txid as `test_counterproof_tx()` (witness is excluded
-    // from txid), so it passes the txid lookup but fails the witness-shape check.
-    let bad_witness_tx = TestGraphTxKind::Counterproof.into();
+// ===== Witnesses Without NACK Material =====
 
-    test_graph_invalid_transition(GraphInvalidTransition {
-        from_state: contested_state(),
-        event: GraphEvent::CounterProofConfirmed(CounterProofConfirmedEvent {
-            counterproof_block_height: COUNTERPROOF_BLOCK_HEIGHT,
-            tx: bad_witness_tx,
-            counterprover_idx: TEST_NONPOV_IDX,
-        }),
-        expected_error: |e| matches!(e, GSMError::Rejected { .. }),
-    });
+/// Witness that keeps the counterproof txid but does not decode into default-sighash signatures:
+/// one per-byte signature carries an explicit `SIGHASH_ALL` byte, which only the holder of the
+/// operator key can produce.
+fn explicit_sighash_witness() -> Witness {
+    let mut witness = test_counterproof_tx().input[0].witness.to_vec();
+    witness[0].push(0x01);
+    Witness::from_slice(&witness)
 }
 
-/// Non-POV operators reject malformed signature encodings instead of panicking while
-/// persisting the counterproof data.
+/// Both the graph owner and a watchtower record a confirmed counterproof whose witness yields no
+/// NACK material, and the graph owner emits no NACK for it.
 #[test]
-fn event_rejected_malformed_counterproof_signature_nonpov() {
-    let mut tx = test_counterproof_tx();
-    let expected_txid = tx.compute_txid();
-    let mut witness = tx.input[0].witness.to_vec();
-    witness[0] = vec![0; 32];
-    tx.input[0].witness = Witness::from_slice(&witness);
-    assert_eq!(tx.compute_txid(), expected_txid);
+fn event_accepted_without_decodable_signatures() {
+    let create_sms: [fn(GraphState) -> GraphSM; 2] = [create_sm, create_nonpov_sm];
 
-    test_graph_invalid_transition_with(
-        create_nonpov_sm,
-        GraphInvalidTransition {
-            from_state: contested_state(),
-            event: GraphEvent::CounterProofConfirmed(CounterProofConfirmedEvent {
-                counterproof_block_height: COUNTERPROOF_BLOCK_HEIGHT,
-                tx,
-                counterprover_idx: TEST_NONPOV_IDX,
-            }),
-            expected_error: |e| {
-                matches!(
-                    e,
-                    GSMError::Rejected { reason, .. }
-                        if reason.contains("counterproof witness signature")
-                )
+    for witness in [explicit_sighash_witness(), Witness::new()] {
+        let mut event = counterproof_event(TEST_NONPOV_IDX);
+        event.tx.input[0].witness = witness;
+        assert_eq!(
+            event.tx.compute_txid(),
+            test_counterproof_tx().compute_txid()
+        );
+
+        let expected_counterproofs = BTreeMap::from([(
+            event.counterprover_idx,
+            CounterproofData {
+                txid: event.tx.compute_txid(),
+                conf_height: event.counterproof_block_height,
+                completed_signatures: None,
             },
-        },
-    );
+        )]);
+
+        for create_sm in create_sms {
+            test_transition::<GraphSM, _, _, _, _, _, _, _>(
+                create_sm,
+                get_state,
+                (),
+                GraphTransition {
+                    from_state: bridge_proof_posted_state(),
+                    event: GraphEvent::CounterProofConfirmed(event.clone()),
+                    expected_state: GraphState::CounterProofPosted {
+                        last_block_height: LATER_BLOCK_HEIGHT,
+                        graph_data: test_deposit_params(),
+                        graph_summary: TEST_GRAPH_SUMMARY.clone(),
+                        signatures: vec![],
+                        fulfillment_txid: Some(*TEST_FULFILLMENT_TXID),
+                        contest_block_height: LATER_BLOCK_HEIGHT,
+                        last_bridge_proof_attempt_height: None,
+                        refuted_bridge_proof: Some((
+                            TEST_BRIDGE_PROOF_TX.clone(),
+                            dummy_proof_receipt(),
+                        )),
+                        counterproofs_and_confs: expected_counterproofs.clone(),
+                        counterproof_nacks: BTreeMap::new(),
+                        stake_spent: None,
+                        payout_connector_spent: None,
+                    },
+                    expected_duties: vec![],
+                    expected_signals: vec![],
+                },
+            );
+        }
+    }
+}
+
+/// The watchtower ACKs its confirmed counterproof once the NACK window has passed, even when the
+/// witness yields no NACK material.
+#[test]
+fn watchtower_acks_counterproof_without_decodable_signatures() {
+    let cfg = test_graph_sm_cfg();
+    let game = generate_game_graph(&cfg, &test_graph_sm_ctx(), &test_deposit_params())
+        .expect("game graph is valid");
+    let mut sm = create_nonpov_sm(bridge_proof_posted_state_with(
+        LATER_BLOCK_HEIGHT,
+        mock_game_signatures(&game),
+    ));
+
+    let mut event = counterproof_event(TEST_NONPOV_IDX);
+    event.tx.input[0].witness = explicit_sighash_witness();
+    event.counterproof_block_height = LATER_BLOCK_HEIGHT + 1;
+    let recorded = sm
+        .process_event((), event.clone().into())
+        .expect("a confirmed counterproof is accepted");
+    assert!(recorded.duties.is_empty());
+
+    let block_height = event.counterproof_block_height
+        + u64::from(cfg.game_graph_params.nack_timelock.value())
+        + 1;
+    let matured = sm
+        .process_event((), NewBlockEvent { block_height }.into())
+        .expect("a new block is accepted");
+    assert!(matches!(
+        matured.duties.as_slice(),
+        [GraphDuty::PublishCounterProofAck { .. }]
+    ));
 }
 
 /// The stored encoding round-trips a counterproof with and without NACK material.
