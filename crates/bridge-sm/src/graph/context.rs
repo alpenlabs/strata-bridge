@@ -344,7 +344,9 @@ mod tests {
         let ctx = test_graph_sm_ctx();
         let cfg = (*test_graph_sm_cfg()).clone();
         let deposit_params = test_deposit_params();
-        let before = generate_game_graph(&cfg, &ctx, &deposit_params).summarize();
+        let before = generate_game_graph(&cfg, &ctx, &deposit_params)
+            .expect("game graph is valid")
+            .summarize();
 
         let mut descs = cfg.payout_descs.clone();
         let next_idx = descs.keys().max().expect("registered operators") + 1;
@@ -353,7 +355,9 @@ mod tests {
             payout_descs: descs,
             ..cfg
         };
-        let after = generate_game_graph(&extended, &ctx, &deposit_params).summarize();
+        let after = generate_game_graph(&extended, &ctx, &deposit_params)
+            .expect("game graph is valid")
+            .summarize();
 
         assert_eq!(
             before, after,
@@ -397,7 +401,8 @@ mod tests {
                 protocol: cfg.game_graph_params,
                 setup: ctx.generate_setup_params(&cfg, &deposit),
                 deposit,
-            });
+            })
+            .expect("game graph is valid");
 
             let value = ctx.claim_funding_value(&cfg);
 

@@ -16,6 +16,7 @@ use bitcoin::{opcodes, relative, script, Amount, Network, ScriptBuf, Sequence};
 use secp256k1::{schnorr, Scalar, XOnlyPublicKey, SECP256K1};
 use serde::{Deserialize, Serialize};
 use strata_crypto::keys::constants::UNSPENDABLE_PUBLIC_KEY;
+use thiserror::Error;
 
 use crate::{Connector, TaprootWitness};
 
@@ -159,8 +160,26 @@ impl_timelocked_connector! {
     pub struct ContestProofConnector;
 }
 
+/// Error that can occur when creating a [`ContestProofConnector`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum ContestProofConnectorError {
+    /// The operator key cannot be tweaked with the game index.
+    #[error("operator key {operator_pubkey} cannot be tweaked with game index {game_index}")]
+    InvalidOperatorKeyTweak {
+        /// The operator key.
+        operator_pubkey: XOnlyPublicKey,
+        /// The game index.
+        game_index: NonZero<u32>,
+    },
+}
+
 impl ContestProofConnector {
     /// Creates a connector.
+    ///
+    /// # Errors
+    ///
+    /// This method fails if the operator key is the negation of the game index tweak point, so
+    /// that the tweaked key is the point at infinity.
     ///
     /// # Panics
     ///
@@ -172,14 +191,14 @@ impl ContestProofConnector {
         game_index: NonZero<u32>,
         proof_timelock: relative::Height,
         surcharge: Amount,
-    ) -> Self {
+    ) -> Result<Self, ContestProofConnectorError> {
         let operator_key_tweak = Self::operator_key_tweak(game_index);
-        // This can only fail if the private key of operator_pubkey equals
-        // (curve_order - game_index), which is cryptographically impossible
-        // for honestly-generated keys.
         let internal_key = operator_pubkey
             .add_tweak(SECP256K1, &operator_key_tweak)
-            .expect("tweak is valid")
+            .map_err(|_| ContestProofConnectorError::InvalidOperatorKeyTweak {
+                operator_pubkey,
+                game_index,
+            })?
             .0;
 
         let mut inner = TimelockedConnector {
@@ -190,7 +209,7 @@ impl ContestProofConnector {
             value: Amount::ZERO,
         };
         inner.value = inner.script_pubkey().minimal_non_dust() + surcharge;
-        Self(inner)
+        Ok(Self(inner))
     }
 
     /// Computes the tap tweak for the operator key.
@@ -450,5 +469,35 @@ mod tests {
     #[test]
     fn timeout_spend() {
         TimelockedNOfNSigner::assert_connector_is_spendable(TimelockedSpendPath::Timeout);
+    }
+
+    #[test]
+    fn contest_proof_rejects_operator_key_that_cancels_the_tweak() {
+        let n_of_n_pubkey = generate_keypair().x_only_public_key().0;
+        // x-only encoding of -6G, which the tweak for game index 6 maps to infinity.
+        let operator_pubkey: XOnlyPublicKey =
+            "fff97bd5755eeea420453a14355235d382f6472f8568a18b2f057a1460297556"
+                .parse()
+                .expect("valid x-only key");
+        let connector = |game_index: u32| {
+            ContestProofConnector::new(
+                Network::Regtest,
+                n_of_n_pubkey,
+                operator_pubkey,
+                NonZero::new(game_index).expect("non-zero"),
+                TIMELOCK,
+                Amount::ZERO,
+            )
+        };
+
+        assert_eq!(
+            connector(6),
+            Err(ContestProofConnectorError::InvalidOperatorKeyTweak {
+                operator_pubkey,
+                game_index: NonZero::new(6).expect("non-zero"),
+            })
+        );
+        assert!(connector(5).is_ok());
+        assert!(connector(7).is_ok());
     }
 }

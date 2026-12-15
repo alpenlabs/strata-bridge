@@ -9,7 +9,7 @@ use crate::graph::{
     duties::{GraphDuty, NagDuty},
     errors::{GSMError, GSMResult},
     events::{GraphEvent, NagReceivedEvent},
-    machine::{GSMOutput, GraphSM, generate_game_graph},
+    machine::{GSMOutput, GraphSM, regenerate_game_graph},
     state::GraphState,
 };
 
@@ -230,7 +230,7 @@ impl GraphSM {
         cfg: &GraphSMCfg,
         graph_data: &strata_bridge_tx_graph::game_graph::DepositParams,
     ) -> GraphDuty {
-        let game_graph = generate_game_graph(cfg, self.context(), graph_data);
+        let game_graph = regenerate_game_graph(cfg, self.context(), graph_data);
         let graph_inpoints = game_graph.musig_inpoints().pack();
         let (graph_tweaks, sighashes): (Vec<TaprootTweak>, Vec<Message>) = game_graph
             .musig_signing_info()
@@ -261,7 +261,7 @@ impl GraphSM {
         graph_data: &strata_bridge_tx_graph::game_graph::DepositParams,
         agg_nonces: Vec<AggNonce>,
     ) -> GraphDuty {
-        let game_graph = generate_game_graph(cfg, self.context(), graph_data);
+        let game_graph = regenerate_game_graph(cfg, self.context(), graph_data);
         let graph_inpoints = game_graph.musig_inpoints().pack();
         let claim_txid = game_graph.claim.as_ref().compute_txid();
         let (graph_tweaks, sighashes): (Vec<TaprootTweak>, Vec<Message>) = game_graph

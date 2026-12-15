@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use bitcoin::Transaction;
 use strata_bridge_tx_graph::{
-    game_graph::{DepositParams, GameConnectors, GameGraphSummary},
+    game_graph::{DepositParams, GameGraphSummary},
     transactions::prelude::{CounterproofNackData, CounterproofNackTx},
 };
 use strata_mosaic_client_api::types::{COUNTERPROOF_N_DATA, CompletedSignatures, Signature};
@@ -13,7 +13,7 @@ use crate::graph::{
     duties::GraphDuty,
     errors::{GSMError, GSMResult},
     events::CounterProofConfirmedEvent,
-    machine::{GSMOutput, GraphSM},
+    machine::{GSMOutput, GraphSM, regenerate_game_connectors},
     state::{CounterproofData, GraphState},
 };
 
@@ -222,9 +222,7 @@ impl GraphSM {
 
         let pov_idx = self.context().operator_table().pov_idx();
         let duties = if self.context().operator_idx() == pov_idx {
-            let setup_params = self.context().generate_setup_params(cfg, graph_data);
-            let connectors =
-                GameConnectors::new(graph_data.game_index, &cfg.game_graph_params, &setup_params);
+            let connectors = regenerate_game_connectors(cfg, self.context(), graph_data);
 
             let counterproof_connector =
                 connectors

@@ -32,5 +32,5 @@ pub(crate) fn build_game_graph(
         deposit: graph_data.deposit,
     };
 
-    Ok(GameGraph::new(game_data))
+    Ok(GameGraph::new(game_data)?)
 }

@@ -511,6 +511,7 @@ mod tests {
             relative::Height::from_height(10),
             Amount::from_sat(374),
         )
+        .expect("operator key tweak is valid")
     }
 
     fn proof_tx() -> BridgeProofTx {

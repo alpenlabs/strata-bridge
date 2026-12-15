@@ -7,7 +7,7 @@ use musig2::secp256k1::schnorr::Signature;
 use serde::{Deserialize, Serialize};
 use strata_bridge_primitives::types::BitcoinBlockHeight;
 use strata_bridge_tx_graph::{
-    game_graph::{DepositParams, GameConnectors, GameData, GameGraph},
+    game_graph::{DepositParams, GameConnectors, GameData, GameGraph, GameGraphError},
     musig_functor::GameFunctor,
 };
 use zkaleido::ProofReceipt;
@@ -272,9 +272,7 @@ pub(super) fn bridge_proof_duty(
     contest_txid: Txid,
     anchor_height: BitcoinBlockHeight,
 ) -> GraphDuty {
-    let setup_params = ctx.generate_setup_params(cfg, graph_data);
-    let connectors =
-        GameConnectors::new(graph_data.game_index, &cfg.game_graph_params, &setup_params);
+    let connectors = regenerate_game_connectors(cfg, ctx, graph_data);
 
     GraphDuty::GenerateAndPublishBridgeProof {
         graph_idx: ctx.graph_idx(),
@@ -287,11 +285,15 @@ pub(super) fn bridge_proof_duty(
 }
 
 /// Generates the [`GameGraph`] from the [`GraphSM`] config and deposit params.
+///
+/// # Errors
+///
+/// This function fails if the graph cannot be constructed from the given parameters.
 pub fn generate_game_graph(
     cfg: &GraphSMCfg,
     ctx: &GraphSMCtx,
     deposit_params: &DepositParams,
-) -> GameGraph {
+) -> Result<GameGraph, GameGraphError> {
     let setup_params = ctx.generate_setup_params(cfg, deposit_params);
     let protocol_params = cfg.game_graph_params;
     let graph_data = GameData {
@@ -300,22 +302,56 @@ pub fn generate_game_graph(
         deposit: deposit_params.clone(),
     };
 
-    let (game_graph, _) = GameGraph::new(graph_data);
-    game_graph
+    let (game_graph, _) = GameGraph::new(graph_data)?;
+    Ok(game_graph)
+}
+
+/// Regenerates the [`GameGraph`] from graph data that is held in a [`GraphState`].
+///
+/// # Panics
+///
+/// This function panics if the graph cannot be constructed. The state machine only stores graph
+/// data after [`generate_game_graph`] has succeeded on it for the same config and context.
+pub(crate) fn regenerate_game_graph(
+    cfg: &GraphSMCfg,
+    ctx: &GraphSMCtx,
+    graph_data: &DepositParams,
+) -> GameGraph {
+    generate_game_graph(cfg, ctx, graph_data).expect("stored graph data yields a valid game graph")
+}
+
+/// Regenerates the [`GameConnectors`] from graph data that is held in a [`GraphState`].
+///
+/// # Panics
+///
+/// This function panics under the same condition as [`regenerate_game_graph`].
+pub(crate) fn regenerate_game_connectors(
+    cfg: &GraphSMCfg,
+    ctx: &GraphSMCtx,
+    graph_data: &DepositParams,
+) -> GameConnectors {
+    let setup_params = ctx.generate_setup_params(cfg, graph_data);
+    GameConnectors::new(graph_data.game_index, &cfg.game_graph_params, &setup_params)
+        .expect("stored graph data yields valid game connectors")
 }
 
 /// Generates the [`GameGraph`] and unpacks the corresponding [`GameFunctor`] signatures.
 ///
-/// This is a convenience wrapper that combines [`generate_game_graph`] with
+/// This is a convenience wrapper that combines [`regenerate_game_graph`] with
 /// [`GameFunctor::unpack`] to avoid repeating the same two-step pattern across
 /// multiple state transition handlers.
+///
+/// # Panics
+///
+/// This function panics under the same condition as [`regenerate_game_graph`], or if the number
+/// of signatures is inconsistent with the number of watchtowers.
 pub(crate) fn unpack_game(
     cfg: &GraphSMCfg,
     ctx: &GraphSMCtx,
     deposit_params: &DepositParams,
     signatures: &[Signature],
 ) -> (GameGraph, GameFunctor<Signature>) {
-    let game_graph = generate_game_graph(cfg, ctx, deposit_params);
+    let game_graph = regenerate_game_graph(cfg, ctx, deposit_params);
     let sigs = GameFunctor::unpack(signatures.to_vec(), ctx.watchtower_pubkeys().len())
         .expect("Number of signatures is consistent with number of watchtowers");
     (game_graph, sigs)

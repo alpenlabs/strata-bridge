@@ -360,6 +360,11 @@ async fn fetch_counterproof_input(
             relative::Height::from_height(proof_timelock),
             Amount::ZERO,
         )
+        .map_err(|e| {
+            ExecutorError::InvalidTxStructure(format!(
+                "contest proof connector cannot be constructed: {e}"
+            ))
+        })?
         .output_key(),
     );
 

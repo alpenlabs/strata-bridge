@@ -77,7 +77,8 @@ fn watchtower_emits_potential_counterproof_when_proof_valid() {
     let cfg = test_graph_sm_cfg();
     let event = bridge_proof_event();
     let sm = create_nonpov_sm(contested_state());
-    let game_graph = generate_game_graph(&cfg, sm.context(), &test_deposit_params());
+    let game_graph = generate_game_graph(&cfg, sm.context(), &test_deposit_params())
+        .expect("game graph is valid");
     let signatures = mock_game_signatures(&game_graph);
     let expected_duty = expected_potential_counterproof_duty(
         &cfg,
@@ -119,7 +120,8 @@ fn watchtower_emits_potential_counterproof_even_when_proof_invalid() {
     let cfg = cfg_with_reject_predicate();
     let event = bridge_proof_event();
     let sm = create_nonpov_sm(contested_state());
-    let game_graph = generate_game_graph(&cfg, sm.context(), &test_deposit_params());
+    let game_graph = generate_game_graph(&cfg, sm.context(), &test_deposit_params())
+        .expect("game graph is valid");
     let signatures = mock_game_signatures(&game_graph);
     let expected_duty = expected_potential_counterproof_duty(
         &cfg,
@@ -165,7 +167,8 @@ fn accepts_bridge_proof_posted_after_counterproof() {
     let event = bridge_proof_event();
     let event_tx = event.tx.clone();
     let sm = create_nonpov_sm(counter_proof_posted_without_refuted_proof_state());
-    let game_graph = generate_game_graph(&cfg, sm.context(), &test_deposit_params());
+    let game_graph = generate_game_graph(&cfg, sm.context(), &test_deposit_params())
+        .expect("game graph is valid");
     let signatures = mock_game_signatures(&game_graph);
     let expected_duty = expected_potential_counterproof_duty(
         &cfg,
@@ -210,7 +213,8 @@ fn watchtower_emits_potential_counterproof_on_late_proof_even_when_invalid() {
     let cfg = cfg_with_reject_predicate();
     let event = bridge_proof_event();
     let sm = create_nonpov_sm(counter_proof_posted_without_refuted_proof_state());
-    let game_graph = generate_game_graph(&cfg, sm.context(), &test_deposit_params());
+    let game_graph = generate_game_graph(&cfg, sm.context(), &test_deposit_params())
+        .expect("game graph is valid");
     let signatures = mock_game_signatures(&game_graph);
     let expected_duty = expected_potential_counterproof_duty(
         &cfg,

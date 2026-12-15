@@ -627,7 +627,7 @@ mod tests {
         // schnorr witness to the single input and measure.
         let signer = TestSigner::generate(N_WATCHTOWERS);
         let game = test_game_data(&signer, N_WATCHTOWERS as u32, N_DATA);
-        let (graph, _) = GameGraph::new(game);
+        let (graph, _) = GameGraph::new(game).expect("game graph is valid");
         let tx = graph.claim.as_ref().clone();
         pin(vsize_with_keyspend_witnesses(tx), CLAIM_VSIZE, "claim");
     }
@@ -635,7 +635,8 @@ mod tests {
     #[test]
     fn pin_uncontested_payout_vsize() {
         let signer = TestSigner::generate(N_WATCHTOWERS);
-        let (graph, _) = GameGraph::new(test_game_data(&signer, N_WATCHTOWERS as u32, N_DATA));
+        let (graph, _) = GameGraph::new(test_game_data(&signer, N_WATCHTOWERS as u32, N_DATA))
+            .expect("game graph is valid");
         let signed =
             graph
                 .uncontested_payout
@@ -656,7 +657,8 @@ mod tests {
     fn pin_contest_vsize() {
         for n_watchtowers in [1u32, 2, 3, 4, 5, 8, 10] {
             let signer = TestSigner::generate(n_watchtowers as usize);
-            let (graph, _) = GameGraph::new(test_game_data(&signer, n_watchtowers, N_DATA));
+            let (graph, _) = GameGraph::new(test_game_data(&signer, n_watchtowers, N_DATA))
+                .expect("game graph is valid");
             let predicted = contest_vsize(n_watchtowers);
             for watchtower_index in 0..n_watchtowers {
                 let signed =
@@ -694,7 +696,8 @@ mod tests {
     #[test]
     fn pin_bridge_proof_timeout_vsize() {
         let signer = TestSigner::generate(N_WATCHTOWERS);
-        let (graph, _) = GameGraph::new(test_game_data(&signer, N_WATCHTOWERS as u32, N_DATA));
+        let (graph, _) = GameGraph::new(test_game_data(&signer, N_WATCHTOWERS as u32, N_DATA))
+            .expect("game graph is valid");
         let signed = graph
             .bridge_proof_timeout
             .finalize([dummy_sig(), dummy_sig()]);
@@ -714,7 +717,8 @@ mod tests {
         for n_data in [1, 62, 63, 64, N_DATA.get()] {
             let n_data = NonZero::new(n_data).unwrap();
             let signer = TestSigner::generate(N_WATCHTOWERS);
-            let (graph, _) = GameGraph::new(test_game_data(&signer, N_WATCHTOWERS as u32, n_data));
+            let (graph, _) = GameGraph::new(test_game_data(&signer, N_WATCHTOWERS as u32, n_data))
+                .expect("game graph is valid");
             let cf = graph.counterproofs[0].counterproof.clone();
             let witness = ContestCounterproofWitness {
                 n_of_n_signature: dummy_sig(),
@@ -732,7 +736,8 @@ mod tests {
     #[test]
     fn pin_counterproof_ack_vsize() {
         let signer = TestSigner::generate(N_WATCHTOWERS);
-        let (graph, _) = GameGraph::new(test_game_data(&signer, N_WATCHTOWERS as u32, N_DATA));
+        let (graph, _) = GameGraph::new(test_game_data(&signer, N_WATCHTOWERS as u32, N_DATA))
+            .expect("game graph is valid");
         let signed = graph.counterproofs[0]
             .counterproof_ack
             .clone()
@@ -747,7 +752,8 @@ mod tests {
     #[test]
     fn pin_contested_payout_vsize() {
         let signer = TestSigner::generate(N_WATCHTOWERS);
-        let (graph, _) = GameGraph::new(test_game_data(&signer, N_WATCHTOWERS as u32, N_DATA));
+        let (graph, _) = GameGraph::new(test_game_data(&signer, N_WATCHTOWERS as u32, N_DATA))
+            .expect("game graph is valid");
         let signed = graph.contested_payout.finalize([
             dummy_sig(),
             dummy_sig(),
@@ -768,7 +774,8 @@ mod tests {
     fn pin_slash_vsize() {
         for n_watchtowers in [1u32, 5, 10] {
             let signer = TestSigner::generate(n_watchtowers as usize);
-            let (graph, _) = GameGraph::new(test_game_data(&signer, n_watchtowers, N_DATA));
+            let (graph, _) = GameGraph::new(test_game_data(&signer, n_watchtowers, N_DATA))
+                .expect("game graph is valid");
             let signed = graph.slash.finalize([dummy_sig(), dummy_sig()]);
             pin(
                 signed.weight().to_vbytes_ceil(),
@@ -889,7 +896,8 @@ mod tests {
         // P2TR operator-wallet output (no wallet-funded extra input). Build that shape.
         let signer = TestSigner::generate(N_WATCHTOWERS);
         let (graph, connectors) =
-            GameGraph::new(test_game_data(&signer, N_WATCHTOWERS as u32, N_DATA));
+            GameGraph::new(test_game_data(&signer, N_WATCHTOWERS as u32, N_DATA))
+                .expect("game graph is valid");
         let mut nack = CounterproofNackTx::new(
             CounterproofNackData {
                 counterproof_txid: graph.counterproofs[0].counterproof.as_ref().compute_txid(),

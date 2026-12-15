@@ -106,6 +106,7 @@ fn process_counterproof_inner(zkvm: &impl ZkVmEnv, genesis: &BridgeCounterproofG
         proof_timelock,
         Amount::ZERO,
     )
+    .expect("invalid counterproof: contest-proof connector: operator key tweak is invalid")
     .output_key()
     .to_x_only_public_key();
 
@@ -344,6 +345,7 @@ mod tests {
             PROOF_TIMELOCK,
             Amount::ZERO,
         )
+        .expect("operator key tweak is valid")
     });
     static PREVOUTS: LazyLock<[TxOut; 1]> = LazyLock::new(|| [CONTEST_PROOF_CONNECTOR.tx_out()]);
     static BRIDGE_PROOF_CLAIM_UNLOCK: LazyLock<OperatorClaimUnlockV1> =
