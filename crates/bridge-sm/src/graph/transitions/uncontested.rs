@@ -33,6 +33,10 @@ impl GraphSM {
     /// [`GraphState::AdaptorsVerified`] and emits [`GraphDuty::PublishGraphNonces`].
     /// Otherwise, transitions to [`GraphState::GraphGenerated`] and emits
     /// [`GraphDuty::VerifyAdaptors`].
+    ///
+    /// Rejected while the graph waits for this node's participation decision, so the node does
+    /// not verify or sign a graph of a deposit it has not taken part in. Peers send the data
+    /// again when this node asks for it after taking part.
     pub(crate) fn process_graph_data(
         &mut self,
         cfg: Arc<GraphSMCfg>,
@@ -69,6 +73,14 @@ impl GraphSM {
         }
 
         match self.state() {
+            GraphState::Created {
+                awaiting_participation: true,
+                ..
+            } => Err(GSMError::rejected(
+                self.state().clone(),
+                graph_data_event.into(),
+                "graph data rejected: this node has not decided yet whether to take part",
+            )),
             GraphState::Created {
                 last_block_height, ..
             } => {

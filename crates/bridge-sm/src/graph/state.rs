@@ -112,7 +112,8 @@ pub enum GraphState {
         /// Whether this node is still waiting for its decision to take part in the deposit.
         ///
         /// While it waits, the graph owner neither produces its graph data nor answers requests
-        /// for it. [`ParticipationAccepted`](crate::signals::DepositToGraph::ParticipationAccepted)
+        /// for it, and no graph asks peers for their graph data or accepts it.
+        /// [`ParticipationAccepted`](crate::signals::DepositToGraph::ParticipationAccepted)
         /// ends the wait.
         awaiting_participation: bool,
     },

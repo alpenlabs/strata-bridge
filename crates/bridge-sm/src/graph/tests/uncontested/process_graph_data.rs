@@ -141,6 +141,30 @@ mod tests {
     }
 
     #[test]
+    fn test_process_graph_data_rejected_while_awaiting_participation() {
+        let state = GraphState::Created {
+            last_block_height: INITIAL_BLOCK_HEIGHT,
+            awaiting_participation: true,
+        };
+
+        for create in [create_sm, create_nonpov_sm] {
+            test_graph_invalid_transition_with(
+                create,
+                GraphInvalidTransition {
+                    from_state: state.clone(),
+                    event: GraphEvent::GraphDataProduced(test_graph_data_event()),
+                    expected_error: |e| {
+                        matches!(
+                            e,
+                            GSMError::Rejected { reason, .. } if reason.contains("has not decided yet")
+                        )
+                    },
+                },
+            );
+        }
+    }
+
+    #[test]
     fn test_invalid_process_graph_data_from_withdrawn() {
         // Peer-provided graph data should be rejected once the graph is terminal.
         let state = GraphState::Withdrawn {
