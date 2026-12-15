@@ -431,16 +431,26 @@ mod tests {
     use bitcoin::{
         Amount, OutPoint,
         hashes::{Hash, sha256},
+        secp256k1::{PublicKey, SECP256K1, SecretKey},
     };
-    use strata_bridge_primitives::{covenant::CovenantId, types::GraphIdx};
+    use libp2p_identity::ed25519;
+    use strata_bridge_p2p_types::{GraphData, UnsignedGossipsubMsg, XOnlyPubKey};
+    use strata_bridge_primitives::{
+        covenant::CovenantId,
+        operator_set_schedule::ScheduledOperator,
+        operator_table::OperatorTable,
+        types::{GraphIdx, P2POperatorPubKey},
+    };
     use strata_bridge_sm::{
         deposit::{
             events::{DepositEvent, NewBlockEvent as DepositNewBlock, UserTakeBackEvent},
+            machine::DepositSM,
             state::DepositState,
         },
         graph::{
             context::GraphSMCtx,
             events::{GraphEvent, NewBlockEvent as GraphNewBlock},
+            machine::GraphSM,
             state::{AbortReason, GraphState},
         },
         stake::{
@@ -449,14 +459,18 @@ mod tests {
             state::StakeState,
         },
     };
-    use strata_bridge_test_utils::bitcoin::generate_spending_tx;
+    use strata_bridge_test_utils::bitcoin::{generate_spending_tx, generate_xonly_pubkey};
     use strata_bridge_tx_graph::transactions::prelude::DepositData;
 
     use super::*;
-    use crate::testing::{
-        INITIAL_BLOCK_HEIGHT, N_TEST_OPERATORS, TEST_POV_IDX, random_p2tr_desc,
-        test_deposit_sm_cfg, test_empty_registry, test_graph_sm_cfg, test_operator_table,
-        test_populated_registry,
+    use crate::{
+        events_classifier::offchain::classify_unsigned_gossip,
+        sm_types::OperatorKey,
+        testing::{
+            INITIAL_BLOCK_HEIGHT, N_TEST_OPERATORS, TEST_POV_IDX, random_p2tr_desc,
+            test_deposit_sm_cfg, test_empty_registry, test_graph_sm_cfg, test_operator_table,
+            test_populated_registry,
+        },
     };
 
     // ===== apply_batch basic tests =====
@@ -980,5 +994,136 @@ mod tests {
             assert!(tracker.into_batches().is_empty());
             assert_eq!(registry.num_stakes(), 0);
         }
+    }
+
+    // ===== graph data from an operator key that cancels the game index tweak =====
+
+    /// Applies authenticated graph data from an operator whose covenant key is `-6G` to the graph
+    /// that the operator owns in the given deposit, and returns the resulting graph state and
+    /// the number of emitted duties.
+    fn apply_graph_data_from_operator_with_neg_6g_key(deposit_idx: u32) -> (GraphState, usize) {
+        const OPERATOR: u32 = 1;
+        let secret: SecretKey = "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd036413b"
+            .parse()
+            .expect("valid secret key");
+        let btc_key = PublicKey::from_secret_key(SECP256K1, &secret);
+        let p2p_keypair = ed25519::Keypair::generate();
+        let p2p_key = P2POperatorPubKey::from(p2p_keypair.public().to_bytes().to_vec());
+        // Registration accepts the key.
+        ScheduledOperator::new(
+            OPERATOR,
+            btc_key.x_only_public_key().0,
+            p2p_key.clone(),
+            random_p2tr_desc(),
+            INITIAL_BLOCK_HEIGHT,
+            None,
+        )
+        .expect("the key passes registration");
+
+        let honest = test_operator_table(N_TEST_OPERATORS, TEST_POV_IDX);
+        let entries = honest
+            .operator_idxs()
+            .into_iter()
+            .map(|idx| {
+                if idx == OPERATOR {
+                    (idx, p2p_key.clone(), btc_key)
+                } else {
+                    (
+                        idx,
+                        honest.idx_to_p2p_key(&idx).unwrap().clone(),
+                        honest.idx_to_btc_key(&idx).unwrap(),
+                    )
+                }
+            })
+            .collect();
+        let table = OperatorTable::new(entries, OperatorTable::select_idx(TEST_POV_IDX)).unwrap();
+        let covenant = CovenantId::from_operator_table(&table, INITIAL_BLOCK_HEIGHT).unwrap();
+
+        let mut registry = test_empty_registry();
+        let deposit_cfg = registry.cfg().deposit.clone();
+        let deposit = DepositSM::new(
+            deposit_cfg.clone(),
+            covenant,
+            table.clone(),
+            DepositData {
+                deposit_idx,
+                deposit_request_outpoint: OutPoint::default(),
+                magic_bytes: deposit_cfg.magic_bytes(),
+            },
+            table.pov_btc_key().x_only_public_key().0,
+            deposit_cfg.deposit_amount() + Amount::from_sat(10_000),
+            INITIAL_BLOCK_HEIGHT,
+        );
+        let deposit_outpoint = deposit.context().deposit_outpoint();
+        registry.insert_deposit(deposit_idx, deposit).unwrap();
+
+        let graph_idx = GraphIdx {
+            deposit: deposit_idx,
+            operator: OPERATOR,
+        };
+        let (graph, _) = GraphSM::new(
+            registry.cfg().graph.clone(),
+            GraphSMCtx {
+                covenant,
+                graph_idx,
+                deposit_outpoint,
+                stake_outpoint: OutPoint::default(),
+                unstaking_image: sha256::Hash::all_zeros(),
+                operator_table: table,
+            },
+            INITIAL_BLOCK_HEIGHT,
+        );
+        registry.insert_graph(graph_idx, graph).unwrap();
+
+        let watchtower_keys: Vec<_> = (0..N_TEST_OPERATORS - 1)
+            .map(|_| XOnlyPubKey::from(generate_xonly_pubkey()))
+            .collect();
+        let msg = UnsignedGossipsubMsg::GraphDataExchange {
+            graph_idx,
+            graph_data: GraphData::new(
+                OutPoint::default(),
+                watchtower_keys.clone(),
+                watchtower_keys,
+            ),
+        }
+        .sign_ed25519(&p2p_keypair);
+        assert!(msg.verify());
+        let events =
+            classify_unsigned_gossip(&registry, &OperatorKey::Peer(&msg.key), &msg.unsigned);
+        assert_eq!(events.len(), 1, "graph data must reach the graph SM");
+
+        let mut applicator = Applicator::new(&mut registry, Some(TEST_POV_IDX));
+        applicator
+            .apply_batch(
+                events
+                    .into_iter()
+                    .map(|event| (SMId::Graph(graph_idx), event)),
+            )
+            .expect("graph data from a peer must not fail the batch");
+
+        let state = applicator
+            .registry()
+            .get_graph(&graph_idx)
+            .unwrap()
+            .state()
+            .clone();
+        (state, applicator.finish().duties.len())
+    }
+
+    #[test]
+    fn graph_data_is_rejected_when_operator_key_cancels_the_game_index_tweak() {
+        // Deposit index 5 maps to game index 6, whose tweak sends `-6G` to infinity.
+        let (state, n_duties) = apply_graph_data_from_operator_with_neg_6g_key(5);
+
+        assert!(matches!(state, GraphState::Created { .. }));
+        assert_eq!(n_duties, 0);
+    }
+
+    #[test]
+    fn graph_data_is_accepted_when_operator_key_does_not_cancel_the_game_index_tweak() {
+        let (state, n_duties) = apply_graph_data_from_operator_with_neg_6g_key(4);
+
+        assert!(matches!(state, GraphState::GraphGenerated { .. }));
+        assert_eq!(n_duties, 1);
     }
 }
