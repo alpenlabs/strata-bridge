@@ -28,8 +28,8 @@ use crate::{
 
 /// Fails with [`LayerError::Sealed`] if a migration has sealed the data.
 ///
-/// The read is not a snapshot read, so it conflicts with a concurrent seal: a migration that
-/// seals the data after this read aborts the caller's commit instead of losing it. Every
+/// The read is not a snapshot read, so it conflicts with a concurrent seal: the caller either
+/// commits before the seal, where the migration's later read finds the write, or fails. Every
 /// transaction that mutates node data must call this before it writes.
 pub(super) async fn ensure_unsealed(
     trx: &Transaction,
