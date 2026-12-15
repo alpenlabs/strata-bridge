@@ -21,14 +21,15 @@ use strata_bridge_tx_graph::transactions::prelude::{DepositData, DepositTx};
 
 use crate::{
     deposit::{
-        config::DepositSMCfg,
-        context::DepositSMCtx,
+        config::{DepositProtocolCfg, DepositSMCfg},
+        context::{DepositProtocolCtx, DepositSMCtx},
         duties::DepositDuty,
         errors::{DSMError, DSMResult},
         events::DepositEvent,
         state::DepositState,
     },
     error_policy::soften_peer_event_error,
+    projection::{MachineProjection, ProtocolProjection},
     signals::DepositSignal,
     state_machine::{SMOutput, StateMachine},
 };
@@ -43,6 +44,23 @@ pub struct DepositSM {
     pub cfg: Arc<DepositSMCfg>,
     /// The current state of the Deposit State Machine.
     pub state: DepositState,
+}
+
+impl ProtocolProjection for DepositSM {
+    type View<'a> = MachineProjection<DepositProtocolCtx, DepositProtocolCfg>;
+
+    fn protocol_projection(&self) -> Self::View<'_> {
+        let Self {
+            context,
+            cfg,
+            // How far the machine has progressed differs between operators.
+            state: _,
+        } = self;
+        MachineProjection {
+            context: context.protocol_projection(),
+            cfg: cfg.protocol_projection(),
+        }
+    }
 }
 
 impl StateMachine for DepositSM {

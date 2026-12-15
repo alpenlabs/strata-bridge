@@ -15,14 +15,15 @@ use crate::{
     cross_sm_context::CrossSmContext,
     error_policy::soften_peer_event_error,
     graph::{
-        config::GraphSMCfg,
-        context::GraphSMCtx,
+        config::{GraphProtocolCfg, GraphSMCfg},
+        context::{GraphProtocolCtx, GraphSMCtx},
         duties::GraphDuty,
         errors::{GSMError, GSMResult},
         events::GraphEvent,
         state::GraphState,
         watchtower::watchtower_slot_for_operator,
     },
+    projection::{MachineProjection, ProtocolProjection},
     signals::GraphSignal,
     state_machine::{SMOutput, StateMachine},
 };
@@ -37,6 +38,23 @@ pub struct GraphSM {
     pub cfg: Arc<GraphSMCfg>,
     /// The current state of the Graph State Machine.
     pub state: GraphState,
+}
+
+impl ProtocolProjection for GraphSM {
+    type View<'a> = MachineProjection<GraphProtocolCtx, GraphProtocolCfg<'a>>;
+
+    fn protocol_projection(&self) -> Self::View<'_> {
+        let Self {
+            context,
+            cfg,
+            // How far the machine has progressed differs between operators.
+            state: _,
+        } = self;
+        MachineProjection {
+            context: context.protocol_projection(),
+            cfg: cfg.protocol_projection(),
+        }
+    }
 }
 
 impl StateMachine for GraphSM {

@@ -6,9 +6,11 @@ use bitcoin::OutPoint;
 use serde::{Deserialize, Serialize};
 use strata_bridge_primitives::{
     covenant::CovenantId,
-    operator_table::OperatorTable,
+    operator_table::{OperatorTable, PublicOperatorTable},
     types::{DepositIdx, OperatorIdx},
 };
+
+use crate::projection::ProtocolProjection;
 
 /// Execution context for a single instance of the Deposit State Machine.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -59,5 +61,37 @@ impl DepositSMCtx {
             .into_iter()
             .filter(|idx| *idx != owner)
             .collect()
+    }
+}
+
+/// The protocol-level part of a [`DepositSMCtx`].
+#[derive(Debug, Serialize)]
+pub struct DepositProtocolCtx {
+    covenant: CovenantId,
+    deposit_idx: DepositIdx,
+    deposit_request_outpoint: OutPoint,
+    deposit_outpoint: OutPoint,
+    operator_table: PublicOperatorTable,
+}
+
+impl ProtocolProjection for DepositSMCtx {
+    type View<'a> = DepositProtocolCtx;
+
+    fn protocol_projection(&self) -> Self::View<'_> {
+        let Self {
+            covenant,
+            deposit_idx,
+            deposit_request_outpoint,
+            deposit_outpoint,
+            operator_table,
+        } = self;
+        DepositProtocolCtx {
+            covenant: *covenant,
+            deposit_idx: *deposit_idx,
+            deposit_request_outpoint: *deposit_request_outpoint,
+            deposit_outpoint: *deposit_outpoint,
+            // The table's point of view is this node's own index.
+            operator_table: operator_table.clone().into_public(),
+        }
     }
 }

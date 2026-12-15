@@ -1,7 +1,32 @@
 //! Pinning tests for [`DepositState`]'s persisted encoding.
 #[cfg(test)]
 mod tests {
-    use crate::deposit::{state::DepositState, tests::*};
+    use crate::{
+        deposit::{machine::DepositSM, state::DepositState, tests::*},
+        projection::ProtocolProjection,
+    };
+
+    /// Two operators hold the same deposit under their own index and at different progress.
+    #[test]
+    fn protocol_projection_is_the_same_for_every_operator() {
+        let projection = |sm: &DepositSM| {
+            postcard::to_allocvec(&sm.protocol_projection()).expect("projection must serialize")
+        };
+        let ours = create_sm(DepositState::Deposited {
+            last_block_height: INITIAL_BLOCK_HEIGHT,
+        });
+
+        let mut theirs = create_sm(DepositState::Deposited {
+            last_block_height: LATER_BLOCK_HEIGHT,
+        });
+        theirs.context.operator_table = test_operator_table(N_TEST_OPERATORS, TEST_NONPOV_IDX);
+        assert_ne!(theirs.context, ours.context);
+        assert_eq!(projection(&theirs), projection(&ours));
+
+        let mut another_deposit = ours.clone();
+        another_deposit.context.deposit_idx += 1;
+        assert_ne!(projection(&another_deposit), projection(&ours));
+    }
 
     /// A failure here means the enum was reordered, which needs a database migration rather
     /// than a recompile.

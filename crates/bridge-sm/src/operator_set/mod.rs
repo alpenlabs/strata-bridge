@@ -14,7 +14,7 @@ pub use machine::{OperatorSetEvent, OperatorSetOutput, OperatorSetSignal};
 pub use schedule::MembershipUpdate;
 pub use state::{
     BlockCovenant, ConfirmedExit, ExitKind, MembershipCause, MembershipSnapshot, OperatorSetError,
-    OperatorSetSM,
+    OperatorSetProjection, OperatorSetSM,
 };
 
 #[cfg(test)]

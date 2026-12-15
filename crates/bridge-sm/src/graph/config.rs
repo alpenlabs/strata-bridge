@@ -9,6 +9,8 @@ use strata_bridge_primitives::types::OperatorIdx;
 use strata_bridge_tx_graph::game_graph::{AdminMultisig, ProtocolParams};
 use strata_predicate::PredicateKey;
 
+use crate::projection::ProtocolProjection;
+
 /// Configuration for a graph state machine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GraphSMCfg {
@@ -46,6 +48,44 @@ pub struct GraphSMCfg {
     pub counterproof_delay_blocks: u16,
 }
 
+/// The protocol-level part of a [`GraphSMCfg`].
+#[derive(Debug, Serialize)]
+pub struct GraphProtocolCfg<'a> {
+    game_graph_params: &'a ProtocolParams,
+    operator_fee: Amount,
+    admin: &'a AdminMultisig,
+    payout_descs: &'a BTreeMap<OperatorIdx, Descriptor>,
+    bridge_proof_predicate: &'a PredicateKey,
+    counterproof_predicate: &'a PredicateKey,
+}
+
+impl ProtocolProjection for GraphSMCfg {
+    type View<'a> = GraphProtocolCfg<'a>;
+
+    fn protocol_projection(&self) -> Self::View<'_> {
+        let Self {
+            game_graph_params,
+            operator_fee,
+            admin,
+            payout_descs,
+            bridge_proof_predicate,
+            counterproof_predicate,
+            // Each operator sets its own proof pacing.
+            proof_delay_blocks: _,
+            proof_retry_blocks: _,
+            counterproof_delay_blocks: _,
+        } = self;
+        GraphProtocolCfg {
+            game_graph_params,
+            operator_fee: *operator_fee,
+            admin,
+            payout_descs,
+            bridge_proof_predicate,
+            counterproof_predicate,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::num::NonZero;
@@ -60,13 +100,8 @@ mod tests {
 
     use super::*;
 
-    /// `Network`, `MagicBytes`, `PredicateKey` and `Descriptor` all serialize differently depending
-    /// on `is_human_readable`, and this config is persisted with postcard (non-human-readable). An
-    /// upstream bump that switched any of them to a string-only impl would otherwise only surface
-    /// when a node failed to recover its state machines.
-    #[test]
-    fn postcard_roundtrip() {
-        let cfg = GraphSMCfg {
+    fn test_cfg() -> GraphSMCfg {
+        GraphSMCfg {
             game_graph_params: ProtocolParams {
                 network: Network::Regtest,
                 magic_bytes: TEST_MAGIC_BYTES.into(),
@@ -90,7 +125,39 @@ mod tests {
             proof_delay_blocks: 2,
             proof_retry_blocks: NonZeroU16::new(6).unwrap(),
             counterproof_delay_blocks: 3,
+        }
+    }
+
+    fn projection(cfg: &GraphSMCfg) -> Vec<u8> {
+        postcard::to_allocvec(&cfg.protocol_projection()).expect("projection must serialize")
+    }
+
+    #[test]
+    fn protocol_projection_leaves_out_proof_pacing() {
+        let cfg = test_cfg();
+
+        let other_pacing = GraphSMCfg {
+            proof_delay_blocks: cfg.proof_delay_blocks + 1,
+            proof_retry_blocks: cfg.proof_retry_blocks.saturating_add(1),
+            counterproof_delay_blocks: cfg.counterproof_delay_blocks + 1,
+            ..cfg.clone()
         };
+        assert_eq!(projection(&other_pacing), projection(&cfg));
+
+        let other_fee = GraphSMCfg {
+            operator_fee: cfg.operator_fee + Amount::from_sat(1),
+            ..cfg.clone()
+        };
+        assert_ne!(projection(&other_fee), projection(&cfg));
+    }
+
+    /// `Network`, `MagicBytes`, `PredicateKey` and `Descriptor` all serialize differently depending
+    /// on `is_human_readable`, and this config is persisted with postcard (non-human-readable). An
+    /// upstream bump that switched any of them to a string-only impl would otherwise only surface
+    /// when a node failed to recover its state machines.
+    #[test]
+    fn postcard_roundtrip() {
+        let cfg = test_cfg();
 
         let bytes = postcard::to_allocvec(&cfg).expect("config must serialize");
         let decoded: GraphSMCfg = postcard::from_bytes(&bytes).expect("config must deserialize");

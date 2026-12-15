@@ -10,7 +10,7 @@ use strata_bridge_connectors::{
 };
 use strata_bridge_primitives::{
     covenant::{CovenantId, StakeKey},
-    operator_table::OperatorTable,
+    operator_table::{OperatorTable, PublicOperatorTable},
     types::{DepositIdx, GraphIdx, OperatorIdx},
 };
 use strata_bridge_tx_graph::{
@@ -19,7 +19,7 @@ use strata_bridge_tx_graph::{
     transactions::claim::ClaimTx,
 };
 
-use crate::graph::config::GraphSMCfg;
+use crate::{graph::config::GraphSMCfg, projection::ProtocolProjection};
 
 /// Execution context for a single instance of the Graph State Machine.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -226,6 +226,41 @@ impl GraphSMCtx {
             .filter(|key| key.x_only_public_key().0 != owner_pubkey)
             .map(|key| key.x_only_public_key().0)
             .collect()
+    }
+}
+
+/// The protocol-level part of a [`GraphSMCtx`].
+#[derive(Debug, Serialize)]
+pub struct GraphProtocolCtx {
+    covenant: CovenantId,
+    graph_idx: GraphIdx,
+    deposit_outpoint: OutPoint,
+    stake_outpoint: OutPoint,
+    unstaking_image: sha256::Hash,
+    operator_table: PublicOperatorTable,
+}
+
+impl ProtocolProjection for GraphSMCtx {
+    type View<'a> = GraphProtocolCtx;
+
+    fn protocol_projection(&self) -> Self::View<'_> {
+        let Self {
+            covenant,
+            graph_idx,
+            deposit_outpoint,
+            stake_outpoint,
+            unstaking_image,
+            operator_table,
+        } = self;
+        GraphProtocolCtx {
+            covenant: *covenant,
+            graph_idx: *graph_idx,
+            deposit_outpoint: *deposit_outpoint,
+            stake_outpoint: *stake_outpoint,
+            unstaking_image: *unstaking_image,
+            // The table's point of view is this node's own index.
+            operator_table: operator_table.clone().into_public(),
+        }
     }
 }
 

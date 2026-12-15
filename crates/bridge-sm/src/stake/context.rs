@@ -4,11 +4,13 @@ use bitcoin::{OutPoint, hashes::sha256};
 use bitcoin_bosd::Descriptor;
 use serde::{Deserialize, Serialize};
 use strata_bridge_primitives::{
-    covenant::StakeKey, operator_table::OperatorTable, types::OperatorIdx,
+    covenant::StakeKey,
+    operator_table::{OperatorTable, PublicOperatorTable},
+    types::OperatorIdx,
 };
 use strata_bridge_tx_graph::stake_graph::{SetupParams, StakeData};
 
-use crate::stake::config::StakeSMCfg;
+use crate::{projection::ProtocolProjection, stake::config::StakeSMCfg};
 
 /// Immutable execution context for one operator's stake for one covenant signing set.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -85,6 +87,29 @@ impl StakeSMCtx {
             unstaking_image,
             unstaking_operator_descriptor: unstaking_output_desc,
             stake_funds,
+        }
+    }
+}
+
+/// The protocol-level part of a [`StakeSMCtx`].
+#[derive(Debug, Serialize)]
+pub struct StakeProtocolCtx {
+    stake_key: StakeKey,
+    operator_table: PublicOperatorTable,
+}
+
+impl ProtocolProjection for StakeSMCtx {
+    type View<'a> = StakeProtocolCtx;
+
+    fn protocol_projection(&self) -> Self::View<'_> {
+        let Self {
+            stake_key,
+            operator_table,
+        } = self;
+        StakeProtocolCtx {
+            stake_key: *stake_key,
+            // The table's point of view is this node's own index.
+            operator_table: operator_table.clone().into_public(),
         }
     }
 }

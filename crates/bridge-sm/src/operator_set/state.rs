@@ -13,6 +13,7 @@ use strata_bridge_primitives::{
 use thiserror::Error;
 
 use super::schedule::{MembershipUpdate, SortedUpdates};
+use crate::projection::ProtocolProjection;
 
 /// The operation responsible for a recorded membership view.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,6 +148,38 @@ pub enum OperatorSetError {
     /// Preparation requires an activation beyond the processed height.
     #[error("preparation height {0} is not in the future")]
     InvalidPreparationHeight(BitcoinBlockHeight),
+}
+
+/// The protocol-level part of an [`OperatorSetSM`].
+#[derive(Debug, Serialize)]
+pub struct OperatorSetProjection<'a> {
+    current_covenant: CovenantId,
+    pending_updates: &'a [MembershipUpdate],
+    registrations: &'a OperatorSetSchedule,
+    exited_operators: &'a BTreeSet<OperatorIdx>,
+}
+
+impl ProtocolProjection for OperatorSetSM {
+    type View<'a> = OperatorSetProjection<'a>;
+
+    fn protocol_projection(&self) -> Self::View<'_> {
+        // Covers the covenant in force, the updates still to apply, the registrations those
+        // updates resolve to and the exits that bar a registration from being added again.
+        let Self {
+            registrations,
+            pending_updates,
+            exited_operators,
+            current_covenant,
+            membership_history: _,
+            last_block_height: _,
+        } = self;
+        OperatorSetProjection {
+            current_covenant: *current_covenant,
+            pending_updates: pending_updates.as_slice(),
+            registrations,
+            exited_operators,
+        }
+    }
 }
 
 impl OperatorSetSM {
