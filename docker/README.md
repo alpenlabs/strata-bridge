@@ -370,6 +370,33 @@ first attempt, every `proof_retry_blocks` blocks after the last attempt (absent 
 rejected). Retry ticks do not regenerate the proof, so a node that restarts mid-proof waits out the
 rest of that interval.
 
+Within one attempt, a transient network failure is retried in place.
+
+Each ASM RPC call that fetches a proof input takes the request timeout and the backoff of the
+`[asm_rpc]` table, the one the assignments feed uses. An ASM that is unreachable or does not answer
+in time counts as transient; an error that the ASM returns as its answer does not. For the bridge
+proof, an ASM that has no Moho state or proof at the anchor block yet counts as transient too.
+
+The proving itself is run again when a call to the SP1 prover network fails transiently, which
+submits a new proof request. The optional `[proof_call_retry]` table sets that backoff. Absent
+means:
+
+```toml
+[proof_call_retry]
+max_retries = 5
+initial_delay = { secs = 1, nanos = 0 }
+max_delay = { secs = 30, nanos = 0 }
+multiplier = 2
+```
+
+`max_retries = 0` disables the retries. A call that exhausts them fails the attempt, and the next
+one starts `proof_retry_blocks` after it. An attempt that is still retrying when that interval
+ends overlaps the next one, so keep the worst case of the `[asm_rpc]` backoff below it.
+
+Both apply to a watchtower's counterproof as well: the ASM RPC calls that check for a heavier chain
+and the proving of the counterproof. A counterproof attempt does not wait for a Moho state or proof
+that the ASM does not have yet: it fails, and the next retry tick repeats it.
+
 ### Counterproof delay
 
 Each node can delay its own counterproofs with the optional top-level `counterproof_delay_blocks`
