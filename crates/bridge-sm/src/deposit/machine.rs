@@ -162,7 +162,7 @@ pub(crate) fn has_all_payout_partials(
 impl DepositSM {
     /// Creates a new [`DepositSM`] using the provided configuration and deposit data.
     ///
-    /// The state machine starts in [`DepositState::Created`] by constructing an initial
+    /// The state machine starts in [`DepositState::Accepted`] by constructing an initial
     /// [`DepositState`] via [`DepositState::new`]. `operator_table` must be the membership of
     /// `covenant`.
     pub fn new(
@@ -216,7 +216,7 @@ impl DepositSM {
     /// [`DepositState::Skipped`] and nothing is ever signed or emitted for it.
     pub fn into_skipped(self) -> Self {
         debug_assert!(
-            matches!(self.state, DepositState::Created { .. }),
+            matches!(self.state, DepositState::Accepted { .. }),
             "only a freshly created deposit request can be skipped"
         );
         DepositSM {

@@ -111,7 +111,7 @@ impl DepositSM {
                 }
 
                 match self.state_mut() {
-                    DepositState::Created {
+                    DepositState::Accepted {
                         deposit_transaction,
                         last_block_height,
                         claim_txids,
@@ -179,7 +179,7 @@ impl DepositSM {
                         "deposit aborted or skipped; graph links are no longer collected",
                     )),
 
-                    // The full graph set was collected on leaving `Created`, so a late
+                    // The full graph set was collected on leaving `Accepted`, so a late
                     // GraphAvailable here is a replayed signal.
                     DepositState::GraphGenerated { .. }
                     | DepositState::DepositNoncesCollected { .. }
@@ -512,7 +512,7 @@ impl DepositSM {
     /// Returns `None` if the deposit UTXO has been confirmed spent on-chain.
     pub fn spendable_deposit_request_outpoint(&self) -> Option<OutPoint> {
         match self.state() {
-            DepositState::Created {
+            DepositState::Accepted {
                 deposit_transaction,
                 ..
             }

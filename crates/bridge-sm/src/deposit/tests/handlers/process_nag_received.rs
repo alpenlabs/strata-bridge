@@ -320,7 +320,7 @@ mod tests {
         });
 
         test_deposit_invalid_transition(DepositInvalidTransition {
-            from_state: DepositState::Created {
+            from_state: DepositState::Accepted {
                 deposit_transaction: test_deposit_txn(),
                 last_block_height: INITIAL_BLOCK_HEIGHT,
                 claim_txids: BTreeMap::new(),
@@ -381,7 +381,7 @@ mod tests {
             AggNonce::sum((0..N_TEST_OPERATORS).map(|_| generate_pubnonce()));
 
         let invalid_states = [
-            DepositState::Created {
+            DepositState::Accepted {
                 deposit_transaction: test_deposit_txn(),
                 last_block_height: INITIAL_BLOCK_HEIGHT,
                 claim_txids: BTreeMap::new(),
@@ -457,7 +457,7 @@ mod tests {
             AggNonce::sum((0..N_TEST_OPERATORS).map(|_| generate_pubnonce()));
 
         let invalid_states = [
-            DepositState::Created {
+            DepositState::Accepted {
                 deposit_transaction: test_deposit_txn(),
                 last_block_height: INITIAL_BLOCK_HEIGHT,
                 claim_txids: BTreeMap::new(),
@@ -536,7 +536,7 @@ mod tests {
         let recipient_desc = random_p2tr_desc();
 
         let invalid_states = [
-            DepositState::Created {
+            DepositState::Accepted {
                 deposit_transaction: test_deposit_txn(),
                 last_block_height: INITIAL_BLOCK_HEIGHT,
                 claim_txids: BTreeMap::new(),
@@ -608,7 +608,7 @@ mod tests {
             AggNonce::sum((0..N_TEST_OPERATORS).map(|_| generate_pubnonce()));
 
         let invalid_states = [
-            DepositState::Created {
+            DepositState::Accepted {
                 deposit_transaction: test_deposit_txn(),
                 last_block_height: INITIAL_BLOCK_HEIGHT,
                 claim_txids: BTreeMap::new(),

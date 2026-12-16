@@ -90,7 +90,7 @@ impl DepositSM {
             }
 
             // Exhaustive so a new state must be classified rather than inherit the fatal arm.
-            DepositState::Created { .. }
+            DepositState::Accepted { .. }
             | DepositState::GraphGenerated { .. }
             | DepositState::DepositNoncesCollected { .. }
             | DepositState::DepositPartialsCollected { .. }
@@ -287,7 +287,7 @@ impl DepositSM {
             state => {
                 if matches!(
                     state,
-                    DepositState::Created { .. }
+                    DepositState::Accepted { .. }
                         | DepositState::GraphGenerated { .. }
                         | DepositState::DepositNoncesCollected { .. }
                         | DepositState::DepositPartialsCollected { .. }
@@ -414,7 +414,7 @@ impl DepositSM {
             state => {
                 if matches!(
                     state,
-                    DepositState::Created { .. }
+                    DepositState::Accepted { .. }
                         | DepositState::GraphGenerated { .. }
                         | DepositState::DepositNoncesCollected { .. }
                         | DepositState::DepositPartialsCollected { .. }
@@ -553,7 +553,7 @@ impl DepositSM {
             state => {
                 if matches!(
                     state,
-                    DepositState::Created { .. }
+                    DepositState::Accepted { .. }
                         | DepositState::GraphGenerated { .. }
                         | DepositState::DepositNoncesCollected { .. }
                         | DepositState::DepositPartialsCollected { .. }
@@ -637,7 +637,7 @@ impl DepositSM {
                     payout_confirmed.clone().into(),
                 ));
             }
-            DepositState::Created { .. }
+            DepositState::Accepted { .. }
             | DepositState::GraphGenerated { .. }
             | DepositState::DepositNoncesCollected { .. }
             | DepositState::DepositPartialsCollected { .. }

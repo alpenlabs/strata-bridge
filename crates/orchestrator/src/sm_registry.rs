@@ -67,7 +67,7 @@ pub struct SMConfig {
 const fn is_terminal(state: &DepositState) -> bool {
     match state {
         DepositState::Spent { .. } | DepositState::Aborted | DepositState::Skipped => true,
-        DepositState::Created { .. }
+        DepositState::Accepted { .. }
         | DepositState::GraphGenerated { .. }
         | DepositState::DepositNoncesCollected { .. }
         | DepositState::DepositPartialsCollected { .. }
@@ -2869,7 +2869,7 @@ mod recovery_height_tests {
             let mut registry = baseline.clone();
             for (id, sm) in &mut registry.deposits {
                 if SMId::Deposit(*id) != lagging {
-                    let DepositState::Created {
+                    let DepositState::Accepted {
                         last_block_height, ..
                     } = &mut sm.state
                     else {

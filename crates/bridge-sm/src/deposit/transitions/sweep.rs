@@ -32,7 +32,7 @@ use crate::{
 impl DepositSM {
     /// Processes the event aborting this deposit because the safe harbour activated.
     ///
-    /// Valid only in the safe abort window ([`DepositState::Created`] and
+    /// Valid only in the safe abort window ([`DepositState::Accepted`] and
     /// [`DepositState::GraphGenerated`]), where no partial signature has been gossiped yet.
     /// Later pre-`Deposited` states must finish and be swept instead. Mirrors
     /// [`Self::process_drt_takeback`]: transitions to [`DepositState::Aborted`] and emits the
@@ -43,7 +43,7 @@ impl DepositSM {
         abort: SafeHarbourAbortEvent,
     ) -> DSMResult<DSMOutput> {
         match self.state() {
-            DepositState::Created { .. } | DepositState::GraphGenerated { .. } => {
+            DepositState::Accepted { .. } | DepositState::GraphGenerated { .. } => {
                 self.state = DepositState::Aborted;
 
                 Ok(SMOutput {
@@ -139,7 +139,7 @@ impl DepositSM {
                 ));
             }
 
-            DepositState::Created { .. }
+            DepositState::Accepted { .. }
             | DepositState::GraphGenerated { .. }
             | DepositState::DepositNoncesCollected { .. }
             | DepositState::DepositPartialsCollected { .. }
@@ -273,7 +273,7 @@ impl DepositSM {
             state => {
                 if matches!(
                     state,
-                    DepositState::Created { .. }
+                    DepositState::Accepted { .. }
                         | DepositState::GraphGenerated { .. }
                         | DepositState::DepositNoncesCollected { .. }
                         | DepositState::DepositPartialsCollected { .. }
@@ -400,7 +400,7 @@ impl DepositSM {
             state => {
                 if matches!(
                     state,
-                    DepositState::Created { .. }
+                    DepositState::Accepted { .. }
                         | DepositState::GraphGenerated { .. }
                         | DepositState::DepositNoncesCollected { .. }
                         | DepositState::DepositPartialsCollected { .. }

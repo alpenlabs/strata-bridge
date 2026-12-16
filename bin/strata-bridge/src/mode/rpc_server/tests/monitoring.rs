@@ -393,8 +393,8 @@ fn bridge_duties_for_deposit_reports_each_deposit_state() {
 
     let cases = vec![
         (
-            "Created",
-            DepositState::Created {
+            "Accepted",
+            DepositState::Accepted {
                 deposit_transaction: test_deposit_tx(),
                 last_block_height: 100,
                 claim_txids: claim_txids.clone(),
@@ -546,13 +546,13 @@ fn bridge_duties_for_operator_pk_filters_deposit_duties_by_each_operator_table()
     );
 
     let mut inactive_deposit = test_deposit_sm(0, table_without_operator);
-    inactive_deposit.state = DepositState::Created {
+    inactive_deposit.state = DepositState::Accepted {
         deposit_transaction: test_deposit_tx(),
         last_block_height: 100,
         claim_txids: BTreeMap::new(),
     };
     let mut active_deposit = test_deposit_sm(1, table_with_operator);
-    active_deposit.state = DepositState::Created {
+    active_deposit.state = DepositState::Accepted {
         deposit_transaction: test_deposit_tx(),
         last_block_height: 100,
         claim_txids: BTreeMap::new(),
@@ -589,7 +589,7 @@ fn bridge_duties_for_operator_pk_does_not_overproduce_deposit_duties() {
     );
 
     let mut inactive_deposit_with_duty = test_deposit_sm(0, table_without_operator);
-    inactive_deposit_with_duty.state = DepositState::Created {
+    inactive_deposit_with_duty.state = DepositState::Accepted {
         deposit_transaction: test_deposit_tx(),
         last_block_height: 100,
         claim_txids: BTreeMap::new(),
@@ -661,8 +661,8 @@ fn withdrawal_status_reports_each_deposit_state() {
 
     let cases = vec![
         (
-            "Created",
-            DepositState::Created {
+            "Accepted",
+            DepositState::Accepted {
                 deposit_transaction: test_deposit_tx(),
                 last_block_height: 100,
                 claim_txids: claim_txids.clone(),
