@@ -2,12 +2,13 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use bitcoin::{Txid, hashes::Hash};
+use bitcoin::{ScriptBuf, Transaction, Txid, hashes::Hash, script::PushBytesBuf};
 use strata_bridge_test_utils::bitcoin::generate_tx;
 use strata_predicate::PredicateKey;
 
 use crate::{
     graph::{
+        duties::GraphDuty,
         errors::GSMError,
         events::{BridgeProofConfirmedEvent, GraphEvent},
         machine::{GraphSM, generate_game_graph},
@@ -26,7 +27,9 @@ use crate::{
             test_graph_invalid_transition, test_graph_sm_cfg, test_graph_transition,
         },
     },
+    state_machine::StateMachine,
     testing::test_transition,
+    tx_classifier::TxClassifier,
 };
 
 /// Block height at which the bridge proof transaction was confirmed.
@@ -525,4 +528,59 @@ fn state_is_valid(state: &GraphState) -> bool {
         // Yield Duplicate error, but still valid to receive the event:
         || matches!(state, GraphState::BridgeProofPosted { .. })
         || matches!(state, GraphState::CounterProofPosted { refuted_bridge_proof_txid, .. } if refuted_bridge_proof_txid.is_some())
+}
+
+/// A small proof payload, and one that alone nearly fills FoundationDB's 100,000-byte value limit.
+const SMALL_PAYLOAD_LEN: usize = 10;
+const LARGE_PAYLOAD_LEN: usize = 99_000;
+
+fn bridge_proof_tx_with_payload(payload_len: usize) -> Transaction {
+    let mut tx = test_bridge_proof_tx();
+    let payload = PushBytesBuf::try_from(vec![0xab; payload_len]).expect("payload fits a push");
+    tx.output
+        .last_mut()
+        .expect("has a proof output")
+        .script_pubkey = ScriptBuf::new_op_return(payload);
+    tx
+}
+
+#[test]
+fn persisted_size_is_independent_of_bridge_proof_tx_size() {
+    let cfg = test_graph_sm_cfg();
+    let sm = create_nonpov_sm(contested_state());
+    let game_graph = generate_game_graph(&cfg, sm.context(), &test_deposit_params())
+        .expect("game graph is valid");
+    let signatures = mock_game_signatures(&game_graph);
+    let large_tx = bridge_proof_tx_with_payload(LARGE_PAYLOAD_LEN);
+
+    for from_state in [
+        contested_state_with(LATER_BLOCK_HEIGHT, signatures.clone()),
+        counter_proof_posted_without_refuted_proof_state_with_signatures(signatures),
+    ] {
+        let [small, large] =
+            [&bridge_proof_tx_with_payload(SMALL_PAYLOAD_LEN), &large_tx].map(|tx| {
+                let mut sm = create_nonpov_sm(from_state.clone());
+                let event = sm
+                    .classify_tx(&(), tx, BRIDGE_PROOF_BLOCK_HEIGHT)
+                    .expect("contest proof connector spend is a bridge proof");
+                sm.process_event((), event)
+                    .expect("bridge proof is accepted");
+                postcard::to_allocvec(&sm).expect("state machine must serialize")
+            });
+        assert_eq!(small.len(), large.len());
+
+        let restored: GraphSM = postcard::from_bytes(&large).expect("state machine must decode");
+        let duties = restored
+            .process_retry_tick(cfg.clone())
+            .expect("retry tick is handled")
+            .duties;
+        assert!(
+            matches!(
+                duties.as_slice(),
+                [GraphDuty::PotentialCounterProof { bridge_proof_txid, .. }]
+                    if *bridge_proof_txid == large_tx.compute_txid()
+            ),
+            "expected one PotentialCounterProof for the bridge proof but got {duties:?}"
+        );
+    }
 }
