@@ -341,6 +341,12 @@ impl SMRegistry {
         self.deposits.get(deposit_idx)
     }
 
+    /// Gets a mutable reference to the deposit state machine at `deposit_idx`, if it exists.
+    #[cfg(test)]
+    pub(crate) fn get_deposit_mut(&mut self, deposit_idx: &DepositIdx) -> Option<&mut DepositSM> {
+        self.deposits.get_mut(deposit_idx)
+    }
+
     /// Gets a reference to the graph state machine identified by `id`, if it exists in the
     /// registry.
     pub fn get_graph(&self, graph_idx: &GraphIdx) -> Option<&GraphSM> {
