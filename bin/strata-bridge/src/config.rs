@@ -18,7 +18,7 @@ pub(crate) use strata_bridge_counterproof::ProofBackendConfig as CounterproofBac
 use strata_bridge_db::fdb::cfg::Config as FdbConfig;
 use strata_bridge_exec::{
     fees::{FeeSourceConfig, QUOTE_TTL},
-    retry::CallRetryConfig,
+    retry::ProofRetryConfig,
 };
 use strata_bridge_p2p_service::GossipsubScoringPreset;
 use strata_bridge_primitives::types::OperatorIdx;
@@ -186,11 +186,11 @@ pub(crate) struct Config {
     /// network fails transiently. The ASM RPC calls that fetch the proof inputs retry per
     /// `asm_rpc`.
     ///
-    /// Absent means [`CallRetryConfig::default`]. Proving that exhausts them fails the attempt.
+    /// Absent means [`ProofRetryConfig::default`]. Proving that exhausts them fails the attempt.
     /// The next bridge proof attempt starts `proof_retry_blocks` after it, and the next
     /// counterproof attempt on the next retry tick.
     #[serde(default)]
-    pub proof_call_retry: CallRetryConfig,
+    pub proof_call_retry: ProofRetryConfig,
 
     /// Developer/experimentation mode. When `true`, the startup consistency checks are skipped.
     #[serde(default)]
@@ -823,7 +823,7 @@ mod tests {
 
     #[test]
     fn proof_call_retry_absent_means_the_default_backoff() {
-        assert_eq!(test_config().proof_call_retry, CallRetryConfig::default());
+        assert_eq!(test_config().proof_call_retry, ProofRetryConfig::default());
 
         let config = assert_roundtrips(&format!(
             "{BASE_TOML}\n{OPERATOR_WALLET_TOML}\n\
@@ -835,7 +835,7 @@ mod tests {
         ));
         assert_eq!(
             config.proof_call_retry,
-            CallRetryConfig {
+            ProofRetryConfig {
                 max_retries: 0,
                 initial_delay: Duration::from_secs(2),
                 max_delay: Duration::from_secs(9),

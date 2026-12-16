@@ -13,7 +13,7 @@ use tracing::warn;
 /// fails the proof attempt, which the caller's own retry then repeats from scratch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CallRetryConfig {
+pub struct ProofRetryConfig {
     /// Maximum number of retries of one call after its first attempt. Zero disables the retries.
     pub max_retries: usize,
 
@@ -27,7 +27,7 @@ pub struct CallRetryConfig {
     pub multiplier: u64,
 }
 
-impl Default for CallRetryConfig {
+impl Default for ProofRetryConfig {
     /// Five retries that wait 1, 2, 4, 8 and 16 seconds, about half a minute per call.
     fn default() -> Self {
         Self {
@@ -39,7 +39,7 @@ impl Default for CallRetryConfig {
     }
 }
 
-impl CallRetryConfig {
+impl ProofRetryConfig {
     /// The retry [`Strategy`] for the network call named `call`, which retries only the errors
     /// that `is_retryable` accepts.
     pub fn strategy<E>(&self, call: &'static str, is_retryable: fn(&E) -> bool) -> Strategy<E>

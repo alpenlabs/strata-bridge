@@ -85,11 +85,11 @@ mod tests {
     use jsonrpsee::types::ErrorObject;
 
     use super::*;
-    use crate::retry::CallRetryConfig;
+    use crate::retry::ProofRetryConfig;
 
     const CFG: AsmFetchConfig = AsmFetchConfig {
         request_timeout: Duration::from_millis(50),
-        retry: CallRetryConfig {
+        retry: ProofRetryConfig {
             max_retries: 2,
             initial_delay: Duration::from_millis(1),
             max_delay: Duration::from_millis(2),

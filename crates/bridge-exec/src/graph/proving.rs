@@ -6,7 +6,7 @@ use algebra::retry::retry_with;
 use strata_bridge_proof_common::{ProofError, prove};
 use zkaleido::{ProofReceipt, ZkVmError, ZkVmExecutor, ZkVmHost, ZkVmInputBuilder, ZkVmProgram};
 
-use crate::retry::CallRetryConfig;
+use crate::retry::ProofRetryConfig;
 
 /// Whether the prover network failed a call that can succeed a moment later.
 const fn is_transient(error: &ProofError) -> bool {
@@ -20,7 +20,7 @@ const fn is_transient(error: &ProofError) -> bool {
 pub(super) async fn prove_with_retry<P, H>(
     input: P::Input,
     host: H,
-    retry: &CallRetryConfig,
+    retry: &ProofRetryConfig,
 ) -> Result<ProofReceipt, ProofError>
 where
     P: ZkVmProgram + 'static,
@@ -34,7 +34,7 @@ where
 
 /// Runs `prove`, and runs it again per `retry` each time it fails transiently.
 async fn retry_proving<Fut>(
-    retry: &CallRetryConfig,
+    retry: &ProofRetryConfig,
     prove: impl FnMut() -> Fut + Send + 'static,
 ) -> Result<ProofReceipt, ProofError>
 where
@@ -55,7 +55,7 @@ mod tests {
 
     use super::*;
 
-    const RETRY: CallRetryConfig = CallRetryConfig {
+    const RETRY: ProofRetryConfig = ProofRetryConfig {
         max_retries: 3,
         initial_delay: Duration::from_millis(1),
         max_delay: Duration::from_millis(2),
