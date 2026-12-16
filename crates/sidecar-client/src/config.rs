@@ -1,4 +1,4 @@
-//! The node's `[sidecar]` section.
+//! The node's `[sidecar]` section, and the client's fixed limits.
 
 use std::{fmt, time::Duration};
 
@@ -75,6 +75,41 @@ fn redacted(endpoint: &str) -> String {
 
 const fn default_request_timeout() -> Duration {
     Duration::from_secs(5)
+}
+
+/// How soon an action still waiting for a decision is asked again. Short enough that the node
+/// recovers within seconds after an outage, long enough not to hammer a service that keeps
+/// deferring.
+const RETRY_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Longest an answer may authorize an action after it was given. Every answer carries its own
+/// expiry; this cap stops a faulty service from issuing a long-lived grant.
+const MAX_ASSESSMENT_TTL: Duration = Duration::from_secs(300);
+
+/// Most assessments in flight at once. The load comes from this node only: deposits it holds
+/// plus withdrawals assigned to it, each asked at most once per [`RETRY_INTERVAL`]. Eight covers
+/// a block full of deposit requests without letting a slow service pile up calls; the rest wait
+/// for the next wake-up.
+const MAX_CONCURRENT_REQUESTS: usize = 8;
+
+/// The client's timing and concurrency limits.
+///
+/// Not operator configuration: the values follow from the node's own load. Tests in this crate
+/// shorten them.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Limits {
+    pub(crate) retry: Duration,
+    pub(crate) max_assessment_ttl: Duration,
+    pub(crate) max_concurrent_requests: usize,
+}
+
+impl Limits {
+    /// The production limits.
+    pub(crate) const DEFAULT: Self = Self {
+        retry: RETRY_INTERVAL,
+        max_assessment_ttl: MAX_ASSESSMENT_TTL,
+        max_concurrent_requests: MAX_CONCURRENT_REQUESTS,
+    };
 }
 
 #[cfg(test)]
