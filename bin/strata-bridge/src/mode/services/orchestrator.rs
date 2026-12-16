@@ -10,12 +10,15 @@ use jsonrpsee::http_client::HttpClient;
 use libp2p_identity::ed25519::Keypair;
 use operator_wallet::{OperatorWallet, SqliteStore};
 use secret_service_client::SecretServiceClient;
-use strata_bridge_asm_events::client::{AsmEventFeed, AsmFeedHealthEvent};
+use strata_bridge_asm_events::{
+    client::{AsmEventFeed, AsmFeedHealthEvent},
+    config::AsmRpcConfig,
+};
 use strata_bridge_common::params::Params;
 use strata_bridge_counterproof::BridgeCounterproofHost;
 use strata_bridge_db::fdb::client::FdbClient;
 use strata_bridge_exec::{
-    config::ExecutionConfig,
+    config::{AsmFetchConfig, ExecutionConfig},
     cpfp::{
         adapters::{
             BitcoindCpfpMempool, OperatorWalletCpfpAdapter, build_anchor_input_signer,
@@ -26,6 +29,7 @@ use strata_bridge_exec::{
     },
     fees::{FeeQuoteMemo, FeeTargetPolicy},
     output_handles::OutputHandles,
+    retry::CallRetryConfig,
 };
 use strata_bridge_orchestrator::{
     duty_dispatcher::DutyDispatcher, events_mux::EventsMux, persister::Persister,
@@ -441,6 +445,22 @@ fn build_exec_config(
         funding_uxto_pool_size: config.operator_wallet.claim_funding_pool_size,
         bury_depth: u32::try_from(params.protocol.bury_depth).expect("bury depth fits in u32"),
         fee_quotes,
+        asm_fetch: asm_fetch_config(&config.asm_rpc),
+        proof_call_retry: config.proof_call_retry,
+    }
+}
+
+/// How the ASM RPC calls that fetch the proof inputs are made. They call the same ASM RPC as the
+/// assignments feed, so they take its request timeout and its backoff.
+const fn asm_fetch_config(asm_rpc: &AsmRpcConfig) -> AsmFetchConfig {
+    AsmFetchConfig {
+        request_timeout: asm_rpc.request_timeout,
+        retry: CallRetryConfig {
+            max_retries: asm_rpc.max_retries,
+            initial_delay: asm_rpc.retry_initial_delay,
+            max_delay: asm_rpc.retry_max_delay,
+            multiplier: asm_rpc.retry_multiplier,
+        },
     }
 }
 
@@ -448,6 +468,23 @@ fn build_exec_config(
 mod tests {
     use super::*;
     use crate::{config::test_config, mode::services::test_fixtures::test_params};
+
+    #[test]
+    fn asm_fetch_takes_the_asm_rpc_timeout_and_backoff() {
+        let asm_rpc = test_config().asm_rpc;
+        assert_eq!(
+            asm_fetch_config(&asm_rpc),
+            AsmFetchConfig {
+                request_timeout: Duration::from_secs(2),
+                retry: CallRetryConfig {
+                    max_retries: 10,
+                    initial_delay: Duration::from_secs(1),
+                    max_delay: Duration::from_secs(60),
+                    multiplier: 2,
+                },
+            }
+        );
+    }
 
     #[test]
     fn sm_config_carries_the_protocol_deposit_index_offset() {

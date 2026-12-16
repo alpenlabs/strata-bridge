@@ -1,10 +1,10 @@
 //! Static configuration common to all duty executors.
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use bitcoin::{FeeRate, Network};
 
-use crate::fees::FeeQuoteMemo;
+use crate::{fees::FeeQuoteMemo, retry::CallRetryConfig};
 
 /// The static configuration for the duty executors.
 #[derive(Debug, Clone)]
@@ -32,4 +32,22 @@ pub struct ExecutionConfig {
     /// Fee quote memo that prices the wallet-funded duties through [`FeeQuoteMemo::duty_rate`]. A
     /// frozen quote fails the duty, which retries after the source recovers.
     pub fee_quotes: Arc<FeeQuoteMemo>,
+
+    /// How each ASM RPC call that fetches an input of a bridge proof or of a counterproof is made.
+    pub asm_fetch: AsmFetchConfig,
+
+    /// Retries of the proving of a bridge proof or of a counterproof when a call to the prover
+    /// network fails transiently. Proving that exhausts them fails the duty, which retries from
+    /// scratch.
+    pub proof_call_retry: CallRetryConfig,
+}
+
+/// How an ASM RPC call that fetches a proof input is made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AsmFetchConfig {
+    /// Time one attempt of the call may take.
+    pub request_timeout: Duration,
+
+    /// Retries of the call. A call that exhausts them fails the duty, which retries from scratch.
+    pub retry: CallRetryConfig,
 }

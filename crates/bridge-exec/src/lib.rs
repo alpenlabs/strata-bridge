@@ -18,6 +18,7 @@ pub mod fees;
 pub mod graph;
 mod mosaic_setup;
 pub mod output_handles;
+pub mod retry;
 pub mod stake;
 
 #[cfg(test)]
