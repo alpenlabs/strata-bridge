@@ -28,7 +28,7 @@ use crate::{
     observability,
     persister::Persister,
     safe_harbour_scan::safe_harbour_scan,
-    sidecar_hook::{ParticipationDecision, SidecarHook},
+    sidecar_hook::{self, ParticipationDecision, SidecarHook},
     sm_registry::SMRegistry,
     sm_types::UnifiedDuty,
     stake_publication::StakePublicationGate,
@@ -49,6 +49,9 @@ pub struct Pipeline {
     nag_dedup: NagDedup,
     stake_publication: StakePublicationGate,
     sidecar_hook: Option<Arc<dyn SidecarHook>>,
+    /// Whether the hook had a decision ready after the last committed batch. The mux then yields a
+    /// [`UnifiedEvent::SidecarHookDecision`] once every queued observation is handled.
+    sidecar_poll_due: bool,
 }
 
 impl Pipeline {
@@ -82,6 +85,7 @@ impl Pipeline {
             nag_dedup: NagDedup::new(nag_dedup_window, nag_dedup_in_flight_timeout),
             stake_publication,
             sidecar_hook: None,
+            sidecar_poll_due: false,
         }
     }
 
@@ -176,9 +180,20 @@ impl Pipeline {
             }
         }
 
+        // With a hook, ask about every deposit recovered in `Registered` now: the next batch may
+        // be a long way off.
+        self.ask_sidecar_hook();
+
         loop {
             // Stage 1: Multiplex event streams
-            let event = self.event_mux.next().await;
+            let event = self
+                .event_mux
+                .next_with_sidecar_poll(self.sidecar_poll_due)
+                .await;
+            if matches!(event, UnifiedEvent::SidecarHookDecision) {
+                // The decisions are applied below, and the hook is asked again after the commit.
+                self.sidecar_poll_due = false;
+            }
 
             // Handle non-routable events (consume `event` on early exit, rebind otherwise)
             let event = match event {
@@ -236,6 +251,9 @@ impl Pipeline {
                     // On first latch: sweep and abort immediately rather than waiting for the next
                     // buried block.
                     UnifiedEvent::SafeHarbour(_) => apply_safe_harbour_scan(&mut applicator)?,
+
+                    // The selected wakeup is handled after routing, before persistence.
+                    UnifiedEvent::SidecarHookDecision => {}
 
                     _ => {
                         trace!(
@@ -303,6 +321,15 @@ impl Pipeline {
                     }
                 }
 
+                if let Some(hook) = &self.sidecar_hook {
+                    for (idx, decision) in sidecar_hook::participation_decisions_for_event(
+                        &event,
+                        applicator.registry(),
+                        hook.as_ref(),
+                    ) {
+                        applicator.apply_participation_decision(idx, decision)?;
+                    }
+                }
                 let batch = applicator.finish();
                 self.commit_batch(batch, nag_reply.as_ref()).await?;
 
@@ -375,7 +402,7 @@ impl Pipeline {
     /// Persists all causal groups before dispatching any duties.
     /// If persistence fails, no duties are dispatched.
     async fn commit_batch(
-        &self,
+        &mut self,
         batch: BatchOutput,
         nag_reply: Option<&NagRequestPayload>,
     ) -> Result<(), PipelineError> {
@@ -383,7 +410,21 @@ impl Pipeline {
             .persist_batches(batch.tracker, &self.registry)
             .await?;
         self.dispatch_duties(batch.duties, nag_reply);
+        self.ask_sidecar_hook();
         Ok(())
+    }
+
+    /// Asks the sidecar hook about every deposit in `Registered`, as after every committed batch.
+    ///
+    /// Asking lets the hook start an evaluation it has not started yet. A decision that is
+    /// already ready is applied on the next [`UnifiedEvent::SidecarHookDecision`], so a takeback
+    /// or safe-harbour observation already queued lands first.
+    fn ask_sidecar_hook(&mut self) {
+        if let Some(hook) = &self.sidecar_hook
+            && !sidecar_hook::participation_decisions(&self.registry, hook.as_ref()).is_empty()
+        {
+            self.sidecar_poll_due = true;
+        }
     }
 
     /// Dispatches duties, dropping the suppressed ones while safe harbour is active. Duties that

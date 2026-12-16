@@ -563,7 +563,10 @@ mod tests {
         applicator::BatchOutput,
         persister::Persister,
         pipeline::process_block,
-        sidecar_hook::ParticipationDecision,
+        sidecar_hook::{
+            DepositParticipationRequest, ParticipationDecision, participation_decisions_for_event,
+            testing::FixedHook,
+        },
         sm_registry::{SMConfig, SMRegistry},
         testing::{
             DrtBuilder, INITIAL_BLOCK_HEIGHT, N_TEST_OPERATORS, TEST_POV_IDX,
@@ -790,7 +793,7 @@ mod tests {
 
     #[test]
     fn a_held_drt_keeps_its_index_and_its_graphs_wait_until_the_hook_decides() {
-        let (registry, operator_table, _) = registry_with_held_drt();
+        let (registry, operator_table, drt) = registry_with_held_drt();
         let held = registry.get_deposit(&0).unwrap();
         assert!(
             matches!(held.state(), DepositState::Registered { .. }),
@@ -811,6 +814,109 @@ mod tests {
             registry.next_deposit_idx(registry.last_deposit_idx(), &operator_table, TEST_POV_IDX),
             Ok(1),
             "the index stays allocated, in step with the other operators"
+        );
+
+        let hook = FixedHook::default();
+        assert!(
+            participation_decisions_for_event(
+                &crate::events_mux::UnifiedEvent::SidecarHookDecision,
+                &registry,
+                &hook
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            hook.asked(),
+            vec![DepositParticipationRequest {
+                deposit_idx: 0,
+                covenant: held.context().covenant(),
+                deposit_request_outpoint: OutPoint::new(
+                    drt.compute_txid(),
+                    DRT_OUTPUT_INDEX as u32
+                ),
+                amount: test_deposit_sm_cfg().deposit_amount(),
+            }]
+        );
+    }
+
+    #[test]
+    fn taking_part_releases_the_waiting_graphs_in_one_causal_group() {
+        let (mut registry, _, _) = registry_with_held_drt();
+        let graph_contexts: Vec<_> = registry
+            .graphs()
+            .filter(|(graph_idx, _)| graph_idx.deposit == 0)
+            .map(|(_, graph)| (graph.context().clone(), graph.cfg().clone()))
+            .collect();
+        assert_eq!(graph_contexts.len(), N_TEST_OPERATORS);
+        let hook = FixedHook::default();
+        hook.decide(0, ParticipationDecision::Participate);
+        // A ready approval must not run at the end of an unrelated event. A queued
+        // takeback or safe-harbour observation gets its turn in the mux first.
+        assert!(
+            participation_decisions_for_event(
+                &crate::events_mux::UnifiedEvent::RetryTick,
+                &registry,
+                &hook
+            )
+            .is_empty()
+        );
+        let decisions = participation_decisions_for_event(
+            &crate::events_mux::UnifiedEvent::SidecarHookDecision,
+            &registry,
+            &hook,
+        );
+        assert_eq!(decisions, vec![(0, ParticipationDecision::Participate)]);
+
+        let mut applicator = Applicator::new(&mut registry, None);
+        for (deposit_idx, decision) in decisions {
+            applicator
+                .apply_participation_decision(deposit_idx, decision)
+                .unwrap();
+        }
+        let BatchOutput { tracker, duties } = applicator.finish();
+
+        assert!(matches!(
+            registry.get_deposit(&0).unwrap().state(),
+            DepositState::Accepted { .. }
+        ));
+        for (graph_context, graph_cfg) in &graph_contexts {
+            let graph = registry.get_graph(&graph_context.graph_idx).unwrap();
+            assert_eq!(
+                graph.context(),
+                graph_context,
+                "each graph keeps the bindings of the registration block"
+            );
+            assert_eq!(graph.cfg(), graph_cfg);
+            assert!(matches!(
+                graph.state(),
+                GraphState::Created {
+                    awaiting_participation: false,
+                    ..
+                }
+            ));
+        }
+        assert!(
+            matches!(
+                duties.as_slice(),
+                [UnifiedDuty::Graph(GraphDuty::GenerateGraphData { .. })]
+            ),
+            "only this node's own graph has data to generate: {duties:?}"
+        );
+        let groups = tracker.into_batches();
+        assert_eq!(
+            groups.len(),
+            1,
+            "the deposit and its released graphs persist together"
+        );
+        assert_eq!(groups[0].len(), 1 + N_TEST_OPERATORS);
+        assert!(
+            participation_decisions_for_event(
+                &crate::events_mux::UnifiedEvent::SidecarHookDecision,
+                &registry,
+                &hook
+            )
+            .is_empty(),
+            "a deposit that left Registered is not asked about again"
         );
     }
 
@@ -896,6 +1002,23 @@ mod tests {
                 graphs
             );
         }
+    }
+
+    #[test]
+    fn no_participation_decision_is_asked_under_safe_harbour() {
+        let (mut registry, _, _) = registry_with_held_drt();
+        registry.activate_safe_harbour(test_safe_harbour_address());
+        let hook = FixedHook::default();
+        hook.decide(0, ParticipationDecision::Participate);
+        assert!(
+            participation_decisions_for_event(
+                &crate::events_mux::UnifiedEvent::SidecarHookDecision,
+                &registry,
+                &hook
+            )
+            .is_empty()
+        );
+        assert!(hook.asked().is_empty());
     }
 
     #[test]
