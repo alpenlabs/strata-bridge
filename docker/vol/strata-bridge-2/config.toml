@@ -106,5 +106,14 @@ schnorr_signing_key = "030303030303030303030303030303030303030303030303030303030
 kind = "native"
 schnorr_signing_key = "0404040404040404040404040404040404040404040404040404040404040404"
 
+# Retries of the proving of a bridge proof or a counterproof when a call to the SP1 prover network
+# fails transiently. Absent means these values. The ASM RPC calls that fetch the proof inputs retry
+# per [asm_rpc].
+[proof_call_retry]
+max_retries = 5
+initial_delay = { secs = 1, nanos = 0 }
+max_delay = { secs = 30, nanos = 0 }
+multiplier = 2
+
 [metrics]
 prometheus_listener_addr = "0.0.0.0:9615"
