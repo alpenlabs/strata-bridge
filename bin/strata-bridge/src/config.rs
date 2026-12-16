@@ -16,7 +16,10 @@ use serde::{Deserialize, Serialize};
 use strata_bridge_asm_events::config::AsmRpcConfig;
 pub(crate) use strata_bridge_counterproof::ProofBackendConfig as CounterproofBackendConfig;
 use strata_bridge_db::fdb::cfg::Config as FdbConfig;
-use strata_bridge_exec::fees::{FeeSourceConfig, QUOTE_TTL};
+use strata_bridge_exec::{
+    fees::{FeeSourceConfig, QUOTE_TTL},
+    retry::CallRetryConfig,
+};
 use strata_bridge_p2p_service::GossipsubScoringPreset;
 use strata_bridge_primitives::types::OperatorIdx;
 pub(crate) use strata_bridge_proof::ProofBackendConfig;
@@ -178,6 +181,16 @@ pub(crate) struct Config {
 
     /// Backend that produces bridge counterproofs.
     pub counterproof: CounterproofBackendConfig,
+
+    /// Retries of the proving of a bridge proof or a counterproof when a call to the SP1 prover
+    /// network fails transiently. The ASM RPC calls that fetch the proof inputs retry per
+    /// `asm_rpc`.
+    ///
+    /// Absent means [`CallRetryConfig::default`]. Proving that exhausts them fails the attempt.
+    /// The next bridge proof attempt starts `proof_retry_blocks` after it, and the next
+    /// counterproof attempt on the next retry tick.
+    #[serde(default)]
+    pub proof_call_retry: CallRetryConfig,
 
     /// Developer/experimentation mode. When `true`, the startup consistency checks are skipped.
     #[serde(default)]
@@ -806,6 +819,29 @@ mod tests {
             .unwrap()
             .replace("proof_retry_blocks = 3", "proof_retry_blocks = 0");
         assert!(toml::from_str::<Config>(&zero_retry).is_err());
+    }
+
+    #[test]
+    fn proof_call_retry_absent_means_the_default_backoff() {
+        assert_eq!(test_config().proof_call_retry, CallRetryConfig::default());
+
+        let config = assert_roundtrips(&format!(
+            "{BASE_TOML}\n{OPERATOR_WALLET_TOML}\n\
+             [proof_call_retry]\n\
+             max_retries = 0\n\
+             initial_delay = {{ secs = 2, nanos = 0 }}\n\
+             max_delay = {{ secs = 9, nanos = 0 }}\n\
+             multiplier = 3\n"
+        ));
+        assert_eq!(
+            config.proof_call_retry,
+            CallRetryConfig {
+                max_retries: 0,
+                initial_delay: Duration::from_secs(2),
+                max_delay: Duration::from_secs(9),
+                multiplier: 3,
+            }
+        );
     }
 
     #[test]
