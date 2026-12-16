@@ -97,8 +97,7 @@ impl GraphSM {
                 last_block_height,
                 graph_data,
                 signatures,
-                proof,
-                bridge_proof_tx,
+                bridge_proof_txid,
                 ..
             } if self.context().operator_idx() != self.context().operator_table().pov_idx() => {
                 // Re-emit the potential counterproof; the executor verifies the proof and
@@ -108,8 +107,7 @@ impl GraphSM {
                     graph_data,
                     signatures,
                     *last_block_height,
-                    proof,
-                    bridge_proof_tx,
+                    *bridge_proof_txid,
                     RetryTickEvent.into(),
                 )?]
             }
@@ -117,7 +115,7 @@ impl GraphSM {
                 last_block_height,
                 graph_data,
                 signatures,
-                refuted_bridge_proof,
+                refuted_bridge_proof_txid,
                 counterproofs_and_confs,
                 counterproof_nacks,
                 ..
@@ -160,7 +158,7 @@ impl GraphSM {
                     // PoV operator is NOT the graph owner: re-emit the potential counterproof
                     // while a bridge proof exists and the PoV operator's counterproof has not
                     // appeared on chain yet.
-                    if let Some((bridge_proof_tx, proof)) = refuted_bridge_proof
+                    if let Some(bridge_proof_txid) = refuted_bridge_proof_txid
                         && !counterproofs_and_confs.contains_key(&pov_idx)
                     {
                         vec![self.potential_counterproof_duty(
@@ -168,8 +166,7 @@ impl GraphSM {
                             graph_data,
                             signatures,
                             *last_block_height,
-                            proof,
-                            bridge_proof_tx,
+                            *bridge_proof_txid,
                             RetryTickEvent.into(),
                         )?]
                     } else {

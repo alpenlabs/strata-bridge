@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use bitcoin::{Transaction, Txid};
+use bitcoin::Txid;
 use musig2::secp256k1::schnorr::Signature;
 use serde::{Deserialize, Serialize};
 use strata_bridge_primitives::types::BitcoinBlockHeight;
@@ -10,7 +10,6 @@ use strata_bridge_tx_graph::{
     game_graph::{DepositParams, GameConnectors, GameData, GameGraph, GameGraphError},
     musig_functor::GameFunctor,
 };
-use zkaleido::ProofReceipt;
 
 use crate::{
     cross_sm_context::CrossSmContext,
@@ -218,15 +217,13 @@ impl GraphSM {
     /// The GSM emits this for every observed proof without inspecting it: verification needs
     /// network access (ASM state, heavier-chain checks) that the GSM doesn't have, so the
     /// executor verifies the proof and decides whether a counterproof actually goes on chain.
-    #[expect(clippy::too_many_arguments)]
     pub(super) fn potential_counterproof_duty(
         &self,
         cfg: &Arc<GraphSMCfg>,
         graph_data: &DepositParams,
         signatures: &[Signature],
         last_block_height: BitcoinBlockHeight,
-        proof: &ProofReceipt,
-        bridge_proof_tx: &Transaction,
+        bridge_proof_txid: Txid,
         event: GraphEvent,
     ) -> GSMResult<GraphDuty> {
         let (game_graph, sigs) = unpack_game(cfg, self.context(), graph_data, signatures);
@@ -256,8 +253,7 @@ impl GraphSM {
             game_index: graph_data.game_index,
             counterproof_tx,
             n_of_n_signature: sigs.watchtowers[watchtower_idx].counterproof[0],
-            proof: proof.clone(),
-            bridge_proof_tx: bridge_proof_tx.clone(),
+            bridge_proof_txid,
             operator_table: self.context().operator_table().clone(),
             cfg: cfg.clone(),
         })

@@ -2,14 +2,13 @@
 
 use std::{collections::BTreeMap, fmt::Display};
 
-use bitcoin::{Transaction, Txid};
+use bitcoin::Txid;
 use bitcoin_bosd::Descriptor;
 use musig2::{AggNonce, PartialSignature, PubNonce, secp256k1::schnorr::Signature};
 use serde::{Deserialize, Serialize};
 use strata_bridge_primitives::types::{BitcoinBlockHeight, OperatorIdx};
 use strata_bridge_tx_graph::game_graph::{DepositParams, GameGraphSummary};
 use strata_mosaic_client_api::types::CompletedSignatures;
-use zkaleido::ProofReceipt;
 
 /// Reason why a graph was [`Aborted`](GraphState::Aborted).
 ///
@@ -343,14 +342,11 @@ pub enum GraphState {
         /// The block height at which the contest transaction was confirmed.
         contest_block_height: BitcoinBlockHeight,
 
-        /// The bridge proof transaction submitted on chain.
-        bridge_proof_tx: Transaction,
+        /// The txid of the bridge proof transaction submitted on chain.
+        bridge_proof_txid: Txid,
 
         /// The block height at which the bridge proof transaction was confirmed.
         bridge_proof_block_height: BitcoinBlockHeight,
-
-        /// The bridge proof.
-        proof: ProofReceipt,
 
         /// Set when the stake outpoint is consumed by something other than
         /// this graph's slash.
@@ -410,9 +406,8 @@ pub enum GraphState {
         /// The block height at which the contest transaction was confirmed.
         contest_block_height: BitcoinBlockHeight,
 
-        /// The bridge proof transaction and its receipt currently being refuted, if one has
-        /// been posted.
-        refuted_bridge_proof: Option<(Transaction, ProofReceipt)>,
+        /// The txid of the bridge proof transaction being refuted, if one has been posted.
+        refuted_bridge_proof_txid: Option<Txid>,
 
         /// Per-counterprover record of confirmed counterproofs.
         counterproofs_and_confs: BTreeMap<OperatorIdx, CounterproofData>,

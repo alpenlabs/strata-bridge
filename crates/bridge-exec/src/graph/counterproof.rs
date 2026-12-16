@@ -2,7 +2,7 @@
 
 use std::num::NonZero;
 
-use bitcoin::{Amount, Network, ScriptBuf, Transaction, XOnlyPublicKey, consensus, relative};
+use bitcoin::{Amount, Network, ScriptBuf, Transaction, Txid, XOnlyPublicKey, consensus, relative};
 use bitcoind_async_client::{error::ClientError, traits::Reader};
 use btc_tracker::cpfp::DeadlineClass;
 use metrics::counter;
@@ -17,7 +17,8 @@ use strata_bridge_connectors::{
 };
 use strata_bridge_counterproof::{
     BitcoinTxOut, BridgeCounterproofHost, CounterproofInput, CounterproofMode, CounterproofProgram,
-    HeavierChainProof, RawBitcoinTx, statements::leq_little_endian,
+    HeavierChainProof, RawBitcoinTx,
+    statements::{extract_op_return_payload, leq_little_endian},
 };
 use strata_bridge_primitives::{
     operator_table::OperatorTable,
@@ -56,11 +57,18 @@ pub(super) async fn evaluate_and_publish_counterproof(
     game_index: NonZero<u32>,
     last_block_height: BitcoinBlockHeight,
     n_of_n_signature: Signature,
-    proof: ProofReceipt,
-    bridge_proof_tx: Transaction,
+    bridge_proof_txid: Txid,
     operator_table: &OperatorTable,
 ) -> Result<(), ExecutorError> {
-    info!(%deposit_idx, %operator_idx, %game_index, "evaluating potential counterproof for graph");
+    info!(%deposit_idx, %operator_idx, %game_index, %bridge_proof_txid, "evaluating potential counterproof for graph");
+
+    // A failed lookup fails the duty, and the graph's retry tick emits it again.
+    let bridge_proof_tx = output_handles
+        .bitcoind_rpc_client
+        .get_raw_transaction_verbosity_zero(&bridge_proof_txid)
+        .await?
+        .0;
+    let proof = bridge_proof_receipt(&bridge_proof_tx);
 
     let operator_pubkey = Buf32(
         operator_table
@@ -90,11 +98,9 @@ pub(super) async fn evaluate_and_publish_counterproof(
         // Give the canonical chain time to out-work the bridge proof before testing it.
         let delay = u64::from(graph_cfg.counterproof_delay_blocks);
         if delay > 0 {
-            let bridge_proof_height = chain::tx_block_height(
-                &output_handles.bitcoind_rpc_client,
-                &bridge_proof_tx.compute_txid(),
-            )
-            .await?;
+            let bridge_proof_height =
+                chain::tx_block_height(&output_handles.bitcoind_rpc_client, &bridge_proof_txid)
+                    .await?;
             if bridge_proof_height.is_none_or(|height| last_block_height < height + delay) {
                 info!(%deposit_idx, %operator_idx, %game_index, "counterproof delay not elapsed; retrying later");
                 return Ok(());
@@ -303,6 +309,19 @@ async fn generate_counterproof(
     );
 
     Ok(counterproof_data)
+}
+
+/// Receipt borsh-encoded in the first output's `OP_RETURN`, else the default receipt.
+///
+/// The default receipt has no bridge proof output, so an undecodable payload is countered as
+/// invalid.
+fn bridge_proof_receipt(bridge_proof_tx: &Transaction) -> ProofReceipt {
+    bridge_proof_tx
+        .output
+        .first()
+        .and_then(|output| extract_op_return_payload(&output.script_pubkey))
+        .and_then(|payload| borsh::from_slice(payload).ok())
+        .unwrap_or_default()
 }
 
 /// Fetches the inputs needed for counterproof generation and assembles them
@@ -550,10 +569,84 @@ fn counterproof_operator_keys(
 
 #[cfg(test)]
 mod tests {
+    use bitcoin::{
+        TxOut, absolute, opcodes,
+        script::{Builder, PushBytesBuf},
+        transaction,
+    };
     use strata_bridge_test_utils::bridge_fixtures::test_operator_table;
     use strata_crypto::hash;
+    use zkaleido::{Proof, PublicValues};
 
     use super::*;
+
+    fn test_receipt() -> ProofReceipt {
+        ProofReceipt::new(Proof::new(vec![1, 2, 3]), PublicValues::new(vec![4, 5]))
+    }
+
+    fn op_return(data: Vec<u8>) -> ScriptBuf {
+        ScriptBuf::new_op_return(PushBytesBuf::try_from(data).expect("data fits a push"))
+    }
+
+    fn tx_with_outputs(script_pubkeys: impl IntoIterator<Item = ScriptBuf>) -> Transaction {
+        Transaction {
+            version: transaction::Version::TWO,
+            lock_time: absolute::LockTime::ZERO,
+            input: vec![],
+            output: script_pubkeys
+                .into_iter()
+                .map(|script_pubkey| TxOut {
+                    value: Amount::ZERO,
+                    script_pubkey,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn bridge_proof_receipt_reads_first_output_only() {
+        let receipt = test_receipt();
+        let tx = tx_with_outputs([
+            op_return(borsh::to_vec(&receipt).expect("receipt serializes")),
+            ScriptBuf::new_op_return([0x00]),
+        ]);
+
+        assert_eq!(bridge_proof_receipt(&tx), receipt);
+    }
+
+    #[test]
+    fn bridge_proof_receipt_defaults_when_first_output_splits_the_payload() {
+        let receipt_bytes = borsh::to_vec(&test_receipt()).expect("receipt serializes");
+        let (head, tail) = receipt_bytes.split_at(receipt_bytes.len() / 2);
+        let split_payload = Builder::new()
+            .push_opcode(opcodes::all::OP_RETURN)
+            .push_slice(PushBytesBuf::try_from(head.to_vec()).expect("head fits a push"))
+            .push_slice(PushBytesBuf::try_from(tail.to_vec()).expect("tail fits a push"))
+            .into_script();
+
+        assert_eq!(
+            bridge_proof_receipt(&tx_with_outputs([split_payload])),
+            ProofReceipt::default()
+        );
+    }
+
+    #[test]
+    fn bridge_proof_receipt_defaults_when_proof_is_not_in_first_output() {
+        let tx = tx_with_outputs([
+            ScriptBuf::new(),
+            op_return(borsh::to_vec(&test_receipt()).expect("receipt serializes")),
+        ]);
+
+        assert_eq!(bridge_proof_receipt(&tx), ProofReceipt::default());
+    }
+
+    #[test]
+    fn bridge_proof_receipt_defaults_without_outputs() {
+        assert_eq!(
+            bridge_proof_receipt(&tx_with_outputs([])),
+            ProofReceipt::default()
+        );
+    }
 
     #[test]
     fn counterproof_keys_use_supplied_operator_table_snapshot() {

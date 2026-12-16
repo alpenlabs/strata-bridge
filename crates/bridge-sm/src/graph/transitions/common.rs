@@ -249,7 +249,7 @@ impl GraphSM {
                 signatures,
                 fulfillment_txid,
                 contest_block_height,
-                refuted_bridge_proof,
+                refuted_bridge_proof_txid,
                 counterproofs_and_confs,
                 last_bridge_proof_attempt_height,
                 ..
@@ -285,7 +285,8 @@ impl GraphSM {
 
                 // If proof is missing, then we use the absence of a valid fulfillment txid as a
                 // proxy for determining whether a claim is valid.
-                let invalid_claim = refuted_bridge_proof.is_none() && fulfillment_txid.is_none();
+                let invalid_claim =
+                    refuted_bridge_proof_txid.is_none() && fulfillment_txid.is_none();
 
                 let is_own_graph = graph_ctx.operator_idx() == graph_ctx.operator_table().pov_idx();
                 if !is_own_graph
@@ -308,7 +309,7 @@ impl GraphSM {
                 }
 
                 // A counterproof can confirm before the owner's bridge proof, which is still owed.
-                if refuted_bridge_proof.is_none()
+                if refuted_bridge_proof_txid.is_none()
                     && let Some(duty) = check_bridge_proof_attempt(
                         &cfg,
                         &graph_ctx,

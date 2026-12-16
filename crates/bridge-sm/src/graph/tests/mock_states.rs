@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-use bitcoin::OutPoint;
+use bitcoin::{OutPoint, Txid};
 use musig2::secp256k1::schnorr::Signature;
 use secp256k1::schnorr;
 use strata_bridge_primitives::types::OperatorIdx;
@@ -17,13 +17,12 @@ use strata_bridge_tx_graph::{
     game_graph::{DepositParams, GameGraphSummary},
     transactions::prelude::ClaimTx,
 };
-use zkaleido::ProofReceipt;
 
 use super::{
     CLAIM_BLOCK_HEIGHT, FULFILLMENT_BLOCK_HEIGHT, INITIAL_BLOCK_HEIGHT, LATER_BLOCK_HEIGHT,
     N_TEST_OPERATORS, TEST_ASSIGNEE, TEST_NONPOV_IDX, TEST_POV_IDX, build_test_graph_summary,
-    create_nonpov_sm, dummy_proof_receipt, test_completed_signatures, test_deposit_params,
-    test_graph_data, test_graph_sm_cfg, test_graph_sm_ctx, test_graph_summary, test_recipient_desc,
+    create_nonpov_sm, test_completed_signatures, test_deposit_params, test_graph_data,
+    test_graph_sm_cfg, test_graph_sm_ctx, test_graph_summary, test_recipient_desc,
     utils::{NonceContext, build_nonce_context},
 };
 use crate::graph::{
@@ -219,9 +218,8 @@ pub(super) fn bridge_proof_posted_state_with(
         signatures,
         fulfillment_txid: Some(*TEST_FULFILLMENT_TXID),
         contest_block_height: LATER_BLOCK_HEIGHT,
-        bridge_proof_tx: TEST_BRIDGE_PROOF_TX.clone(),
+        bridge_proof_txid: TEST_BRIDGE_PROOF_TX.compute_txid(),
         bridge_proof_block_height: LATER_BLOCK_HEIGHT,
-        proof: dummy_proof_receipt(),
         stake_spent: None,
         payout_connector_spent: None,
     }
@@ -259,7 +257,7 @@ pub(super) fn counter_proof_posted_state() -> GraphState {
         fulfillment_txid: Some(*TEST_FULFILLMENT_TXID),
         contest_block_height: LATER_BLOCK_HEIGHT,
         last_bridge_proof_attempt_height: None,
-        refuted_bridge_proof: Some((TEST_BRIDGE_PROOF_TX.clone(), dummy_proof_receipt())),
+        refuted_bridge_proof_txid: Some(TEST_BRIDGE_PROOF_TX.compute_txid()),
         counterproofs_and_confs: BTreeMap::new(),
         counterproof_nacks: BTreeMap::new(),
         stake_spent: None,
@@ -277,7 +275,7 @@ pub(super) fn counter_proof_posted_without_refuted_proof_state() -> GraphState {
         fulfillment_txid: Some(*TEST_FULFILLMENT_TXID),
         contest_block_height: LATER_BLOCK_HEIGHT,
         last_bridge_proof_attempt_height: None,
-        refuted_bridge_proof: None,
+        refuted_bridge_proof_txid: None,
         counterproofs_and_confs: BTreeMap::new(),
         counterproof_nacks: BTreeMap::new(),
         stake_spent: None,
@@ -352,13 +350,13 @@ pub(super) fn counter_proof_posted_without_refuted_proof_state_with_signatures(
 }
 
 /// Builds a mock `CounterProofPosted` state with explicit values for
-/// `refuted_bridge_proof`, confirmed counterproofs, and counterproof NACKs.
+/// `refuted_bridge_proof_txid`, confirmed counterproofs, and counterproof NACKs.
 ///
 /// Each entry of `counterprover_idxs` is mapped to its real counterproof txid
 /// from the test graph summary so the resulting state mirrors what the SM
 /// would observe on chain.
 pub(super) fn counter_proof_posted_state_with(
-    refuted_proof: Option<ProofReceipt>,
+    refuted_bridge_proof_txid: Option<Txid>,
     counterprover_idxs: &[OperatorIdx],
     nacked_idxs: &[OperatorIdx],
 ) -> GraphState {
@@ -383,7 +381,6 @@ pub(super) fn counter_proof_posted_state_with(
         })
         .collect();
 
-    let refuted_bridge_proof = refuted_proof.map(|proof| (TEST_BRIDGE_PROOF_TX.clone(), proof));
     GraphState::CounterProofPosted {
         last_block_height: LATER_BLOCK_HEIGHT,
         graph_data: test_deposit_params(),
@@ -392,7 +389,7 @@ pub(super) fn counter_proof_posted_state_with(
         fulfillment_txid: Some(*TEST_FULFILLMENT_TXID),
         contest_block_height: LATER_BLOCK_HEIGHT,
         last_bridge_proof_attempt_height: None,
-        refuted_bridge_proof,
+        refuted_bridge_proof_txid,
         counterproofs_and_confs,
         counterproof_nacks: nacked_idxs
             .iter()
@@ -408,13 +405,13 @@ pub(super) fn counter_proof_posted_state_with(
 /// Use this when the test exercises a code path that unpacks the signatures (e.g. a watchtower
 /// building a counterproof duty), which would otherwise panic on the default empty signatures.
 pub(super) fn counter_proof_posted_state_with_signatures(
-    refuted_proof: Option<ProofReceipt>,
+    refuted_bridge_proof_txid: Option<Txid>,
     counterprover_idxs: &[OperatorIdx],
     nacked_idxs: &[OperatorIdx],
     signatures: Vec<Signature>,
 ) -> GraphState {
     override_signatures(
-        counter_proof_posted_state_with(refuted_proof, counterprover_idxs, nacked_idxs),
+        counter_proof_posted_state_with(refuted_bridge_proof_txid, counterprover_idxs, nacked_idxs),
         signatures,
     )
 }

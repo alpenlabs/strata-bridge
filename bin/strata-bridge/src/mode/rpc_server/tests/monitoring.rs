@@ -48,7 +48,6 @@ use strata_bridge_tx_graph::{
     },
 };
 use strata_predicate::PredicateKey;
-use zkaleido::{Proof, ProofReceipt, PublicValues};
 
 use super::super::monitoring::{
     active_claim_from_state, aggregate_signatures_response, bridge_duties_for_deposit,
@@ -201,10 +200,6 @@ fn test_deposit_sm(deposit_idx: DepositIdx, operator_table: OperatorTable) -> De
             last_block_height: 100,
         },
     }
-}
-
-fn dummy_proof_receipt() -> ProofReceipt {
-    ProofReceipt::new(Proof::new(vec![]), PublicValues::new(vec![]))
 }
 
 fn test_graph_summary() -> GameGraphSummary {
@@ -971,9 +966,8 @@ fn reimbursement_status_reports_each_graph_state() {
                 signatures: signatures.clone(),
                 fulfillment_txid: Some(fulfillment_txid),
                 contest_block_height: 100,
-                bridge_proof_tx: generate_tx(1, 1),
+                bridge_proof_txid: generate_tx(1, 1).compute_txid(),
                 bridge_proof_block_height: 101,
-                proof: dummy_proof_receipt(),
                 stake_spent: None,
                 payout_connector_spent: None,
             },
@@ -1009,7 +1003,7 @@ fn reimbursement_status_reports_each_graph_state() {
                 fulfillment_txid: Some(fulfillment_txid),
                 contest_block_height: 100,
                 last_bridge_proof_attempt_height: None,
-                refuted_bridge_proof: None,
+                refuted_bridge_proof_txid: None,
                 counterproofs_and_confs: BTreeMap::new(),
                 counterproof_nacks: BTreeMap::new(),
                 stake_spent: None,

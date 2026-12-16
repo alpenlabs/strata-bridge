@@ -18,8 +18,8 @@ mod tests {
         duties::{GraphDuty, NagDuty},
         tests::{
             INITIAL_BLOCK_HEIGHT, N_TEST_OPERATORS, TEST_NONPOV_IDX, TEST_POV_IDX, TestGraphTxKind,
-            dummy_proof_receipt, test_completed_signatures, test_deposit_outpoint, test_graph_data,
-            test_graph_sm_cfg, test_graph_sm_ctx, test_operator_table, test_stake_outpoint,
+            test_completed_signatures, test_deposit_outpoint, test_graph_data, test_graph_sm_cfg,
+            test_graph_sm_ctx, test_operator_table, test_stake_outpoint,
         },
         watchtower::multi_anchor_spend_for_pov,
     };
@@ -156,8 +156,8 @@ mod tests {
                     game_index: deposit_params.game_index,
                     counterproof_tx: game_graph.counterproofs[0].counterproof.clone(),
                     n_of_n_signature: generate_signature(),
-                    proof: dummy_proof_receipt(),
-                    bridge_proof_tx: TestGraphTxKind::Claim.into(),
+                    bridge_proof_txid: bitcoin::Transaction::from(TestGraphTxKind::Claim)
+                        .compute_txid(),
                     operator_table: operator_table.clone(),
                     cfg: cfg.clone(),
                 },

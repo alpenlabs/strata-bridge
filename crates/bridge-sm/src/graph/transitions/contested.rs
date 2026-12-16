@@ -102,7 +102,7 @@ impl GraphSM {
                     ));
                 }
 
-                let bridge_proof = event.proof.clone();
+                let bridge_proof_txid = event.tx.compute_txid();
 
                 let is_watchtower =
                     self.context().operator_idx() != self.context().operator_table().pov_idx();
@@ -117,8 +117,7 @@ impl GraphSM {
                         &graph_data,
                         &signatures,
                         event.bridge_proof_block_height,
-                        &bridge_proof,
-                        &event.tx,
+                        bridge_proof_txid,
                         event.clone().into(),
                     )?);
                 }
@@ -130,9 +129,8 @@ impl GraphSM {
                     signatures: signatures.clone(),
                     fulfillment_txid,
                     contest_block_height,
-                    bridge_proof_tx: event.tx.clone(),
+                    bridge_proof_txid,
                     bridge_proof_block_height: event.bridge_proof_block_height,
-                    proof: bridge_proof,
                     stake_spent,
                     payout_connector_spent,
                 };
@@ -145,7 +143,7 @@ impl GraphSM {
                 signatures,
                 fulfillment_txid,
                 contest_block_height,
-                refuted_bridge_proof,
+                refuted_bridge_proof_txid,
                 counterproofs_and_confs,
                 counterproof_nacks,
                 last_bridge_proof_attempt_height,
@@ -153,7 +151,7 @@ impl GraphSM {
                 payout_connector_spent,
                 ..
             } => {
-                if refuted_bridge_proof.is_some() {
+                if refuted_bridge_proof_txid.is_some() {
                     return Err(GSMError::duplicate(self.state.clone(), event.into()));
                 }
 
@@ -166,7 +164,7 @@ impl GraphSM {
                     ));
                 }
 
-                let bridge_proof = event.proof.clone();
+                let bridge_proof_txid = event.tx.compute_txid();
                 let pov_idx = self.context().operator_table().pov_idx();
                 let is_watchtower = self.context().operator_idx() != pov_idx;
                 let counterproof_exists = counterproofs_and_confs.contains_key(&pov_idx);
@@ -179,8 +177,7 @@ impl GraphSM {
                         &graph_data,
                         &signatures,
                         event.bridge_proof_block_height,
-                        &bridge_proof,
-                        &event.tx,
+                        bridge_proof_txid,
                         event.clone().into(),
                     )?);
                 }
@@ -192,7 +189,7 @@ impl GraphSM {
                     signatures,
                     fulfillment_txid,
                     contest_block_height,
-                    refuted_bridge_proof: Some((event.tx.clone(), bridge_proof)),
+                    refuted_bridge_proof_txid: Some(bridge_proof_txid),
                     counterproofs_and_confs,
                     counterproof_nacks,
                     last_bridge_proof_attempt_height,
@@ -264,10 +261,10 @@ impl GraphSM {
                 signatures,
                 fulfillment_txid,
                 contest_block_height,
-                refuted_bridge_proof,
+                refuted_bridge_proof_txid,
                 stake_spent,
                 ..
-            } if refuted_bridge_proof.is_none() => {
+            } if refuted_bridge_proof_txid.is_none() => {
                 if event.bridge_proof_timeout_txid != graph_summary.bridge_proof_timeout {
                     return Err(GSMError::rejected(
                         self.state.clone(),
@@ -319,7 +316,7 @@ impl GraphSM {
                 signatures,
                 fulfillment_txid,
                 contest_block_height,
-                refuted_bridge_proof,
+                refuted_bridge_proof_txid,
                 counterproofs_and_confs,
                 mut counterproof_nacks,
                 last_bridge_proof_attempt_height,
@@ -394,7 +391,7 @@ impl GraphSM {
                         signatures,
                         fulfillment_txid,
                         contest_block_height,
-                        refuted_bridge_proof,
+                        refuted_bridge_proof_txid,
                         counterproofs_and_confs,
                         counterproof_nacks,
                         last_bridge_proof_attempt_height,

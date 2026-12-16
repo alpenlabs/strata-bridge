@@ -14,8 +14,8 @@ use crate::{
         state::{CounterproofData, GraphState},
         tests::{
             GraphInvalidTransition, GraphTransition, LATER_BLOCK_HEIGHT, TEST_NONPOV_IDX,
-            create_nonpov_sm, create_sm, dummy_proof_receipt, expected_potential_counterproof_duty,
-            get_state, mock_game_signatures,
+            create_nonpov_sm, create_sm, expected_potential_counterproof_duty, get_state,
+            mock_game_signatures,
             mock_states::{
                 TEST_FULFILLMENT_TXID, TEST_GRAPH_SUMMARY, all_state_variants,
                 bridge_proof_posted_state, contested_state, contested_state_with,
@@ -36,7 +36,6 @@ fn bridge_proof_event() -> BridgeProofConfirmedEvent {
     BridgeProofConfirmedEvent {
         bridge_proof_block_height: BRIDGE_PROOF_BLOCK_HEIGHT,
         tx: test_bridge_proof_tx(),
-        proof: dummy_proof_receipt(),
     }
 }
 
@@ -61,9 +60,8 @@ fn event_accepted_pov_no_duties() {
             signatures: vec![],
             fulfillment_txid: Some(*TEST_FULFILLMENT_TXID),
             contest_block_height: LATER_BLOCK_HEIGHT,
-            bridge_proof_tx: event.tx.clone(),
+            bridge_proof_txid: event.tx.compute_txid(),
             bridge_proof_block_height: BRIDGE_PROOF_BLOCK_HEIGHT,
-            proof: dummy_proof_receipt(),
             stake_spent: None,
             payout_connector_spent: None,
         },
@@ -85,8 +83,7 @@ fn watchtower_emits_potential_counterproof_when_proof_valid() {
         &sm,
         &signatures,
         BRIDGE_PROOF_BLOCK_HEIGHT,
-        &dummy_proof_receipt(),
-        &event.tx,
+        event.tx.compute_txid(),
     );
 
     test_transition::<GraphSM, _, _, _, _, _, _, _>(
@@ -103,9 +100,8 @@ fn watchtower_emits_potential_counterproof_when_proof_valid() {
                 signatures,
                 fulfillment_txid: Some(*TEST_FULFILLMENT_TXID),
                 contest_block_height: LATER_BLOCK_HEIGHT,
-                bridge_proof_tx: event.tx.clone(),
+                bridge_proof_txid: event.tx.compute_txid(),
                 bridge_proof_block_height: BRIDGE_PROOF_BLOCK_HEIGHT,
-                proof: dummy_proof_receipt(),
                 stake_spent: None,
                 payout_connector_spent: None,
             },
@@ -128,8 +124,7 @@ fn watchtower_emits_potential_counterproof_even_when_proof_invalid() {
         &sm,
         &signatures,
         BRIDGE_PROOF_BLOCK_HEIGHT,
-        &dummy_proof_receipt(),
-        &event.tx,
+        event.tx.compute_txid(),
     );
 
     test_transition::<GraphSM, _, _, _, _, _, _, _>(
@@ -149,9 +144,8 @@ fn watchtower_emits_potential_counterproof_even_when_proof_invalid() {
                 signatures,
                 fulfillment_txid: Some(*TEST_FULFILLMENT_TXID),
                 contest_block_height: LATER_BLOCK_HEIGHT,
-                bridge_proof_tx: event.tx.clone(),
+                bridge_proof_txid: event.tx.compute_txid(),
                 bridge_proof_block_height: BRIDGE_PROOF_BLOCK_HEIGHT,
-                proof: dummy_proof_receipt(),
                 stake_spent: None,
                 payout_connector_spent: None,
             },
@@ -175,8 +169,7 @@ fn accepts_bridge_proof_posted_after_counterproof() {
         &sm,
         &signatures,
         BRIDGE_PROOF_BLOCK_HEIGHT,
-        &dummy_proof_receipt(),
-        &event_tx,
+        event_tx.compute_txid(),
     );
 
     test_transition::<GraphSM, _, _, _, _, _, _, _>(
@@ -196,7 +189,7 @@ fn accepts_bridge_proof_posted_after_counterproof() {
                 fulfillment_txid: Some(*TEST_FULFILLMENT_TXID),
                 contest_block_height: LATER_BLOCK_HEIGHT,
                 last_bridge_proof_attempt_height: None,
-                refuted_bridge_proof: Some((event_tx.clone(), dummy_proof_receipt())),
+                refuted_bridge_proof_txid: Some(event_tx.compute_txid()),
                 counterproofs_and_confs: Default::default(),
                 counterproof_nacks: Default::default(),
                 stake_spent: None,
@@ -221,8 +214,7 @@ fn watchtower_emits_potential_counterproof_on_late_proof_even_when_invalid() {
         &sm,
         &signatures,
         BRIDGE_PROOF_BLOCK_HEIGHT,
-        &dummy_proof_receipt(),
-        &event.tx,
+        event.tx.compute_txid(),
     );
 
     let from_state = GraphState::CounterProofPosted {
@@ -233,7 +225,7 @@ fn watchtower_emits_potential_counterproof_on_late_proof_even_when_invalid() {
         fulfillment_txid: Some(*TEST_FULFILLMENT_TXID),
         contest_block_height: LATER_BLOCK_HEIGHT,
         last_bridge_proof_attempt_height: None,
-        refuted_bridge_proof: None,
+        refuted_bridge_proof_txid: None,
         counterproofs_and_confs: Default::default(),
         counterproof_nacks: Default::default(),
         stake_spent: None,
@@ -258,7 +250,7 @@ fn watchtower_emits_potential_counterproof_on_late_proof_even_when_invalid() {
                 fulfillment_txid: Some(*TEST_FULFILLMENT_TXID),
                 contest_block_height: LATER_BLOCK_HEIGHT,
                 last_bridge_proof_attempt_height: None,
-                refuted_bridge_proof: Some((event.tx.clone(), dummy_proof_receipt())),
+                refuted_bridge_proof_txid: Some(event.tx.compute_txid()),
                 counterproofs_and_confs: Default::default(),
                 counterproof_nacks: Default::default(),
                 stake_spent: None,
@@ -292,9 +284,8 @@ fn pov_watchtower_skips_counterproof_even_when_proof_invalid() {
                 signatures: vec![],
                 fulfillment_txid: Some(*TEST_FULFILLMENT_TXID),
                 contest_block_height: LATER_BLOCK_HEIGHT,
-                bridge_proof_tx: event.tx.clone(),
+                bridge_proof_txid: event.tx.compute_txid(),
                 bridge_proof_block_height: BRIDGE_PROOF_BLOCK_HEIGHT,
-                proof: dummy_proof_receipt(),
                 stake_spent: None,
                 payout_connector_spent: None,
             },
@@ -328,7 +319,7 @@ fn watchtower_skips_counterproof_when_already_posted_on_late_invalid_proof() {
         fulfillment_txid: Some(*TEST_FULFILLMENT_TXID),
         contest_block_height: LATER_BLOCK_HEIGHT,
         last_bridge_proof_attempt_height: None,
-        refuted_bridge_proof: None,
+        refuted_bridge_proof_txid: None,
         counterproofs_and_confs: counterproofs_and_confs.clone(),
         counterproof_nacks: BTreeMap::new(),
         stake_spent: None,
@@ -354,7 +345,7 @@ fn watchtower_skips_counterproof_when_already_posted_on_late_invalid_proof() {
                 fulfillment_txid: Some(*TEST_FULFILLMENT_TXID),
                 contest_block_height: LATER_BLOCK_HEIGHT,
                 last_bridge_proof_attempt_height: None,
-                refuted_bridge_proof: Some((event_tx, dummy_proof_receipt())),
+                refuted_bridge_proof_txid: Some(event_tx.compute_txid()),
                 counterproofs_and_confs,
                 counterproof_nacks: BTreeMap::new(),
                 stake_spent: None,
@@ -390,7 +381,7 @@ fn pov_skips_counterproof_on_late_invalid_proof() {
                 fulfillment_txid: Some(*TEST_FULFILLMENT_TXID),
                 contest_block_height: LATER_BLOCK_HEIGHT,
                 last_bridge_proof_attempt_height: None,
-                refuted_bridge_proof: Some((event_tx, dummy_proof_receipt())),
+                refuted_bridge_proof_txid: Some(event_tx.compute_txid()),
                 counterproofs_and_confs: Default::default(),
                 counterproof_nacks: Default::default(),
                 stake_spent: None,
@@ -422,7 +413,6 @@ fn event_rejected_wrong_outpoint_from_contested() {
     let event = BridgeProofConfirmedEvent {
         bridge_proof_block_height: BRIDGE_PROOF_BLOCK_HEIGHT,
         tx: generate_tx(0, 0),
-        proof: dummy_proof_receipt(),
     };
 
     test_graph_invalid_transition(GraphInvalidTransition {
@@ -437,7 +427,6 @@ fn event_rejected_wrong_outpoint_from_counterproof_posted() {
     let event = BridgeProofConfirmedEvent {
         bridge_proof_block_height: BRIDGE_PROOF_BLOCK_HEIGHT,
         tx: generate_tx(0, 0),
-        proof: dummy_proof_receipt(),
     };
 
     test_graph_invalid_transition(GraphInvalidTransition {
@@ -521,7 +510,7 @@ fn counter_proof_posted_without_refuted_proof_state_with_timeout_txid(
         fulfillment_txid: Some(*TEST_FULFILLMENT_TXID),
         contest_block_height: LATER_BLOCK_HEIGHT,
         last_bridge_proof_attempt_height: None,
-        refuted_bridge_proof: None,
+        refuted_bridge_proof_txid: None,
         counterproofs_and_confs: Default::default(),
         counterproof_nacks: Default::default(),
         stake_spent: None,
@@ -532,8 +521,8 @@ fn counter_proof_posted_without_refuted_proof_state_with_timeout_txid(
 /// Returns `true` if the state is valid for [`GraphEvent::BridgeProofConfirmed`].
 fn state_is_valid(state: &GraphState) -> bool {
     matches!(state, GraphState::Contested { .. })
-        || matches!(state, GraphState::CounterProofPosted { refuted_bridge_proof, .. } if refuted_bridge_proof.is_none())
+        || matches!(state, GraphState::CounterProofPosted { refuted_bridge_proof_txid, .. } if refuted_bridge_proof_txid.is_none())
         // Yield Duplicate error, but still valid to receive the event:
         || matches!(state, GraphState::BridgeProofPosted { .. })
-        || matches!(state, GraphState::CounterProofPosted { refuted_bridge_proof, .. } if refuted_bridge_proof.is_some())
+        || matches!(state, GraphState::CounterProofPosted { refuted_bridge_proof_txid, .. } if refuted_bridge_proof_txid.is_some())
 }

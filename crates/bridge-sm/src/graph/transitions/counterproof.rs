@@ -73,7 +73,7 @@ impl GraphSM {
                     signatures,
                     fulfillment_txid,
                     contest_block_height,
-                    refuted_bridge_proof: None,
+                    refuted_bridge_proof_txid: None,
                     counterproofs_and_confs,
                     counterproof_nacks: BTreeMap::new(),
                     last_bridge_proof_attempt_height,
@@ -90,8 +90,7 @@ impl GraphSM {
                 signatures,
                 fulfillment_txid,
                 contest_block_height,
-                proof,
-                bridge_proof_tx,
+                bridge_proof_txid,
                 stake_spent,
                 payout_connector_spent,
                 ..
@@ -116,7 +115,7 @@ impl GraphSM {
                     signatures,
                     fulfillment_txid,
                     contest_block_height,
-                    refuted_bridge_proof: Some((bridge_proof_tx, proof)),
+                    refuted_bridge_proof_txid: Some(bridge_proof_txid),
                     counterproofs_and_confs,
                     counterproof_nacks: BTreeMap::new(),
                     last_bridge_proof_attempt_height: None,
@@ -133,7 +132,7 @@ impl GraphSM {
                 signatures,
                 fulfillment_txid,
                 contest_block_height,
-                refuted_bridge_proof,
+                refuted_bridge_proof_txid,
                 counterproof_nacks,
                 mut last_bridge_proof_attempt_height,
                 stake_spent,
@@ -147,7 +146,7 @@ impl GraphSM {
                 let (mut duties, completed_signatures) =
                     self.validate_counterproof_and_nack(&cfg, &event, &graph_data, &graph_summary)?;
 
-                if refuted_bridge_proof.is_none()
+                if refuted_bridge_proof_txid.is_none()
                     && let Some(duty) = check_bridge_proof_attempt(
                         &cfg,
                         self.context(),
@@ -178,7 +177,7 @@ impl GraphSM {
                     signatures,
                     fulfillment_txid,
                     contest_block_height,
-                    refuted_bridge_proof,
+                    refuted_bridge_proof_txid,
                     counterproofs_and_confs,
                     counterproof_nacks,
                     last_bridge_proof_attempt_height,

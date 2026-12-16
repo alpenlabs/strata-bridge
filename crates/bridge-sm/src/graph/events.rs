@@ -11,7 +11,6 @@ use bitcoin_bosd::Descriptor;
 use musig2::{PartialSignature, PubNonce};
 use strata_bridge_p2p_types::NagRequestPayload;
 use strata_bridge_primitives::types::{BitcoinBlockHeight, GraphIdx, OperatorIdx};
-use zkaleido::ProofReceipt;
 
 use crate::signals::DepositToGraph;
 
@@ -110,9 +109,6 @@ pub struct BridgeProofConfirmedEvent {
 
     /// The bridge proof transaction.
     pub tx: Transaction,
-
-    /// The bridge proof.
-    pub proof: ProofReceipt,
 }
 
 /// Event notifying that a bridge proof timeout transaction has been confirmed on-chain.

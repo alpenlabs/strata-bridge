@@ -15,7 +15,6 @@ use strata_bridge_tx_graph::game_graph::{DepositParams, GameGraphSummary};
 use super::{
     ASSIGNMENT_DEADLINE, CLAIM_BLOCK_HEIGHT, FULFILLMENT_BLOCK_HEIGHT, INITIAL_BLOCK_HEIGHT,
     LATER_BLOCK_HEIGHT, TEST_DEPOSIT_IDX, TEST_NONPOV_IDX, TEST_POV_IDX, create_sm,
-    dummy_proof_receipt,
     mock_states::{
         TEST_GRAPH_SUMMARY, adaptors_verified_state, all_state_variants, nonces_collected_state,
         test_nonce_context_with,
@@ -170,7 +169,6 @@ fn bridge_proof_confirmed_event() -> GraphEvent {
     BridgeProofConfirmedEvent {
         bridge_proof_block_height: LATER_BLOCK_HEIGHT,
         tx: test_bridge_proof_tx(),
-        proof: dummy_proof_receipt(),
     }
     .into()
 }
@@ -307,12 +305,12 @@ const CASES: [TransitionCase; 14] = [
         arm: |state| match state {
             GraphState::Contested { .. }
             | GraphState::CounterProofPosted {
-                refuted_bridge_proof: None,
+                refuted_bridge_proof_txid: None,
                 ..
             } => Arm::Accepts,
             GraphState::BridgeProofPosted { .. }
             | GraphState::CounterProofPosted {
-                refuted_bridge_proof: Some(_),
+                refuted_bridge_proof_txid: Some(_),
                 ..
             } => Arm::Duplicate,
             _ => Arm::Invalid,
@@ -325,7 +323,7 @@ const CASES: [TransitionCase; 14] = [
         arm: |state| match state {
             GraphState::Contested { .. }
             | GraphState::CounterProofPosted {
-                refuted_bridge_proof: None,
+                refuted_bridge_proof_txid: None,
                 ..
             } => Arm::Accepts,
             GraphState::BridgeProofTimedout { .. } => Arm::Duplicate,
