@@ -19,7 +19,8 @@
 //! Under safe harbour nothing is asked: registered deposits are aborted.
 
 pub use strata_bridge_exec::sidecar_hook::{
-    DepositParticipationRequest, ParticipationDecision, SIDECAR_RETRY_INTERVAL, SidecarHook,
+    DepositParticipationRequest, FulfillmentDecision, ParticipationDecision,
+    SIDECAR_RETRY_INTERVAL, SidecarHook, WithdrawalFulfillmentRequest,
 };
 use strata_bridge_primitives::types::DepositIdx;
 use strata_bridge_sm::deposit::state::DepositState;
@@ -75,7 +76,8 @@ pub(crate) mod testing {
 
     use super::*;
 
-    /// A hook that answers from a fixed table and records every request it is asked about.
+    /// A hook that answers deposits from a fixed table, records every deposit request it is asked
+    /// about, and never decides a withdrawal.
     #[derive(Debug, Default)]
     pub(crate) struct FixedHook {
         decisions: Mutex<BTreeMap<DepositIdx, ParticipationDecision>>,
@@ -88,7 +90,7 @@ pub(crate) mod testing {
             self.decisions.lock().unwrap().insert(deposit_idx, decision);
         }
 
-        /// Returns every request asked so far, in order.
+        /// Returns every participation request asked so far, in order.
         pub(crate) fn asked(&self) -> Vec<DepositParticipationRequest> {
             self.asked.lock().unwrap().clone()
         }
@@ -105,6 +107,13 @@ pub(crate) mod testing {
                 .unwrap()
                 .get(&request.deposit_idx)
                 .copied()
+        }
+
+        fn withdrawal_fulfillment(
+            &self,
+            _request: &WithdrawalFulfillmentRequest,
+        ) -> Option<FulfillmentDecision> {
+            None
         }
     }
 }
