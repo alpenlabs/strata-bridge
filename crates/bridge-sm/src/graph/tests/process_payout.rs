@@ -9,7 +9,7 @@ mod tests {
         state::GraphState,
         tests::{
             ASSIGNMENT_DEADLINE, CLAIM_BLOCK_HEIGHT, GraphInvalidTransition, GraphTransition,
-            INITIAL_BLOCK_HEIGHT, LATER_BLOCK_HEIGHT, TEST_POV_IDX, dummy_proof_receipt,
+            INITIAL_BLOCK_HEIGHT, LATER_BLOCK_HEIGHT, TEST_POV_IDX,
             mock_states::{
                 all_nackd_state, assigned_state, bridge_proof_posted_state, claimed_state,
                 contested_state, counter_proof_posted_state,
@@ -116,9 +116,8 @@ mod tests {
                 signatures: Default::default(),
                 fulfillment_txid: Some(generate_txid()),
                 contest_block_height: LATER_BLOCK_HEIGHT,
-                bridge_proof_tx: generate_tx(1, 1),
+                bridge_proof_txid: generate_tx(1, 1).compute_txid(),
                 bridge_proof_block_height: LATER_BLOCK_HEIGHT,
-                proof: dummy_proof_receipt(),
                 stake_spent: None,
                 payout_connector_spent: None,
             },

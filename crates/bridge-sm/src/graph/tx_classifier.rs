@@ -1,9 +1,7 @@
 //! [`TxClassifier`] implementation for [`GraphSM`].
 
 use bitcoin::Transaction;
-use strata_bridge_counterproof::statements::extract_op_return_payload;
 use strata_bridge_primitives::types::BitcoinBlockHeight;
-use zkaleido::ProofReceipt;
 
 use crate::{
     graph::{
@@ -322,19 +320,8 @@ impl TxClassifier for GraphSM {
 }
 
 fn bridge_proof_event(tx: &Transaction, height: BitcoinBlockHeight) -> GraphEvent {
-    // The operator embeds a borsh-encoded `ProofReceipt` in the OP_RETURN payload (the same
-    // encoding the counterproof guest parses). A payload that fails to decode still classifies
-    // as a bridge proof event so it can be challenged as an invalid proof.
-    let proof = tx
-        .output
-        .first()
-        .and_then(|output| extract_op_return_payload(&output.script_pubkey))
-        .and_then(|payload| borsh::from_slice::<ProofReceipt>(payload).ok())
-        .unwrap_or_default();
-
     GraphEvent::BridgeProofConfirmed(BridgeProofConfirmedEvent {
         bridge_proof_block_height: height,
         tx: tx.clone(),
-        proof,
     })
 }

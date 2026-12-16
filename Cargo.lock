@@ -12275,7 +12275,6 @@ dependencies = [
  "toml 0.8.23",
  "tower",
  "tracing",
- "zkaleido",
 ]
 
 [[package]]
@@ -12663,7 +12662,6 @@ version = "0.1.0"
 dependencies = [
  "bitcoin",
  "bitcoin-bosd 0.14.0",
- "borsh",
  "musig2",
  "postcard",
  "proptest",
@@ -12673,7 +12671,6 @@ dependencies = [
  "strata-asm-common",
  "strata-asm-proto-bridge-txs",
  "strata-bridge-connectors",
- "strata-bridge-counterproof",
  "strata-bridge-p2p-types",
  "strata-bridge-primitives",
  "strata-bridge-test-utils",
@@ -12683,7 +12680,6 @@ dependencies = [
  "strata-predicate",
  "thiserror 2.0.18",
  "tracing",
- "zkaleido",
 ]
 
 [[package]]

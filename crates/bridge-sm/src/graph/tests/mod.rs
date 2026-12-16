@@ -22,7 +22,7 @@ use std::{
 };
 
 use bitcoin::{
-    Amount, Network, OutPoint, ScriptBuf, Transaction, TxIn,
+    Amount, Network, OutPoint, ScriptBuf, Transaction, TxIn, Txid,
     hashes::{Hash, sha256},
     relative,
 };
@@ -47,7 +47,6 @@ use strata_bridge_tx_graph::{
 };
 use strata_mosaic_client_api::types::CompletedSignatures;
 use strata_predicate::PredicateKey;
-use zkaleido::{Proof, ProofReceipt, PublicValues};
 
 pub(super) use crate::testing::fixtures::{
     LATER_BLOCK_HEIGHT, TEST_ASSIGNEE, TEST_DEPOSIT_AMOUNT, TEST_DEPOSIT_IDX, TEST_OPERATOR_FEE,
@@ -73,12 +72,6 @@ use crate::{
         transition::{InvalidTransition, test_invalid_transition},
     },
 };
-
-// ===== Dummy Values =====
-
-pub(super) fn dummy_proof_receipt() -> ProofReceipt {
-    ProofReceipt::new(Proof::new(vec![]), PublicValues::new(vec![]))
-}
 
 // ===== Test Constants =====
 /// Block height used as the initial state in tests.
@@ -506,8 +499,7 @@ pub(super) fn expected_potential_counterproof_duty(
     sm: &GraphSM,
     signatures: &[Signature],
     last_block_height: BitcoinBlockHeight,
-    proof: &ProofReceipt,
-    bridge_proof_tx: &Transaction,
+    bridge_proof_txid: Txid,
 ) -> GraphDuty {
     let graph_data = test_deposit_params();
     let game_graph =
@@ -532,8 +524,7 @@ pub(super) fn expected_potential_counterproof_duty(
             .counterproof
             .clone(),
         n_of_n_signature,
-        proof: proof.clone(),
-        bridge_proof_tx: bridge_proof_tx.clone(),
+        bridge_proof_txid,
         operator_table: sm.context().operator_table().clone(),
         cfg: cfg.clone(),
     }

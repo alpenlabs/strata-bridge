@@ -29,12 +29,13 @@ mod tests {
                 ASSIGNMENT_DEADLINE, CLAIM_BLOCK_HEIGHT, CONTEST_TIMELOCK_BLOCKS,
                 FULFILLMENT_BLOCK_HEIGHT, GraphHandlerOutput, INITIAL_BLOCK_HEIGHT,
                 LATER_BLOCK_HEIGHT, N_TEST_OPERATORS, TEST_ASSIGNEE, TEST_DEPOSIT_IDX,
-                TEST_NONPOV_IDX, TEST_POV_IDX, create_nonpov_sm, create_sm, dummy_proof_receipt,
+                TEST_NONPOV_IDX, TEST_POV_IDX, create_nonpov_sm, create_sm,
                 expected_potential_counterproof_duty, mock_game_signatures,
                 mock_states::{
-                    assigned_state, bridge_proof_posted_state, bridge_proof_posted_state_with,
-                    claimed_state, contested_state, counter_proof_posted_state,
-                    counter_proof_posted_state_with, counter_proof_posted_state_with_signatures,
+                    TEST_BRIDGE_PROOF_TX, assigned_state, bridge_proof_posted_state,
+                    bridge_proof_posted_state_with, claimed_state, contested_state,
+                    counter_proof_posted_state, counter_proof_posted_state_with,
+                    counter_proof_posted_state_with_signatures,
                     counter_proof_posted_without_refuted_proof_state, faulty_claimed_state,
                     graph_signed_state, terminal_states, test_graph_generated_state,
                     test_nonce_context,
@@ -565,22 +566,21 @@ mod tests {
         sm: &GraphSM,
         state: &GraphState,
     ) -> GraphDuty {
-        let (signatures, last_block_height, proof, bridge_proof_tx) = match state {
+        let (signatures, last_block_height, bridge_proof_txid) = match state {
             GraphState::BridgeProofPosted {
                 last_block_height,
                 signatures,
-                proof,
-                bridge_proof_tx,
+                bridge_proof_txid,
                 ..
-            } => (signatures, *last_block_height, proof, bridge_proof_tx),
+            } => (signatures, *last_block_height, *bridge_proof_txid),
             GraphState::CounterProofPosted {
                 last_block_height,
                 signatures,
-                refuted_bridge_proof: Some((bridge_proof_tx, proof)),
+                refuted_bridge_proof_txid: Some(bridge_proof_txid),
                 ..
-            } => (signatures, *last_block_height, proof, bridge_proof_tx),
+            } => (signatures, *last_block_height, *bridge_proof_txid),
             _ => panic!(
-                "expected BridgeProofPosted or CounterProofPosted with refuted_bridge_proof present"
+                "expected BridgeProofPosted or CounterProofPosted with refuted_bridge_proof_txid present"
             ),
         };
 
@@ -589,8 +589,7 @@ mod tests {
             sm,
             signatures,
             last_block_height,
-            proof,
-            bridge_proof_tx,
+            bridge_proof_txid,
         )
     }
 
@@ -734,8 +733,11 @@ mod tests {
     fn test_retry_tick_emits_nack_in_counter_proof_posted_for_pov_graph_when_refuted_proof_present()
     {
         let cfg = test_graph_sm_cfg();
-        let state =
-            counter_proof_posted_state_with(Some(dummy_proof_receipt()), &[TEST_NONPOV_IDX], &[]);
+        let state = counter_proof_posted_state_with(
+            Some(TEST_BRIDGE_PROOF_TX.compute_txid()),
+            &[TEST_NONPOV_IDX],
+            &[],
+        );
         let sm = create_sm(state.clone());
         let expected_duty = expected_counterproof_nack_duty(&cfg, &sm, &state, TEST_NONPOV_IDX);
 
@@ -754,7 +756,7 @@ mod tests {
     fn test_retry_tick_skips_nack_for_counterproof_without_signatures() {
         let cfg = test_graph_sm_cfg();
         let mut state = counter_proof_posted_state_with(
-            Some(dummy_proof_receipt()),
+            Some(TEST_BRIDGE_PROOF_TX.compute_txid()),
             &[TEST_NONPOV_IDX, 2],
             &[],
         );
@@ -789,7 +791,7 @@ mod tests {
 
         let cfg = test_graph_sm_cfg();
         let state = counter_proof_posted_state_with(
-            Some(dummy_proof_receipt()),
+            Some(TEST_BRIDGE_PROOF_TX.compute_txid()),
             &[TEST_NONPOV_IDX, SECOND_NONPOV_IDX],
             &[],
         );
@@ -816,7 +818,7 @@ mod tests {
             test_graph_sm_cfg(),
             GraphHandlerOutput {
                 state: counter_proof_posted_state_with(
-                    Some(dummy_proof_receipt()),
+                    Some(TEST_BRIDGE_PROOF_TX.compute_txid()),
                     &[TEST_NONPOV_IDX],
                     &[TEST_NONPOV_IDX],
                 ),
@@ -866,7 +868,7 @@ mod tests {
             .expect("game graph is valid");
         let signatures = mock_game_signatures(&game_graph);
         let state = counter_proof_posted_state_with_signatures(
-            Some(dummy_proof_receipt()),
+            Some(TEST_BRIDGE_PROOF_TX.compute_txid()),
             &[],
             &[],
             signatures,
@@ -891,7 +893,7 @@ mod tests {
             test_graph_sm_cfg(),
             GraphHandlerOutput {
                 state: counter_proof_posted_state_with(
-                    Some(dummy_proof_receipt()),
+                    Some(TEST_BRIDGE_PROOF_TX.compute_txid()),
                     &[TEST_NONPOV_IDX],
                     &[],
                 ),
@@ -918,7 +920,7 @@ mod tests {
             .expect("game graph is valid");
         let signatures = mock_game_signatures(&game_graph);
         let state = counter_proof_posted_state_with_signatures(
-            Some(dummy_proof_receipt()),
+            Some(TEST_BRIDGE_PROOF_TX.compute_txid()),
             &[],
             &[],
             signatures,
@@ -947,7 +949,7 @@ mod tests {
             cfg,
             GraphHandlerOutput {
                 state: counter_proof_posted_state_with(
-                    Some(dummy_proof_receipt()),
+                    Some(TEST_BRIDGE_PROOF_TX.compute_txid()),
                     &[TEST_NONPOV_IDX],
                     &[],
                 ),

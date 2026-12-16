@@ -191,8 +191,7 @@ pub async fn execute_graph_duty(
             game_index,
             counterproof_tx,
             n_of_n_signature,
-            proof,
-            bridge_proof_tx,
+            bridge_proof_txid,
             operator_table,
             cfg: graph_cfg,
         } => {
@@ -205,8 +204,7 @@ pub async fn execute_graph_duty(
                 *game_index,
                 *last_block_height,
                 *n_of_n_signature,
-                proof.clone(),
-                bridge_proof_tx.clone(),
+                *bridge_proof_txid,
                 operator_table,
             )
             .await

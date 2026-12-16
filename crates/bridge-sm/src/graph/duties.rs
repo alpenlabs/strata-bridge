@@ -23,7 +23,6 @@ use strata_bridge_tx_graph::transactions::{
     prelude::{ContestTx, CounterproofNackTx, UnstakingBlockPayoutTx},
 };
 use strata_mosaic_client_api::types::CompletedSignatures;
-use zkaleido::ProofReceipt;
 
 use crate::graph::config::GraphSMCfg;
 
@@ -304,11 +303,8 @@ pub enum GraphDuty {
         /// Pre-computed aggregated N-of-N signature for the counterproof input.
         n_of_n_signature: Signature,
 
-        /// The bridge proof to evaluate and potentially counter.
-        proof: ProofReceipt,
-
-        /// The on-chain bridge proof transaction to refute.
-        bridge_proof_tx: Transaction,
+        /// The txid of the on-chain bridge proof transaction to evaluate and potentially refute.
+        bridge_proof_txid: Txid,
 
         /// Operator table snapshot from the GraphSM that emitted this duty.
         operator_table: OperatorTable,
