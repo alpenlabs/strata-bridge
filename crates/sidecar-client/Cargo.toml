@@ -1,0 +1,14 @@
+[package]
+name = "strata-bridge-sidecar-client"
+version = "0.1.0"
+edition = "2024"
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+toml.workspace = true
