@@ -1,11 +1,13 @@
 //! This module contains the executors for performing duties emitted in the Graph State Machine
 //! transitions.
 
+mod asm_fetch;
 mod bridge_proof;
 mod common;
 mod contested;
 mod counterproof;
 mod counterproof_nack;
+mod proving;
 mod uncontested;
 mod unstaking_burn;
 
