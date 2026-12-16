@@ -12676,6 +12676,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "strata-bridge-sidecar-client"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "toml 0.8.23",
+ "url",
+]
+
+[[package]]
 name = "strata-bridge-sm"
 version = "0.1.0"
 dependencies = [
