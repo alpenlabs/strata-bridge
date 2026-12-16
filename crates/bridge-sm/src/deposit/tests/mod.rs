@@ -416,7 +416,7 @@ impl Arbitrary for DepositState {
 
         prop_oneof![
             (block_height.clone()).prop_map(|height| {
-                DepositState::Created {
+                DepositState::Accepted {
                     last_block_height: height,
                     deposit_transaction: test_deposit_txn(),
                     claim_txids: BTreeMap::new(),

@@ -167,7 +167,7 @@ pub(super) fn bridge_duties_for_operator_pk(
 const fn has_deposit_duty(state: &DepositState) -> bool {
     matches!(
         state,
-        DepositState::Created { .. }
+        DepositState::Accepted { .. }
             | DepositState::GraphGenerated { .. }
             | DepositState::DepositNoncesCollected { .. }
             | DepositState::DepositPartialsCollected { .. }
@@ -192,7 +192,7 @@ pub(super) const fn duty_applies_to_operator(
 pub(super) const fn withdrawal_status(deposit_state: &DepositState) -> Option<RpcWithdrawalStatus> {
     match deposit_state {
         // Unassigned states
-        DepositState::Created { .. }
+        DepositState::Accepted { .. }
         | DepositState::GraphGenerated { .. }
         | DepositState::DepositNoncesCollected { .. }
         | DepositState::DepositPartialsCollected { .. }

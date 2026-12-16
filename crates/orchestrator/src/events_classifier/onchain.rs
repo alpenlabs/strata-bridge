@@ -986,7 +986,7 @@ mod tests {
         assert!(
             matches!(
                 registry.get_deposit(&1).unwrap().state(),
-                DepositState::Created { .. }
+                DepositState::Accepted { .. }
             ),
             "the slot freed earlier in the block admits the later DRT"
         );
@@ -1013,7 +1013,7 @@ mod tests {
         );
         assert!(matches!(
             registry.get_deposit(&1).unwrap().state(),
-            DepositState::Created { .. }
+            DepositState::Accepted { .. }
         ));
         assert_eq!(graph_ids_of(&registry, 1), N_TEST_OPERATORS);
     }
@@ -1032,7 +1032,7 @@ mod tests {
 
         assert!(matches!(
             registry.get_deposit(&0).unwrap().state(),
-            DepositState::Created { .. }
+            DepositState::Accepted { .. }
         ));
         assert_eq!(
             registry

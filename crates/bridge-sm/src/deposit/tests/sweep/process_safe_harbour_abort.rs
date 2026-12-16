@@ -25,11 +25,11 @@ mod tests {
         })
     }
 
-    /// Tests that the abort from `Created` reaches `Aborted` and tears down the graphs.
+    /// Tests that the abort from `Accepted` reaches `Aborted` and tears down the graphs.
     #[test]
-    fn test_safe_harbour_abort_from_created() {
+    fn test_safe_harbour_abort_from_accepted() {
         test_deposit_transition(DepositTransition {
-            from_state: DepositState::Created {
+            from_state: DepositState::Accepted {
                 deposit_transaction: test_deposit_txn(),
                 last_block_height: INITIAL_BLOCK_HEIGHT,
                 claim_txids: BTreeMap::new(),

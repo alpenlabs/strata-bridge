@@ -24,7 +24,7 @@ mod tests {
     /// States that have a deposit request outpoint (pre-deposit).
     fn pre_deposit_states() -> Vec<DepositState> {
         vec![
-            DepositState::Created {
+            DepositState::Accepted {
                 last_block_height: LATER_BLOCK_HEIGHT,
                 deposit_transaction: test_deposit_txn(),
                 claim_txids: BTreeMap::new(),
@@ -73,7 +73,7 @@ mod tests {
     fn early_pre_deposit_states() -> Vec<DepositState> {
         let h = LATER_BLOCK_HEIGHT;
         vec![
-            DepositState::Created {
+            DepositState::Accepted {
                 last_block_height: h,
                 deposit_transaction: test_deposit_txn(),
                 claim_txids: BTreeMap::new(),

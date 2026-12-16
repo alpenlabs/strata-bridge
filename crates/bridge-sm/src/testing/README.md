@@ -65,7 +65,7 @@ Helpers specific to a particular state machine but **reusable across multiple st
 ```rust
 use crate::deposit::testing::*;
 
-let sm = create_sm(DepositState::Created { ... });
+let sm = create_sm(DepositState::Accepted { ... });
 let cfg = test_cfg();
 ```
 
@@ -453,11 +453,12 @@ pub fn arb_terminal_state() -> impl Strategy<Value = DepositState> { /* ... */ }
 
 ```rust
 #[test]
-fn test_drt_takeback_from_created() {
+fn test_drt_takeback_from_accepted() {
     let outpoint = OutPoint::default();
-    let state = DepositState::Created {
-        deposit_request_outpoint: outpoint,
-        block_height: INITIAL_BLOCK_HEIGHT,
+    let state = DepositState::Accepted {
+        deposit_transaction: test_deposit_txn(),
+        last_block_height: INITIAL_BLOCK_HEIGHT,
+        claim_txids: BTreeMap::new(),
     };
 
     let tx = test_takeback_tx(outpoint);

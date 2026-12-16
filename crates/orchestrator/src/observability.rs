@@ -336,7 +336,7 @@ const fn stake_duty_kind(duty: &StakeDuty) -> &'static str {
 
 pub(crate) const fn deposit_state_kind(state: &DepositState) -> &'static str {
     match state {
-        DepositState::Created { .. } => "created",
+        DepositState::Accepted { .. } => "accepted",
         DepositState::GraphGenerated { .. } => "graph_generated",
         DepositState::DepositNoncesCollected { .. } => "deposit_nonces_collected",
         DepositState::DepositPartialsCollected { .. } => "deposit_partials_collected",

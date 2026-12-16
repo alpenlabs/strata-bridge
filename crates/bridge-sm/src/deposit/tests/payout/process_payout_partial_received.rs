@@ -361,7 +361,7 @@ mod tests {
         let partial_sig = generate_partial_signature();
 
         let pre_deposit_states = [
-            DepositState::Created {
+            DepositState::Accepted {
                 deposit_transaction: test_deposit_txn(),
                 last_block_height: INITIAL_BLOCK_HEIGHT,
                 claim_txids: BTreeMap::new(),

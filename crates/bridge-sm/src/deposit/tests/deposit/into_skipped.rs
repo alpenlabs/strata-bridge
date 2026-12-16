@@ -7,7 +7,7 @@ mod tests {
     /// operators that admitted the request.
     #[test]
     fn test_into_skipped_keeps_context() {
-        let sm = create_sm(DepositState::Created {
+        let sm = create_sm(DepositState::Accepted {
             deposit_transaction: test_deposit_txn(),
             last_block_height: INITIAL_BLOCK_HEIGHT,
             claim_txids: BTreeMap::new(),
