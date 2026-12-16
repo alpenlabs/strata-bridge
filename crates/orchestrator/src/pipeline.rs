@@ -1,7 +1,10 @@
 //! The main event loop that wires all pipeline stages together:
 //! `EventsMux` → classify → `Applicator::apply_batch` → persist → dispatch.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use bitcoind_async_client::Client as BitcoinClient;
 use btc_tracker::event::BlockEvent;
@@ -25,7 +28,7 @@ use crate::{
     observability,
     persister::Persister,
     safe_harbour_scan::safe_harbour_scan,
-    sidecar_hook::ParticipationDecision,
+    sidecar_hook::{ParticipationDecision, SidecarHook},
     sm_registry::SMRegistry,
     sm_types::UnifiedDuty,
     stake_publication::StakePublicationGate,
@@ -45,6 +48,7 @@ pub struct Pipeline {
     dispatcher: DutyDispatcher,
     nag_dedup: NagDedup,
     stake_publication: StakePublicationGate,
+    sidecar_hook: Option<Arc<dyn SidecarHook>>,
 }
 
 impl Pipeline {
@@ -77,7 +81,28 @@ impl Pipeline {
             dispatcher,
             nag_dedup: NagDedup::new(nag_dedup_window, nag_dedup_in_flight_timeout),
             stake_publication,
+            sidecar_hook: None,
         }
+    }
+
+    /// Attaches a sidecar hook that decides whether this node takes part in each new deposit.
+    ///
+    /// From then on, every deposit request under the cap starts in `Registered`, with its graphs
+    /// waiting, and stays there until `hook` decides, including one recovered in `Registered`.
+    /// The pipeline asks `hook` after every batch it commits. `decision_rx` is the channel on
+    /// which the hook signals that a decision is ready.
+    ///
+    /// Without a hook (`[sidecar]` not in the config), a new deposit starts in `Accepted` as
+    /// before, and [`Self::run`] accepts any deposit recovered in `Registered` without screening.
+    pub fn with_sidecar_hook(
+        mut self,
+        hook: Arc<dyn SidecarHook>,
+        decision_rx: tokio::sync::mpsc::Receiver<()>,
+    ) -> Self {
+        self.registry.hold_new_deposits();
+        self.event_mux.sidecar_hook_decision_rx = Some(decision_rx);
+        self.sidecar_hook = Some(hook);
+        self
     }
 
     /// Runs the main event loop until shutdown.
@@ -142,7 +167,7 @@ impl Pipeline {
         // Without a sidecar hook nothing screens deposits: a deposit recovered in `Registered`,
         // for example after `[sidecar]` was removed from the config, is accepted without
         // screening. Under safe harbour the scan above has aborted every registered deposit.
-        if !self.registry.safe_harbour_active() {
+        if self.sidecar_hook.is_none() && !self.registry.safe_harbour_active() {
             let mut applicator =
                 Applicator::new(&mut self.registry, Some(initial_operator_table.pov_idx()));
             if accept_registered_deposits(&mut applicator)? > 0 {
