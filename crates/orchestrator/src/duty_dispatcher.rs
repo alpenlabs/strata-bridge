@@ -5,7 +5,8 @@ use std::{any::Any, fmt::Display, panic::AssertUnwindSafe, sync::Arc, time::Inst
 use futures::FutureExt;
 use strata_bridge_exec::{
     config::ExecutionConfig, deposit::execute_deposit_duty, errors::ExecutorError,
-    graph::execute_graph_duty, output_handles::OutputHandles, stake::execute_stake_duty,
+    graph::execute_graph_duty, output_handles::OutputHandles, sidecar_hook::SidecarHook,
+    stake::execute_stake_duty,
 };
 use tracing::{Instrument, Span, debug, debug_span, error, info_span};
 
@@ -21,12 +22,23 @@ use crate::{observability, sm_types::UnifiedDuty};
 pub struct DutyDispatcher {
     cfg: Arc<ExecutionConfig>,
     handles: Arc<OutputHandles>,
+    /// The sidecar hook the fulfillment executor asks before it pays a withdrawal, if any.
+    sidecar_hook: Option<Arc<dyn SidecarHook>>,
 }
 
 impl DutyDispatcher {
     /// Creates a new `DutyDispatcher` with the given configuration and output handles.
     pub const fn new(cfg: Arc<ExecutionConfig>, handles: Arc<OutputHandles>) -> Self {
-        Self { cfg, handles }
+        Self {
+            cfg,
+            handles,
+            sidecar_hook: None,
+        }
+    }
+
+    /// Makes the fulfillment executor check `hook` before it pays a withdrawal.
+    pub(crate) fn set_sidecar_hook(&mut self, hook: Arc<dyn SidecarHook>) {
+        self.sidecar_hook = Some(hook);
     }
 
     /// Dispatches a duty to the appropriate executor.
@@ -51,11 +63,12 @@ impl DutyDispatcher {
 
         let cfg = self.cfg.clone();
         let handles = self.handles.clone();
+        let sidecar_hook = self.sidecar_hook.clone();
         let span = duty_span(duty_kind, &duty, observability::is_nag_duty(&duty));
         let task = async move {
             let started = Instant::now();
             observability::record_duty_started(duty_kind);
-            let execution = execute_duty(cfg, handles, &duty);
+            let execution = execute_duty(cfg, handles, sidecar_hook.as_deref(), &duty);
 
             let succeeded = match AssertUnwindSafe(execution).catch_unwind().await {
                 Ok(Ok(())) => {
@@ -131,11 +144,12 @@ pub(crate) fn duty_span(duty_kind: &'static str, duty: &dyn Display, nag: bool) 
 async fn execute_duty(
     cfg: Arc<ExecutionConfig>,
     handles: Arc<OutputHandles>,
+    sidecar_hook: Option<&dyn SidecarHook>,
     duty: &UnifiedDuty,
 ) -> Result<(), ExecutorError> {
     match duty {
         UnifiedDuty::Deposit(deposit_duty) => {
-            execute_deposit_duty(cfg, handles, deposit_duty).await
+            execute_deposit_duty(cfg, handles, sidecar_hook, deposit_duty).await
         }
         UnifiedDuty::Graph(graph_duty) => execute_graph_duty(cfg, handles, graph_duty).await,
         UnifiedDuty::Stake { stake_key, duty } => {

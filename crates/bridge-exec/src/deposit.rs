@@ -40,13 +40,17 @@ use crate::{
     fees::funding_fee_rate,
     mosaic_setup::ensure_evaluator_setups,
     output_handles::OutputHandles,
-    sidecar_hook::WithdrawalFulfillmentRequest,
+    sidecar_hook::{self, SidecarHook, WithdrawalFulfillmentRequest},
 };
 
 /// Executes the given deposit duty.
+///
+/// `sidecar_hook` is the hook that decides whether this node pays a withdrawal, if `[sidecar]` is
+/// set in the config; see [`sidecar_hook`].
 pub async fn execute_deposit_duty(
     cfg: Arc<ExecutionConfig>,
     output_handles: Arc<OutputHandles>,
+    sidecar_hook: Option<&dyn SidecarHook>,
     duty: &DepositDuty,
 ) -> Result<(), ExecutorError> {
     match duty {
@@ -108,7 +112,15 @@ pub async fn execute_deposit_duty(
                 recipient_desc.clone(),
                 deposit_cfg,
             );
-            fulfill_withdrawal(&cfg, &output_handles, request, watchtowers, deposit_cfg).await
+            fulfill_withdrawal(
+                &cfg,
+                &output_handles,
+                sidecar_hook,
+                request,
+                watchtowers,
+                deposit_cfg,
+            )
+            .await
         }
         DepositDuty::RequestPayoutNonces {
             deposit_idx,
@@ -477,10 +489,12 @@ async fn publish_deposit(
 /// Only the assignee executes this duty, and only once its evaluator setup with each of
 /// `watchtowers` has completed, so that it can defend the claim that reimburses it, and only while
 /// the claim-funding output of the assignee's graph is unspent, since that claim cannot be
-/// published without it.
+/// published without it. With a sidecar hook, an attempt that would build a payment pays only on
+/// the hook's approval of exactly `request`; see [`sidecar_hook`].
 async fn fulfill_withdrawal(
     cfg: &ExecutionConfig,
     output_handles: &OutputHandles,
+    sidecar_hook: Option<&dyn SidecarHook>,
     request: WithdrawalFulfillmentRequest,
     watchtowers: &BTreeSet<OperatorIdx>,
     deposit_cfg: &DepositSMCfg,
@@ -514,13 +528,14 @@ async fn fulfill_withdrawal(
     // least of all near the deadline. A row whose inputs a block
     // spends builds nothing below either; the state machine ends the duty once it sees that
     // fulfillment.
-    if let Some(outpoints) = output_handles
+    let recorded_funding = output_handles
         .db
         .get_withdrawal_funding_outpoints(deposit_idx)
-        .await?
+        .await?;
+    if let Some(outpoints) = &recorded_funding
         && let Some(live) = chain::mempool_spender_paying(
             &output_handles.bitcoind_rpc_client,
-            &outpoints,
+            outpoints,
             &unfunded_tx.output,
         )
         .await?
@@ -539,6 +554,26 @@ async fn fulfill_withdrawal(
     }
 
     if fulfillment_window_closed_at_tip(cfg, output_handles, deposit_idx, deadline).await? {
+        return Ok(());
+    }
+
+    // With `[sidecar]` set, any attempt not re-driven above pays only on the hook's `Fulfill` for
+    // this exact assignment; it waits briefly for the answer so a fresh approval is used before it
+    // expires. Otherwise it is skipped; the state machine emits the duty again on the next buried
+    // block or retry tick, and these checks run again.
+    //
+    // A payment already live in the mempool was re-driven above without asking. A funding row
+    // alone does not skip the hook: it is keyed by deposit index only and outlives the payment
+    // it was made for, so a rebuilt payment, or one for a later assignment back to this node,
+    // needs an approval of its own.
+    if !sidecar_hook::may_pay(sidecar_hook, &request, sidecar_hook::ANSWER_WAIT).await {
+        return Ok(());
+    }
+    // The answer can take up to ANSWER_WAIT to arrive, and a block found meanwhile can close the
+    // fulfillment window: check it again before funding.
+    if sidecar_hook.is_some()
+        && fulfillment_window_closed_at_tip(cfg, output_handles, deposit_idx, deadline).await?
+    {
         return Ok(());
     }
 
