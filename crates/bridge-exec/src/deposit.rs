@@ -19,7 +19,6 @@ use strata_bridge_connectors::{ParentTx, SigningInfo};
 use strata_bridge_db::{traits::BridgeDb, types::FundingAssignment};
 use strata_bridge_p2p_types::{NagRequest, NagRequestPayload, PayoutDescriptor};
 use strata_bridge_primitives::{
-    covenant::CovenantId,
     key_agg::create_agg_ctx,
     scripts::taproot::TaprootTweak,
     types::{BitcoinBlockHeight, DepositIdx, GraphIdx, OperatorIdx},
@@ -41,6 +40,7 @@ use crate::{
     fees::funding_fee_rate,
     mosaic_setup::ensure_evaluator_setups,
     output_handles::OutputHandles,
+    sidecar_hook::WithdrawalFulfillmentRequest,
 };
 
 /// Executes the given deposit duty.
@@ -100,18 +100,15 @@ pub async fn execute_deposit_duty(
             recipient_desc,
             cfg: deposit_cfg,
         } => {
-            fulfill_withdrawal(
-                &cfg,
-                &output_handles,
+            let request = WithdrawalFulfillmentRequest::new(
                 *deposit_idx,
                 *covenant,
                 *assignee,
-                watchtowers,
                 *deadline,
                 recipient_desc.clone(),
                 deposit_cfg,
-            )
-            .await
+            );
+            fulfill_withdrawal(&cfg, &output_handles, request, watchtowers, deposit_cfg).await
         }
         DepositDuty::RequestPayoutNonces {
             deposit_idx,
@@ -481,21 +478,18 @@ async fn publish_deposit(
 /// `watchtowers` has completed, so that it can defend the claim that reimburses it, and only while
 /// the claim-funding output of the assignee's graph is unspent, since that claim cannot be
 /// published without it.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the duty's fields are passed through individually"
-)]
 async fn fulfill_withdrawal(
     cfg: &ExecutionConfig,
     output_handles: &OutputHandles,
-    deposit_idx: DepositIdx,
-    covenant: CovenantId,
-    assignee: OperatorIdx,
+    request: WithdrawalFulfillmentRequest,
     watchtowers: &BTreeSet<OperatorIdx>,
-    deadline: BitcoinBlockHeight,
-    recipient_desc: Descriptor,
     deposit_cfg: &DepositSMCfg,
 ) -> Result<(), ExecutorError> {
+    let deposit_idx = request.deposit_idx;
+    let covenant = request.covenant;
+    let assignee = request.assignee;
+    let deadline = request.deadline;
+    let recipient_desc = request.destination.clone();
     info!(%deposit_idx, %deadline, dest=%recipient_desc, "checking withdrawal fulfillment conditions");
 
     // Calculate the amount to send to user (deposit_amount - operator_fee)
