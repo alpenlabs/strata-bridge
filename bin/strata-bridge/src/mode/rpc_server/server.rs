@@ -331,7 +331,7 @@ impl StrataBridgeMonitoringApiServer for BridgeRpc {
 
         let deposit_request_txid = dsm.context().deposit_request_outpoint().txid;
         let status = match dsm.state() {
-            DepositState::Created { .. }
+            DepositState::Accepted { .. }
             | DepositState::GraphGenerated { .. }
             | DepositState::DepositNoncesCollected { .. }
             | DepositState::DepositPartialsCollected { .. } => RpcDepositStatus::InProgress,

@@ -24,7 +24,7 @@ mod tests {
     fn test_process_graph_available_sequence() {
         let deposit_tx = test_deposit_txn();
 
-        let initial_state = DepositState::Created {
+        let initial_state = DepositState::Accepted {
             deposit_transaction: deposit_tx.clone(),
             last_block_height: INITIAL_BLOCK_HEIGHT,
             claim_txids: BTreeMap::new(),
@@ -74,7 +74,7 @@ mod tests {
     fn test_duplicate_process_graph_available_sequence() {
         let deposit_tx = test_deposit_txn();
 
-        let initial_state = DepositState::Created {
+        let initial_state = DepositState::Accepted {
             deposit_transaction: deposit_tx.clone(),
             last_block_height: INITIAL_BLOCK_HEIGHT,
             claim_txids: BTreeMap::new(),
@@ -104,7 +104,7 @@ mod tests {
     /// Tests that a GraphAvailable replayed after the graph set completed is a non-fatal
     /// duplicate, whatever state the deposit has advanced to.
     #[test]
-    fn test_late_graph_available_is_duplicate_after_created() {
+    fn test_late_graph_available_is_duplicate_after_accepted() {
         let states = vec![
             DepositState::GraphGenerated {
                 deposit_transaction: test_deposit_txn(),
@@ -209,7 +209,7 @@ mod tests {
     fn test_invalid_operator_idx_in_process_graph_available() {
         let deposit_tx = test_deposit_txn();
 
-        let initial_state = DepositState::Created {
+        let initial_state = DepositState::Accepted {
             deposit_transaction: deposit_tx.clone(),
             last_block_height: INITIAL_BLOCK_HEIGHT,
             claim_txids: BTreeMap::new(),
@@ -234,12 +234,12 @@ mod tests {
         });
     }
 
-    /// tests that a GraphAvailable event with an invalid deposit_idx is rejected from the Created
+    /// tests that a GraphAvailable event with an invalid deposit_idx is rejected from the Accepted
     /// state.
     #[test]
     fn test_invalid_deposit_idx_in_process_graph_available() {
         let deposit_tx = test_deposit_txn();
-        let initial_state = DepositState::Created {
+        let initial_state = DepositState::Accepted {
             deposit_transaction: deposit_tx,
             last_block_height: INITIAL_BLOCK_HEIGHT,
             claim_txids: BTreeMap::new(),

@@ -433,7 +433,7 @@ mod tests {
     #[test]
     fn test_nag_tick_noop_for_non_naggable_states() {
         let non_naggable_states = [
-            DepositState::Created {
+            DepositState::Accepted {
                 deposit_transaction: test_deposit_txn(),
                 last_block_height: INITIAL_BLOCK_HEIGHT,
                 claim_txids: BTreeMap::new(),

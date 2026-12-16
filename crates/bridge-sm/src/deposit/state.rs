@@ -25,7 +25,7 @@ pub enum DepositState {
     ///
     /// This happens from the confirmation of the deposit request transaction until all operators
     /// have generated and linked their graphs for this deposit.
-    Created {
+    Accepted {
         /// The unsigned deposit transaction derived from the deposit request.
         deposit_transaction: DepositTx,
 
@@ -35,7 +35,7 @@ pub enum DepositState {
         /// Claim txids by operator for this deposit.
         ///
         /// Dual purpose:
-        /// - In `Created`, its cardinality tracks graph-link progress (one entry per operator).
+        /// - In `Accepted`, its cardinality tracks graph-link progress (one entry per operator).
         /// - Across pre-deposit states, it provides the claim txids used by deposit-signing duties
         ///   to abort if any claim is already on chain.
         claim_txids: BTreeMap<OperatorIdx, Txid>,
@@ -51,7 +51,7 @@ pub enum DepositState {
         /// Latest Bitcoin block height observed by the state machine.
         last_block_height: BitcoinBlockHeight,
 
-        /// Claim txids by operator for this deposit, carried over from `Created`.
+        /// Claim txids by operator for this deposit, carried over from `Accepted`.
         claim_txids: BTreeMap<OperatorIdx, Txid>,
 
         /// Public nonces provided by each operator for signing.
@@ -68,7 +68,7 @@ pub enum DepositState {
         /// Latest Bitcoin block height observed by the state machine.
         last_block_height: BitcoinBlockHeight,
 
-        /// Claim txids by operator for this deposit, carried over from `Created`.
+        /// Claim txids by operator for this deposit, carried over from `Accepted`.
         claim_txids: BTreeMap<OperatorIdx, Txid>,
 
         /// Aggregated nonce used to validate partial signatures.
@@ -223,7 +223,7 @@ pub enum DepositState {
 impl Display for DepositState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let display_str = match self {
-            DepositState::Created { .. } => "Created".to_string(),
+            DepositState::Accepted { .. } => "Accepted".to_string(),
             DepositState::GraphGenerated { .. } => "GraphGenerated".to_string(),
             DepositState::DepositNoncesCollected { .. } => "DepositNoncesCollected".to_string(),
             DepositState::DepositPartialsCollected { .. } => "DepositPartialsCollected".to_string(),
@@ -244,12 +244,12 @@ impl Display for DepositState {
 }
 
 impl DepositState {
-    /// Constructs a new [`DepositState`] in the [`DepositState::Created`] variant.
+    /// Constructs a new [`DepositState`] in the [`DepositState::Accepted`] variant.
     ///
     /// Initializes the required connectors and builds the deposit transaction from the provided
     /// deposit parameters, recording the current `block_height`.
     pub const fn new(deposit_transaction: DepositTx, block_height: BitcoinBlockHeight) -> Self {
-        DepositState::Created {
+        DepositState::Accepted {
             deposit_transaction,
             last_block_height: block_height,
             claim_txids: BTreeMap::new(),
@@ -259,7 +259,7 @@ impl DepositState {
     /// Returns the height of the last processed Bitcoin block for this deposit state.
     pub const fn last_processed_block_height(&self) -> Option<&BitcoinBlockHeight> {
         match self {
-            DepositState::Created {
+            DepositState::Accepted {
                 last_block_height: block_height,
                 ..
             }

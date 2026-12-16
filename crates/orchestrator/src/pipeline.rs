@@ -552,7 +552,7 @@ mod tests {
 
         apply_safe_harbour_scan(&mut applicator).unwrap();
 
-        // The populated registry's deposit sits in the safe window (`Created`), so seeding the
+        // The populated registry's deposit sits in the safe window (`Accepted`), so seeding the
         // scan must abort it, not just enumerate it.
         assert_eq!(
             applicator
