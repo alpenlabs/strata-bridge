@@ -554,6 +554,99 @@ mod covenant_storage_tests {
         },
     };
 
+    /// A registered deposit survives a restart with its waiting graphs; taking part afterwards
+    /// persists the deposit and every released graph together.
+    #[tokio::test]
+    async fn a_registered_deposit_recovers_its_waiting_graphs_and_releases_them_together() {
+        use strata_bridge_sm::{deposit::state::DepositState, graph::state::GraphState};
+
+        use crate::{
+            applicator::Applicator,
+            sidecar_hook::ParticipationDecision,
+            testing::{as_registered, as_waiting},
+        };
+
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let (client, guard) = FdbClient::setup(Config {
+            root_directory: format!("test-participation-{suffix}"),
+            ..test_fdb_config()
+        })
+        .await
+        .unwrap();
+        let db = Arc::new(client);
+        let persister = Persister::new(db.clone());
+
+        let mut originals = test_empty_registry();
+        insert_deposit_with_graphs(&mut originals, 7);
+        let held = as_registered(originals.get_deposit(&7).unwrap());
+        let waiting: Vec<_> = originals
+            .graphs()
+            .map(|(_, graph)| as_waiting(graph))
+            .collect();
+        let mut registry = test_empty_registry();
+        registry.insert_deposit(7, held.clone()).unwrap();
+        let mut ids = BTreeSet::from([SMId::Deposit(7)]);
+        for graph in &waiting {
+            ids.insert(SMId::Graph(graph.context().graph_idx()));
+            registry
+                .insert_graph(graph.context().graph_idx(), graph.clone())
+                .unwrap();
+        }
+        persister.persist_batch(ids, &registry).await.unwrap();
+
+        let mut recovered = persister.recover_registry(test_sm_config()).await.unwrap();
+        assert_eq!(recovered.get_deposit(&7), Some(&held));
+        for graph in &waiting {
+            assert_eq!(
+                recovered.get_graph(&graph.context().graph_idx()),
+                Some(graph)
+            );
+        }
+        assert_eq!(recovered.last_deposit_idx(), Some(7));
+
+        let mut applicator = Applicator::new(&mut recovered, Some(TEST_POV_IDX));
+        applicator
+            .apply_participation_decision(7, ParticipationDecision::Participate)
+            .unwrap();
+        let batch = applicator.finish();
+        assert!(!batch.duties.is_empty());
+        let groups = batch.tracker.clone().into_batches();
+        assert_eq!(
+            groups.len(),
+            1,
+            "the deposit and every released graph commit together"
+        );
+        assert_eq!(groups[0].len(), 1 + N_TEST_OPERATORS);
+        persister
+            .persist_batches(batch.tracker, &recovered)
+            .await
+            .unwrap();
+
+        let recovered = persister.recover_registry(test_sm_config()).await.unwrap();
+        assert!(matches!(
+            recovered.get_deposit(&7).unwrap().state(),
+            DepositState::Accepted { .. }
+        ));
+        for graph in &waiting {
+            let released = recovered.get_graph(&graph.context().graph_idx()).unwrap();
+            assert_eq!(released.context(), graph.context());
+            assert_eq!(released.cfg(), graph.cfg());
+            assert!(matches!(
+                released.state(),
+                GraphState::Created {
+                    awaiting_participation: false,
+                    ..
+                }
+            ));
+        }
+        drop(persister);
+        drop(db);
+        drop(guard);
+    }
+
     #[test]
     fn write_batch_preserves_multiple_covenants_for_one_operator() {
         let mut registry = test_empty_registry();

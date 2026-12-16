@@ -11,6 +11,7 @@ use strata_bridge_primitives::{
     operator_table::OperatorTable,
     types::{BitcoinBlockHeight, OperatorIdx},
 };
+use strata_bridge_sm::deposit::state::DepositState;
 use tracing::{Instrument, Span, debug, debug_span, error, info, info_span, trace, warn};
 
 use crate::{
@@ -24,6 +25,7 @@ use crate::{
     observability,
     persister::Persister,
     safe_harbour_scan::safe_harbour_scan,
+    sidecar_hook::ParticipationDecision,
     sm_registry::SMRegistry,
     sm_types::UnifiedDuty,
     stake_publication::StakePublicationGate,
@@ -135,6 +137,18 @@ impl Pipeline {
             apply_safe_harbour_scan(&mut applicator)?;
             let batch = applicator.finish();
             self.commit_batch(batch, None).await?;
+        }
+
+        // Without a sidecar hook nothing screens deposits: a deposit recovered in `Registered`,
+        // for example after `[sidecar]` was removed from the config, is accepted without
+        // screening. Under safe harbour the scan above has aborted every registered deposit.
+        if !self.registry.safe_harbour_active() {
+            let mut applicator =
+                Applicator::new(&mut self.registry, Some(initial_operator_table.pov_idx()));
+            if accept_registered_deposits(&mut applicator)? > 0 {
+                let batch = applicator.finish();
+                self.commit_batch(batch, None).await?;
+            }
         }
 
         loop {
@@ -447,6 +461,25 @@ pub(super) async fn process_block(
     Ok(applicator.finish())
 }
 
+/// Accepts every deposit in `Registered` without screening, as when no sidecar hook is attached.
+/// Returns how many it accepted.
+fn accept_registered_deposits(applicator: &mut Applicator<'_>) -> Result<usize, PipelineError> {
+    let registered: Vec<_> = applicator
+        .registry()
+        .deposits()
+        .filter(|(_, sm)| matches!(sm.state(), DepositState::Registered { .. }))
+        .map(|(&deposit_idx, _)| deposit_idx)
+        .collect();
+    for &deposit_idx in &registered {
+        info!(
+            %deposit_idx,
+            "no sidecar hook is attached; accepting a registered deposit without screening"
+        );
+        applicator.apply_participation_decision(deposit_idx, ParticipationDecision::Participate)?;
+    }
+    Ok(registered.len())
+}
+
 /// Seeds the safe-harbour sweep/abort scan through the applicator; a no-op while the latch is
 /// unset.
 fn apply_safe_harbour_scan(applicator: &mut Applicator<'_>) -> Result<(), PipelineError> {
@@ -520,10 +553,13 @@ mod tests {
     use strata_bridge_p2p_types::{
         GossipsubMsg, NagRequest, NagRequestPayload, UnsignedGossipsubMsg,
     };
-    use strata_bridge_sm::deposit::state::DepositState;
+    use strata_bridge_sm::{deposit::state::DepositState, graph::state::GraphState};
 
     use super::*;
-    use crate::testing::{test_populated_registry, test_safe_harbour_address};
+    use crate::testing::{
+        as_registered, as_waiting, test_empty_registry, test_populated_registry,
+        test_safe_harbour_address,
+    };
 
     fn nag_request() -> UnsignedGossipsubMsg {
         UnsignedGossipsubMsg::NagRequestExchange(NagRequest {
@@ -542,6 +578,64 @@ mod tests {
         let BatchOutput { duties, tracker } = applicator.finish();
         assert!(duties.is_empty());
         assert!(tracker.into_batches().is_empty());
+    }
+
+    /// Without a sidecar hook, a deposit recovered in `Registered` (for example after
+    /// `[sidecar]` was removed from the config) moves to `Accepted` and releases its waiting
+    /// graphs, in one causal group.
+    #[test]
+    fn without_a_hook_a_registered_deposit_is_accepted_without_screening() {
+        let populated = test_populated_registry(1);
+        let waiting: Vec<_> = populated
+            .graphs()
+            .filter(|(graph_idx, _)| graph_idx.deposit == 0)
+            .map(|(_, graph)| as_waiting(graph))
+            .collect();
+        assert!(!waiting.is_empty());
+        let mut registry = test_empty_registry();
+        registry
+            .insert_deposit(0, as_registered(populated.get_deposit(&0).unwrap()))
+            .unwrap();
+        for graph in &waiting {
+            registry
+                .insert_graph(graph.context().graph_idx(), graph.clone())
+                .unwrap();
+        }
+
+        let mut applicator = Applicator::new(&mut registry, None);
+        assert_eq!(accept_registered_deposits(&mut applicator).unwrap(), 1);
+        let BatchOutput { tracker, .. } = applicator.finish();
+
+        assert!(matches!(
+            registry.get_deposit(&0).unwrap().state(),
+            DepositState::Accepted { .. }
+        ));
+        for graph in &waiting {
+            assert!(matches!(
+                registry
+                    .get_graph(&graph.context().graph_idx())
+                    .unwrap()
+                    .state(),
+                GraphState::Created {
+                    awaiting_participation: false,
+                    ..
+                }
+            ));
+        }
+        let groups = tracker.into_batches();
+        assert_eq!(
+            groups.len(),
+            1,
+            "the deposit and its graphs persist together"
+        );
+        assert_eq!(groups[0].len(), 1 + waiting.len());
+
+        let mut applicator = Applicator::new(&mut registry, None);
+        assert_eq!(
+            accept_registered_deposits(&mut applicator).unwrap(),
+            0,
+            "an accepted deposit is not accepted again"
+        );
     }
 
     #[test]
