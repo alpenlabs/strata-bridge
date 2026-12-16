@@ -8,7 +8,8 @@
 //!   answer.
 //! - **Paying a withdrawal assigned to this node.** A payment this node already broadcast and that
 //!   is still in the mempool is re-driven without asking, so its fee bumps continue. Any other
-//!   attempt is checked next to the deadline check: it pays only on
+//!   attempt is checked next to the deadline check, in order: the duty must still match the
+//!   deposit's assignment ([`assignment_matches`]), and it pays only on
 //!   [`FulfillmentDecision::Fulfill`] for this exact assignment (`may_pay`). An attempt that has to
 //!   ask waits up to [`ANSWER_WAIT`] for the answer, so it uses an approval while it is fresh:
 //!   answers live seconds to minutes, while the duty may come back only on the next buried block or
@@ -26,7 +27,7 @@ use strata_bridge_primitives::{
     covenant::CovenantId,
     types::{BitcoinBlockHeight, DepositIdx, OperatorIdx},
 };
-use strata_bridge_sm::deposit::config::DepositSMCfg;
+use strata_bridge_sm::deposit::{config::DepositSMCfg, state::DepositState};
 use tracing::info;
 
 /// A deposit request this node is asked to take part in.
@@ -145,7 +146,33 @@ pub trait SidecarHook: fmt::Debug + Send + Sync {
     ) -> Option<FulfillmentDecision>;
 }
 
-/// Whether this fulfillment attempt may build and sign a payment.
+/// Whether `request` still matches the deposit's assignment: the deposit, recorded under
+/// `covenant` with this node as `pov_idx`, is `Assigned` to this node with the request's deadline
+/// and destination. A stale duty does not match and is dropped without paying.
+pub fn assignment_matches(
+    state: &DepositState,
+    covenant: CovenantId,
+    pov_idx: OperatorIdx,
+    request: &WithdrawalFulfillmentRequest,
+) -> bool {
+    let DepositState::Assigned {
+        assignee,
+        deadline,
+        recipient_desc,
+        ..
+    } = state
+    else {
+        return false;
+    };
+    *assignee == pov_idx
+        && *assignee == request.assignee
+        && *deadline == request.deadline
+        && *recipient_desc == request.destination
+        && covenant == request.covenant
+}
+
+/// Whether this fulfillment attempt may build and sign a payment, once the duty matches its
+/// assignment.
 ///
 /// Without a hook it may, as before. With one, it may only if the hook answers
 /// [`FulfillmentDecision::Fulfill`] for exactly `request`, even when funding inputs are already
@@ -237,6 +264,15 @@ mod tests {
             amount: Amount::from_sat(1_000_000),
             assignee: TEST_POV_IDX,
             operator_fee: Amount::from_sat(1_000),
+        }
+    }
+
+    fn assigned(request: &WithdrawalFulfillmentRequest) -> DepositState {
+        DepositState::Assigned {
+            last_block_height: 200,
+            assignee: request.assignee,
+            deadline: request.deadline,
+            recipient_desc: request.destination.clone(),
         }
     }
 
@@ -347,5 +383,51 @@ mod tests {
         assert!(!may_pay(Some(&hook), &request(100), ANSWER_WAIT).await);
         assert!(started.elapsed() < ANSWER_WAIT);
         assert_eq!(*hook.asks.lock().unwrap(), 2);
+    }
+
+    #[test]
+    fn a_duty_matches_only_its_current_assignment_to_this_node() {
+        let duty = request(1_000);
+        let state = assigned(&duty);
+        assert!(assignment_matches(&state, covenant(), TEST_POV_IDX, &duty));
+
+        let moved_deadline = assigned(&request(1_001));
+        assert!(!assignment_matches(
+            &moved_deadline,
+            covenant(),
+            TEST_POV_IDX,
+            &duty
+        ));
+
+        let moved_destination = assigned(&WithdrawalFulfillmentRequest {
+            destination: random_p2tr_desc(),
+            ..duty.clone()
+        });
+        assert!(!assignment_matches(
+            &moved_destination,
+            covenant(),
+            TEST_POV_IDX,
+            &duty
+        ));
+
+        let reassigned = assigned(&WithdrawalFulfillmentRequest {
+            assignee: TEST_POV_IDX + 1,
+            ..duty.clone()
+        });
+        assert!(!assignment_matches(
+            &reassigned,
+            covenant(),
+            TEST_POV_IDX,
+            &duty
+        ));
+
+        assert!(
+            !assignment_matches(&state, covenant(), TEST_POV_IDX + 1, &duty),
+            "a duty for another node does not match"
+        );
+        assert!(
+            !assignment_matches(&DepositState::Aborted, covenant(), TEST_POV_IDX, &duty),
+            "a deposit that left Assigned does not match"
+        );
     }
 }
