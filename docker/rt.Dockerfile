@@ -1,4 +1,5 @@
-FROM --platform=linux/amd64 ubuntu:24.04
+# Dependabot updates this digest.
+FROM --platform=linux/amd64 ubuntu:24.04@sha256:71ce974fca8456629225ce15108a7d8907a5a24da3afc1d45936d043dbf0d8eb
 WORKDIR /app
 
 RUN apt-get update
