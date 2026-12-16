@@ -8,7 +8,7 @@
 //!
 //! ```text
 //! bridge                                          sidecar
-//!   │  AssessmentRequest                             │
+//!   │  sidecar_assess(AssessmentRequest)             │
 //!   │ ─────────────────────────────────────────────► │
 //!   │                                   Assessment   │
 //!   │ ◄───────────────────────────────────────────── │
@@ -31,7 +31,8 @@
 //! - **The wire is strict.** The request and answer objects reject unknown fields, so adding or
 //!   renaming a field is a protocol change: bump [`PROTOCOL_VERSION`] and upgrade both sides
 //!   together. The contract is the JSON object form pinned in this crate's tests; other encodings
-//!   serde happens to accept (a struct as an array, an enum as a map) are not part of it.
+//!   serde happens to accept (a struct as an array, an enum as a map) are not part of it. The
+//!   JSON-RPC envelope around them is jsonrpsee's.
 //! - **Deployment settings stay in configuration.** Which network each side runs on, which policy
 //!   the sidecar applies, and how the two are paired are set and checked at deployment, not carried
 //!   on the wire. The only compatibility field is [`PROTOCOL_VERSION`].
@@ -42,9 +43,12 @@
 //!
 //! - `request`: the question ([`Action`], [`AssessmentRequest`]).
 //! - `assessment`: the answer ([`Decision`], [`Assessment`]).
+//! - `rpc`: the JSON-RPC method; the client side is behind the `client` feature.
 
 mod assessment;
 mod request;
+
+pub mod rpc;
 
 pub use assessment::{Assessment, Decision, unix_ms};
 pub use request::{Action, AssessmentRequest, PROTOCOL_VERSION};
