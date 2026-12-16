@@ -99,6 +99,47 @@ impl<E> Strategy<E> {
         Strategy::new(|_error, _attempt| RetryAction::Stop)
     }
 
+    /// Restricts this [`Strategy`] to the errors that `is_retryable` accepts.
+    ///
+    /// Any other error stops the retries at once, whatever this [`Strategy`] says.
+    pub fn retry_if<F>(self, is_retryable: F) -> Strategy<E>
+    where
+        F: Fn(&E) -> bool + Send + Sync + 'static,
+        E: Send + Sync + 'static,
+    {
+        let handler = self.error_handler;
+        Strategy {
+            error_handler: Arc::new(move |error, attempt| {
+                if is_retryable(error) {
+                    handler(error, attempt)
+                } else {
+                    RetryAction::Stop
+                }
+            }),
+            max_retries: self.max_retries,
+        }
+    }
+
+    /// Calls `observe` with the error, the retry attempt number and the delay each time this
+    /// [`Strategy`] decides to retry.
+    pub fn on_retry<F>(self, observe: F) -> Strategy<E>
+    where
+        F: Fn(&E, usize, Duration) + Send + Sync + 'static,
+        E: Send + Sync + 'static,
+    {
+        let handler = self.error_handler;
+        Strategy {
+            error_handler: Arc::new(move |error, attempt| {
+                let action = handler(error, attempt);
+                if let RetryAction::Retry(delay) = action {
+                    observe(error, attempt, delay);
+                }
+                action
+            }),
+            max_retries: self.max_retries,
+        }
+    }
+
     /// Combines this [`Strategy`] with another using a logical OR.
     ///
     /// If this [`Strategy`] says to stop, the other strategy is consulted.
@@ -276,7 +317,7 @@ where
 mod tests {
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
-        Arc,
+        Arc, Mutex,
     };
 
     use super::*;
@@ -335,6 +376,69 @@ mod tests {
 
         assert_eq!(result, Err(TestError::Fatal));
         assert_eq!(counter.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn test_retry_if_stops_on_rejected_error() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let counter_clone = counter.clone();
+
+        let strategy = Strategy::fixed_delay(Duration::from_millis(1))
+            .with_max_retries(5)
+            .retry_if(|error| *error == TestError::Retryable);
+
+        let result: Result<&str, TestError> = retry_with(strategy, move || {
+            let counter = counter_clone.clone();
+            async move {
+                match counter.fetch_add(1, Ordering::SeqCst) {
+                    0 => Err(TestError::Retryable),
+                    _ => Err(TestError::Fatal),
+                }
+            }
+        })
+        .await;
+
+        assert_eq!(result, Err(TestError::Fatal));
+        assert_eq!(counter.load(Ordering::SeqCst), 2); // one retry, then the rejected error
+    }
+
+    #[tokio::test]
+    async fn test_on_retry_observes_each_retry_and_no_stop() {
+        const DELAY: Duration = Duration::from_millis(1);
+        let observed = Arc::new(Mutex::new(Vec::new()));
+        let observed_clone = observed.clone();
+        let counter = Arc::new(AtomicUsize::new(0));
+        let counter_clone = counter.clone();
+
+        let strategy = Strategy::fixed_delay(DELAY)
+            .retry_if(|error| *error == TestError::Retryable)
+            .on_retry(move |error, attempt, delay| {
+                observed_clone
+                    .lock()
+                    .unwrap()
+                    .push((*error, attempt, delay));
+            });
+
+        let result: Result<&str, TestError> = retry_with(strategy, move || {
+            let counter = counter_clone.clone();
+            async move {
+                match counter.fetch_add(1, Ordering::SeqCst) {
+                    0 | 1 => Err(TestError::Retryable),
+                    _ => Err(TestError::Fatal),
+                }
+            }
+        })
+        .await;
+
+        assert_eq!(result, Err(TestError::Fatal));
+        assert_eq!(
+            *observed.lock().unwrap(),
+            vec![
+                (TestError::Retryable, 0, DELAY),
+                (TestError::Retryable, 1, DELAY)
+            ],
+            "the stop on the fatal error is not a retry"
+        );
     }
 
     #[tokio::test]
