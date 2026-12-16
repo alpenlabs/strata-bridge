@@ -29,7 +29,7 @@ use strata_bridge_exec::{
     },
     fees::{FeeQuoteMemo, FeeTargetPolicy},
     output_handles::OutputHandles,
-    retry::CallRetryConfig,
+    retry::ProofRetryConfig,
 };
 use strata_bridge_orchestrator::{
     duty_dispatcher::DutyDispatcher, events_mux::EventsMux, persister::Persister,
@@ -455,7 +455,7 @@ fn build_exec_config(
 const fn asm_fetch_config(asm_rpc: &AsmRpcConfig) -> AsmFetchConfig {
     AsmFetchConfig {
         request_timeout: asm_rpc.request_timeout,
-        retry: CallRetryConfig {
+        retry: ProofRetryConfig {
             max_retries: asm_rpc.max_retries,
             initial_delay: asm_rpc.retry_initial_delay,
             max_delay: asm_rpc.retry_max_delay,
@@ -476,7 +476,7 @@ mod tests {
             asm_fetch_config(&asm_rpc),
             AsmFetchConfig {
                 request_timeout: Duration::from_secs(2),
-                retry: CallRetryConfig {
+                retry: ProofRetryConfig {
                     max_retries: 10,
                     initial_delay: Duration::from_secs(1),
                     max_delay: Duration::from_secs(60),

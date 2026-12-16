@@ -4,7 +4,7 @@ use std::{sync::Arc, time::Duration};
 
 use bitcoin::{FeeRate, Network};
 
-use crate::{fees::FeeQuoteMemo, retry::CallRetryConfig};
+use crate::{fees::FeeQuoteMemo, retry::ProofRetryConfig};
 
 /// The static configuration for the duty executors.
 #[derive(Debug, Clone)]
@@ -39,7 +39,7 @@ pub struct ExecutionConfig {
     /// Retries of the proving of a bridge proof or of a counterproof when a call to the prover
     /// network fails transiently. Proving that exhausts them fails the duty, which retries from
     /// scratch.
-    pub proof_call_retry: CallRetryConfig,
+    pub proof_call_retry: ProofRetryConfig,
 }
 
 /// How an ASM RPC call that fetches a proof input is made.
@@ -49,5 +49,5 @@ pub struct AsmFetchConfig {
     pub request_timeout: Duration,
 
     /// Retries of the call. A call that exhausts them fails the duty, which retries from scratch.
-    pub retry: CallRetryConfig,
+    pub retry: ProofRetryConfig,
 }

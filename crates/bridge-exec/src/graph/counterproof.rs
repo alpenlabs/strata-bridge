@@ -42,7 +42,7 @@ use crate::{
     errors::ExecutorError,
     graph::{asm_fetch::fetch_with_retry, proving::prove_with_retry},
     output_handles::OutputHandles,
-    retry::CallRetryConfig,
+    retry::ProofRetryConfig,
 };
 
 /// Handles a [`GraphDuty::PotentialCounterProof`]: verifies the observed bridge proof and publishes
@@ -150,7 +150,7 @@ pub(super) async fn evaluate_and_publish_counterproof(
 #[expect(clippy::too_many_arguments)]
 async fn generate_and_publish_counterproof(
     graph_cfg: &GraphSMCfg,
-    retry: &CallRetryConfig,
+    retry: &ProofRetryConfig,
     output_handles: &OutputHandles,
     counterproof_tx: CounterproofTx,
     operator_idx: OperatorIdx,
@@ -266,7 +266,7 @@ async fn generate_and_publish_counterproof(
 #[expect(clippy::too_many_arguments)]
 async fn generate_counterproof(
     graph_cfg: &GraphSMCfg,
-    retry: &CallRetryConfig,
+    retry: &ProofRetryConfig,
     output_handles: &OutputHandles,
     deposit_idx: DepositIdx,
     operator_idx: OperatorIdx,
