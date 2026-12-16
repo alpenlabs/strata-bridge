@@ -106,6 +106,13 @@ pub struct SMRegistry {
     /// cleared, so it survives a tip reorg that flips the ASM flag back to inactive. `None` means
     /// safe harbour has not been observed as activated on this node.
     safe_harbour: Option<SafeHarborAddress>,
+    /// Whether a newly registered deposit request stays in `Registered` for the sidecar hook's
+    /// participation decision. If not, it moves to `Accepted` at once.
+    ///
+    /// Not persisted:
+    /// [`Pipeline::with_sidecar_hook`](crate::pipeline::Pipeline::with_sidecar_hook)
+    /// sets it, so deposits wait exactly when a hook is attached to decide them.
+    holds_new_deposits: bool,
 }
 
 /// Invariant errors when inserting state machines into the registry.
@@ -169,7 +176,20 @@ impl SMRegistry {
             stakes: BTreeMap::new(),
             operator_set: None,
             safe_harbour: None,
+            holds_new_deposits: false,
         }
+    }
+
+    /// Keeps every deposit request registered from now on in `Registered` until a sidecar hook
+    /// decides whether this node takes part.
+    pub(crate) const fn hold_new_deposits(&mut self) {
+        self.holds_new_deposits = true;
+    }
+
+    /// Whether a newly registered deposit request stays in `Registered` for a participation
+    /// decision.
+    pub(crate) const fn holds_new_deposits(&self) -> bool {
+        self.holds_new_deposits
     }
 
     /// Gets a reference to the registry configuration.

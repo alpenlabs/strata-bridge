@@ -99,7 +99,8 @@ pub struct EventsMux {
     /// Initialize empty.
     pub pending_asm_events: VecDeque<UnifiedEvent>,
 
-    /// Wake-ups from the sidecar hook. Initialize `None`.
+    /// Wake-ups from the sidecar hook. Initialize `None`;
+    /// [`Pipeline::with_sidecar_hook`](crate::pipeline::Pipeline::with_sidecar_hook) sets it.
     pub sidecar_hook_decision_rx: Option<tokio::sync::mpsc::Receiver<()>>,
 }
 
