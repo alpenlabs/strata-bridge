@@ -1,7 +1,8 @@
 //! The sidecar hook in the pipeline: asking about deposits waiting in `Registered`.
 //!
 //! The hook itself, [`SidecarHook`], and its request and decision types live in
-//! [`strata_bridge_exec::sidecar_hook`]; they are re-exported here.
+//! [`strata_bridge_exec::sidecar_hook`], so that the fulfillment executor can ask it too; they are
+//! re-exported here.
 //!
 //! With a hook attached through
 //! [`Pipeline::with_sidecar_hook`](crate::pipeline::Pipeline::with_sidecar_hook) (`[sidecar]` set
@@ -16,7 +17,9 @@
 //! as usual, so indices stay aligned across operators, and a registered deposit keeps observing
 //! Bitcoin and counts against the active-deposit cap.
 //!
-//! Under safe harbour nothing is asked: registered deposits are aborted.
+//! The withdrawal check runs in the fulfillment executor, next to its deadline check; the
+//! pipeline holds nothing. Under safe harbour nothing is asked: registered deposits are aborted
+//! and withdrawal duties are suppressed.
 
 pub use strata_bridge_exec::sidecar_hook::{
     DepositParticipationRequest, FulfillmentDecision, ParticipationDecision,
