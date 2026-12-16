@@ -200,6 +200,7 @@ pub async fn execute_graph_duty(
         } => {
             evaluate_and_publish_counterproof(
                 graph_cfg,
+                &cfg,
                 &output_handles,
                 counterproof_tx.clone(),
                 graph_idx.operator,

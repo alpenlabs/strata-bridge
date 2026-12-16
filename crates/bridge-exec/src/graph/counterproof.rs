@@ -27,7 +27,6 @@ use strata_bridge_primitives::{
 use strata_bridge_proof::{
     BridgeProofOutput, MerkleProofB32, MohoRecursiveOutput, MohoState, RecursiveMohoProof,
 };
-use strata_bridge_proof_common::prove;
 use strata_bridge_sm::graph::config::GraphSMCfg;
 use strata_bridge_tx_graph::transactions::counterproof::CounterproofTx;
 use strata_identifiers::Buf32;
@@ -39,8 +38,11 @@ use zkaleido_sp1_groth16_verifier::Sp1Groth16Proof;
 
 use crate::{
     chain::{self, CpfpKind, publish_signed_transaction},
+    config::{AsmFetchConfig, ExecutionConfig},
     errors::ExecutorError,
+    graph::{asm_fetch::fetch_with_retry, proving::prove_with_retry},
     output_handles::OutputHandles,
+    retry::CallRetryConfig,
 };
 
 /// Handles a [`GraphDuty::PotentialCounterProof`]: verifies the observed bridge proof and publishes
@@ -49,6 +51,7 @@ use crate::{
 #[expect(clippy::too_many_arguments)]
 pub(super) async fn evaluate_and_publish_counterproof(
     graph_cfg: &GraphSMCfg,
+    cfg: &ExecutionConfig,
     output_handles: &OutputHandles,
     counterproof_tx: CounterproofTx,
     operator_idx: OperatorIdx,
@@ -103,6 +106,7 @@ pub(super) async fn evaluate_and_publish_counterproof(
 
         let Some(heavier_chain_proof) = detect_heavier_chain(
             output_handles,
+            &cfg.asm_fetch,
             deposit_idx,
             operator_idx,
             last_block_height,
@@ -126,6 +130,7 @@ pub(super) async fn evaluate_and_publish_counterproof(
 
     generate_and_publish_counterproof(
         graph_cfg,
+        &cfg.proof_call_retry,
         output_handles,
         counterproof_tx,
         operator_idx,
@@ -145,6 +150,7 @@ pub(super) async fn evaluate_and_publish_counterproof(
 #[expect(clippy::too_many_arguments)]
 async fn generate_and_publish_counterproof(
     graph_cfg: &GraphSMCfg,
+    retry: &CallRetryConfig,
     output_handles: &OutputHandles,
     counterproof_tx: CounterproofTx,
     operator_idx: OperatorIdx,
@@ -195,6 +201,7 @@ async fn generate_and_publish_counterproof(
 
         let counterproof_data = generate_counterproof(
             graph_cfg,
+            retry,
             output_handles,
             deposit_idx,
             operator_idx,
@@ -254,9 +261,12 @@ async fn generate_and_publish_counterproof(
 /// Under the SP1 host, the receipt's SP1-wrapped Groth16 proof is unwrapped
 /// and gnark-compressed into a [`G16ProofRaw`]. Under the native host a zero-filled [`G16ProofRaw`]
 /// is returned as a stand-in.
+///
+/// The proving is retried per `retry` when a call to the prover network fails transiently.
 #[expect(clippy::too_many_arguments)]
 async fn generate_counterproof(
     graph_cfg: &GraphSMCfg,
+    retry: &CallRetryConfig,
     output_handles: &OutputHandles,
     deposit_idx: DepositIdx,
     operator_idx: OperatorIdx,
@@ -283,12 +293,14 @@ async fn generate_counterproof(
     let prove_start = std::time::Instant::now();
     let counterproof_data = match output_handles.counterproof_host.clone() {
         BridgeCounterproofHost::Native(host) => {
-            let _receipt = prove::<CounterproofProgram, _>(proof_input, host).await?;
+            let _receipt =
+                prove_with_retry::<CounterproofProgram, _>(proof_input, host, retry).await?;
             G16ProofRaw([0u8; N_WITHDRAWAL_INPUT_WIRES])
         }
         #[cfg(feature = "sp1")]
         BridgeCounterproofHost::Sp1(host) => {
-            let receipt = prove::<CounterproofProgram, _>(proof_input, *host).await?;
+            let receipt =
+                prove_with_retry::<CounterproofProgram, _>(proof_input, *host, retry).await?;
             let parsed = Sp1Groth16Proof::parse(receipt.proof().as_bytes())
                 .expect("SP1 host must produce a parseable Groth16 proof");
             G16ProofRaw(parsed.proof.to_gnark_compressed_bytes())
@@ -395,9 +407,13 @@ async fn fetch_counterproof_input(
 ///
 /// The ASM prover builds the Moho state and proof asynchronously, so neither is guaranteed to
 /// exist at `last_block_height` yet. That's fine: a missing one just errors out, and the duty
-/// keeps getting re-emitted on retry ticks until the ASM catches up.
+/// keeps getting re-emitted on retry ticks until the ASM catches up. It is not waited for here,
+/// because every retry tick starts another attempt and the waiting attempts would pile up.
+///
+/// An ASM RPC call that fails transiently is retried per `asm_fetch`.
 async fn detect_heavier_chain(
     output_handles: &OutputHandles,
+    asm_fetch: &AsmFetchConfig,
     deposit_idx: DepositIdx,
     operator_idx: OperatorIdx,
     last_block_height: BitcoinBlockHeight,
@@ -410,7 +426,7 @@ async fn detect_heavier_chain(
     })?;
 
     let (anchor_hash, moho_state) =
-        fetch_canonical_moho_state(output_handles, last_block_height).await?;
+        fetch_canonical_moho_state(output_handles, asm_fetch, last_block_height).await?;
 
     let container = moho_state
         .export_state()
@@ -442,7 +458,7 @@ async fn detect_heavier_chain(
         (claim_unlock.compute_hash(), MerkleProofB32::new_zero())
     } else {
         let (leaf_hash, inclusion_proof) =
-            fetch_canonical_entry(output_handles, anchor_hash, mmr_idx).await?;
+            fetch_canonical_entry(output_handles, asm_fetch, anchor_hash, mmr_idx).await?;
         if inclusion_proof.index() != mmr_idx
             || !container.entries_mmr().verify(&inclusion_proof, &leaf_hash)
         {
@@ -459,7 +475,7 @@ async fn detect_heavier_chain(
         (leaf_hash, inclusion_proof)
     };
 
-    let moho_proof = fetch_moho_proof(output_handles, anchor_hash).await?;
+    let moho_proof = fetch_moho_proof(output_handles, asm_fetch, anchor_hash).await?;
     Ok(Some(HeavierChainProof::new(
         moho_state,
         moho_proof,
@@ -472,20 +488,22 @@ async fn detect_heavier_chain(
 /// [`MohoState`] at it.
 async fn fetch_canonical_moho_state(
     output_handles: &OutputHandles,
+    asm_fetch: &AsmFetchConfig,
     last_block_height: BitcoinBlockHeight,
 ) -> Result<(bitcoin::BlockHash, MohoState), ExecutorError> {
     let block_hash = output_handles
         .bitcoind_rpc_client
         .get_block_hash(last_block_height)
         .await?;
-    let moho_state = output_handles
-        .asm_rpc_client
-        .get_moho_state(block_hash)
-        .await
-        .map_err(|e| ExecutorError::AsmRpcErr(format!("get_moho_state: {e}")))?
-        .ok_or_else(|| {
-            ExecutorError::AsmRpcErr(format!("moho state unavailable at {block_hash}"))
-        })?;
+    let moho_state = fetch_with_retry(
+        &output_handles.asm_rpc_client,
+        asm_fetch,
+        "get_moho_state",
+        move |asm| async move { Ok(asm.get_moho_state(block_hash).await?) },
+    )
+    .await
+    .map_err(|e| ExecutorError::AsmRpcErr(format!("get_moho_state: {e}")))?
+    .ok_or_else(|| ExecutorError::AsmRpcErr(format!("moho state unavailable at {block_hash}")))?;
 
     Ok((block_hash, moho_state))
 }
@@ -493,14 +511,24 @@ async fn fetch_canonical_moho_state(
 /// Fetches the leaf hash at `mmr_idx` in the canonical bridge export MMR with its inclusion proof.
 async fn fetch_canonical_entry(
     output_handles: &OutputHandles,
+    asm_fetch: &AsmFetchConfig,
     anchor_hash: bitcoin::BlockHash,
     mmr_idx: u64,
 ) -> Result<([u8; 32], MerkleProofB32), ExecutorError> {
-    let entry = output_handles
-        .asm_rpc_client
-        .get_export_entry_proof(anchor_hash, BRIDGE_SUBPROTOCOL_ID, mmr_idx)
-        .await
-        .map_err(|e| ExecutorError::AsmRpcErr(format!("get_export_entry_proof: {e}")))?;
+    let entry = fetch_with_retry(
+        &output_handles.asm_rpc_client,
+        asm_fetch,
+        "get_export_entry_proof",
+        move |asm| async move {
+            Ok(asm
+                .get_export_entry_proof(anchor_hash, BRIDGE_SUBPROTOCOL_ID, mmr_idx)
+                .await?)
+        },
+    )
+    .await
+    .map_err(|e| {
+        ExecutorError::AsmRpcErr(format!("get_export_entry_proof at {anchor_hash}: {e}"))
+    })?;
 
     Ok((
         entry.leaf_hash.0,
@@ -512,16 +540,18 @@ async fn fetch_canonical_entry(
 /// [`RecursiveMohoProof`] the same way the bridge proof assembles its input.
 async fn fetch_moho_proof(
     output_handles: &OutputHandles,
+    asm_fetch: &AsmFetchConfig,
     block_hash: bitcoin::BlockHash,
 ) -> Result<RecursiveMohoProof, ExecutorError> {
-    let raw_moho_proof = output_handles
-        .asm_rpc_client
-        .get_moho_proof(block_hash)
-        .await
-        .map_err(|e| ExecutorError::AsmRpcErr(format!("get_moho_proof: {e}")))?
-        .ok_or_else(|| {
-            ExecutorError::AsmRpcErr(format!("moho proof unavailable at {block_hash}"))
-        })?;
+    let raw_moho_proof = fetch_with_retry(
+        &output_handles.asm_rpc_client,
+        asm_fetch,
+        "get_moho_proof",
+        move |asm| async move { Ok(asm.get_moho_proof(block_hash).await?) },
+    )
+    .await
+    .map_err(|e| ExecutorError::AsmRpcErr(format!("get_moho_proof: {e}")))?
+    .ok_or_else(|| ExecutorError::AsmRpcErr(format!("moho proof unavailable at {block_hash}")))?;
     let receipt = raw_moho_proof.0.receipt();
     let moho_output = MohoRecursiveOutput::from_ssz_bytes(receipt.public_values().as_bytes())
         .map_err(|e| {
