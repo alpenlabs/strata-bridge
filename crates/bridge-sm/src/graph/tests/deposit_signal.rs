@@ -179,7 +179,7 @@ mod tests {
     }
 
     #[test]
-    fn test_deposit_request_taken_back_for_different_deposit_is_invalid() {
+    fn test_deposit_request_taken_back_for_different_deposit_is_rejected() {
         let from_state = GraphState::Created {
             last_block_height: INITIAL_BLOCK_HEIGHT,
             awaiting_participation: false,
@@ -194,17 +194,14 @@ mod tests {
         assert!(
             matches!(
                 &result,
-                Err(GSMError::InvalidEvent {
-                    reason: Some(reason),
-                    ..
-                }) if reason.contains("different deposit")
+                Err(GSMError::Rejected { reason, .. }) if reason.contains("different deposit")
             ),
-            "expected misrouted deposit request takeback to be invalid, got {result:?}"
+            "expected misrouted deposit request takeback to be rejected, got {result:?}"
         );
         assert_eq!(
             sm.state(),
             &from_state,
-            "invalid deposit request takeback must not mutate state"
+            "rejected deposit request takeback must not mutate state"
         );
     }
 

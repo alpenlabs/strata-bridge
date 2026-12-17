@@ -80,10 +80,10 @@ impl GraphSM {
         };
 
         if self.context().graph_idx().deposit != deposit_idx {
-            return Err(GSMError::invalid_event(
+            return Err(GSMError::rejected(
                 self.state().clone(),
                 event.into(),
-                Some("deposit request takeback routed to graph for different deposit".to_string()),
+                "deposit request takeback routed to graph for different deposit",
             ));
         }
 
