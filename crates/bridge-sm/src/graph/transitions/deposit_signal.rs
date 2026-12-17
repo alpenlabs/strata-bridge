@@ -30,7 +30,42 @@ impl GraphSM {
                 deposit_idx,
                 takeback_txid,
             } => self.process_deposit_request_taken_back(deposit_idx, takeback_txid),
+            DepositToGraph::ParticipationAccepted { deposit_idx } => {
+                self.process_participation_accepted(deposit_idx)
+            }
         }
+    }
+
+    /// Processes this node's decision to take part in the deposit.
+    ///
+    /// A graph waiting in [`GraphState::Created`] stops waiting, and the graph owner produces its
+    /// graph data. Any other graph is unchanged.
+    fn process_participation_accepted(&mut self, deposit_idx: DepositIdx) -> GSMResult<GSMOutput> {
+        let event = DepositToGraph::ParticipationAccepted { deposit_idx };
+
+        if self.context().graph_idx().deposit != deposit_idx {
+            return Err(GSMError::rejected(
+                self.state().clone(),
+                event.into(),
+                "participation decision routed to graph for different deposit",
+            ));
+        }
+
+        let GraphState::Created {
+            awaiting_participation: awaiting_participation @ true,
+            ..
+        } = &mut self.state
+        else {
+            return Err(GSMError::duplicate(self.state().clone(), event.into()));
+        };
+        *awaiting_participation = false;
+
+        let duties = if self.is_mine() {
+            vec![self.generate_graph_data_duty()]
+        } else {
+            Vec::new()
+        };
+        Ok(GSMOutput::with_duties(duties))
     }
 
     /// Processes the user's deposit request takeback signal from the Deposit SM.
