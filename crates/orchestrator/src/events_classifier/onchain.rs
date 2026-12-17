@@ -412,7 +412,7 @@ fn try_register_deposit(
             cfg.game_graph_params.stake_amount = binding.stake_amount;
             Arc::new(cfg)
         };
-        let (gsm, duty) = GraphSM::new(gsm_cfg, gsm_ctx, height);
+        let (gsm, duty) = GraphSM::new(gsm_cfg, gsm_ctx, height, false);
 
         info!(%graph_idx, "registering new GraphSM for detected DRT");
         applicator.insert_graph(gsm.context().graph_idx(), gsm)?;

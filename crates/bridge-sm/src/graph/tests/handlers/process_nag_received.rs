@@ -268,6 +268,25 @@ mod tests {
     }
 
     #[test]
+    fn test_nag_received_graph_data_while_awaiting_participation_is_rejected() {
+        test_graph_invalid_transition(GraphInvalidTransition {
+            from_state: GraphState::Created {
+                last_block_height: INITIAL_BLOCK_HEIGHT,
+                awaiting_participation: true,
+            },
+            event: GraphEvent::NagReceived(create_nag_event(NagRequestPayload::GraphData {
+                graph_idx: test_graph_sm_ctx().graph_idx(),
+            })),
+            expected_error: |e| {
+                matches!(
+                    e,
+                    GSMError::Rejected { reason, .. } if reason.contains("has not decided yet")
+                )
+            },
+        });
+    }
+
+    #[test]
     fn test_nag_received_graph_data_in_graph_generated_emits_generate_graph_data() {
         let cfg = test_graph_sm_cfg();
         test_pov_owned_handler_output(

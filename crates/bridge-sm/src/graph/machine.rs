@@ -144,29 +144,44 @@ impl GraphSM {
     ///
     /// The state machine starts in [`GraphState::Created`] by constructing the
     /// initial [`GraphState`] via [`GraphState::new`].
+    ///
+    /// The graph owner gets a [`GraphDuty::GenerateGraphData`] duty at once, unless
+    /// `awaiting_participation` is set: this node has then not decided yet whether to take part in
+    /// the deposit, and the duty waits for
+    /// [`DepositToGraph::ParticipationAccepted`](crate::signals::DepositToGraph::ParticipationAccepted).
     pub fn new(
         cfg: Arc<GraphSMCfg>,
         context: GraphSMCtx,
         block_height: BitcoinBlockHeight,
+        awaiting_participation: bool,
     ) -> (Self, Option<GraphDuty>) {
         let sm = Self {
             context,
             cfg,
-            state: GraphState::new(block_height, false),
+            state: GraphState::new(block_height, awaiting_participation),
         };
 
-        let is_mine = sm.context().operator_table().pov_idx() == sm.context().operator_idx();
-        let duty = is_mine.then(|| GraphDuty::GenerateGraphData {
-            covenant: sm.context().covenant,
-            graph_idx: sm.context().graph_idx(),
-            deposit_outpoint: sm.context().deposit_outpoint(),
-            stake_outpoint: sm.context().stake_outpoint(),
-            unstaking_image: sm.context().unstaking_image(),
-            operator_table: sm.context().operator_table().clone(),
-            cfg: sm.cfg.clone(),
-        });
+        let duty = (sm.is_mine() && !awaiting_participation).then(|| sm.generate_graph_data_duty());
 
         (sm, duty)
+    }
+
+    /// Whether this node owns the graph.
+    pub(crate) const fn is_mine(&self) -> bool {
+        self.context().operator_table().pov_idx() == self.context().operator_idx()
+    }
+
+    /// Returns the duty with which the graph owner produces its graph data.
+    pub(crate) fn generate_graph_data_duty(&self) -> GraphDuty {
+        GraphDuty::GenerateGraphData {
+            covenant: self.context().covenant,
+            graph_idx: self.context().graph_idx(),
+            deposit_outpoint: self.context().deposit_outpoint(),
+            stake_outpoint: self.context().stake_outpoint(),
+            unstaking_image: self.context().unstaking_image(),
+            operator_table: self.context().operator_table().clone(),
+            cfg: self.cfg.clone(),
+        }
     }
 
     /// Returns a reference to the context of the Graph State Machine.

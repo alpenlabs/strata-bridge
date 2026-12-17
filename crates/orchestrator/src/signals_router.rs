@@ -49,7 +49,8 @@ pub fn route_signal(
                         .map(|graph_id| (graph_id.into(), event.clone()))
                         .collect()
                 }
-                msg @ DepositToGraph::DepositRequestTakenBack { deposit_idx, .. } => {
+                msg @ (DepositToGraph::DepositRequestTakenBack { deposit_idx, .. }
+                | DepositToGraph::ParticipationAccepted { deposit_idx }) => {
                     let event: SMEvent = GraphEvent::DepositMessage(msg).into();
 
                     registry
@@ -208,6 +209,25 @@ mod tests {
 
         let targets = route_signal(&registry, signal).unwrap();
         assert!(targets.is_empty());
+    }
+
+    #[test]
+    fn participation_accepted_routes_to_all_graphs_for_deposit() {
+        let registry = test_populated_registry(3);
+        let deposit_idx = 1;
+        let signal = Signal::FromDeposit(DepositSignal::ToGraph(
+            DepositToGraph::ParticipationAccepted { deposit_idx },
+        ));
+
+        let targets = route_signal(&registry, signal).unwrap();
+
+        assert_eq!(targets.len(), 3);
+        assert!(
+            targets
+                .iter()
+                .all(|(id, _event)| matches!(id, SMId::Graph(graph_idx) if graph_idx.deposit == deposit_idx)),
+            "only the deposit's graphs are targeted: {targets:?}"
+        );
     }
 
     #[test]
