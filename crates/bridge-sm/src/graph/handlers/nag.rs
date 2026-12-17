@@ -141,6 +141,13 @@ impl GraphSM {
         }
 
         match self.state() {
+            GraphState::Created {
+                awaiting_participation: true,
+                ..
+            } => Err(self.reject_nag(
+                event,
+                "GraphData nag rejected: this node has not decided yet whether to take part",
+            )),
             GraphState::Created { .. }
             | GraphState::GraphGenerated { .. }
             | GraphState::AdaptorsVerified { .. } => Ok(vec![GraphDuty::GenerateGraphData {

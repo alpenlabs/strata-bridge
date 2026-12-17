@@ -110,6 +110,10 @@ pub enum GraphState {
         /// Latest Bitcoin block height observed by the state machine.
         last_block_height: BitcoinBlockHeight,
         /// Whether this node is still waiting for its decision to take part in the deposit.
+        ///
+        /// While it waits, the graph owner neither produces its graph data nor answers requests
+        /// for it. [`ParticipationAccepted`](crate::signals::DepositToGraph::ParticipationAccepted)
+        /// ends the wait.
         awaiting_participation: bool,
     },
     /// The pegout graph for this deposit and operator has been generated.
