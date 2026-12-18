@@ -394,6 +394,14 @@ fn bridge_duties_for_deposit_reports_each_deposit_state() {
 
     let cases = vec![
         (
+            "Registered",
+            DepositState::Registered {
+                deposit_transaction: test_deposit_tx(),
+                last_block_height: 100,
+            },
+            no_duties.clone(),
+        ),
+        (
             "Accepted",
             DepositState::Accepted {
                 deposit_transaction: test_deposit_tx(),
@@ -661,6 +669,13 @@ fn withdrawal_status_reports_each_deposit_state() {
     let fulfillment_txid = generate_txid();
 
     let cases = vec![
+        (
+            "Registered",
+            DepositState::Registered {
+                deposit_transaction: test_deposit_tx(),
+                last_block_height: 100,
+            },
+        ),
         (
             "Accepted",
             DepositState::Accepted {

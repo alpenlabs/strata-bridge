@@ -12,10 +12,10 @@ use crate::{
         errors::{DSMError, DSMResult},
         events::{
             DepositConfirmedEvent, DepositEvent, NonceReceivedEvent, PartialReceivedEvent,
-            UserTakeBackEvent,
+            ParticipationDecidedEvent, UserTakeBackEvent,
         },
         machine::{DSMOutput, DepositSM},
-        state::DepositState,
+        state::{DepositState, SkipReason},
     },
     signals::{DepositSignal, DepositToGraph, GraphToDeposit},
     state_machine::{SMOutput, StateMutation},
@@ -78,6 +78,48 @@ impl DepositSM {
                 txid, deposit_request_outpoint
             ),
         ))
+    }
+
+    /// Processes this node's participation decision on a deposit in [`DepositState::Registered`].
+    ///
+    /// Taking part moves it to [`DepositState::Accepted`] and signals
+    /// [`DepositToGraph::ParticipationAccepted`] to its graphs, which stop waiting: from there the
+    /// deposit works as before. Declining moves it to the terminal
+    /// [`DepositState::Skipped`]`(`[`SkipReason::ScreeningFailed`]`)`: the deposit index stays
+    /// allocated, its graphs keep waiting, and nothing is ever signed for it.
+    ///
+    /// The decision is rejected in any other state, so a late or repeated answer cannot revive a
+    /// deposit that was taken back, aborted or already decided.
+    pub(crate) fn process_participation_decided(
+        &mut self,
+        decision: ParticipationDecidedEvent,
+    ) -> DSMResult<DSMOutput> {
+        if !matches!(self.state, DepositState::Registered { .. }) {
+            return Err(DSMError::rejected(
+                self.state.clone(),
+                decision.into(),
+                "no participation decision is pending",
+            ));
+        }
+        // Move the registered fields out; the placeholder is overwritten below.
+        let DepositState::Registered {
+            deposit_transaction,
+            last_block_height,
+            ..
+        } = std::mem::replace(&mut self.state, DepositState::Aborted)
+        else {
+            unreachable!("checked above that the deposit is registered");
+        };
+        if !decision.participate {
+            self.state = DepositState::Skipped(SkipReason::ScreeningFailed);
+            return Ok(DSMOutput::new());
+        }
+        self.state = DepositState::new(deposit_transaction, last_block_height);
+        Ok(DSMOutput::with_signals(vec![DepositSignal::ToGraph(
+            DepositToGraph::ParticipationAccepted {
+                deposit_idx: self.context().deposit_idx(),
+            },
+        )]))
     }
 
     /// Processes the event where an operator's graph becomes available.
@@ -174,12 +216,15 @@ impl DepositSM {
                         Ok(DSMOutput::new())
                     }
 
-                    // An abort can preempt graph generation and a skip never starts it; drop
-                    // late links rather than escalate (GraphMessage is not softened).
-                    DepositState::Aborted | DepositState::Skipped(_) => Err(DSMError::rejected(
+                    // An abort can preempt graph generation, and a skipped or pending
+                    // deposit never starts it; drop late links rather than escalate
+                    // (GraphMessage is not softened).
+                    DepositState::Aborted
+                    | DepositState::Skipped(_)
+                    | DepositState::Registered { .. } => Err(DSMError::rejected(
                         self.state().clone(),
                         DepositEvent::GraphMessage(graph_msg),
-                        "deposit aborted or skipped; graph links are no longer collected",
+                        "deposit has no graphs in this state; graph links are not collected",
                     )),
 
                     // The full graph set was collected on leaving `Accepted`, so a late
@@ -287,6 +332,11 @@ impl DepositSM {
                     Ok(DSMOutput::new())
                 }
             }
+            DepositState::Registered { .. } => Err(DSMError::rejected(
+                self.state().clone(),
+                nonce_event.into(),
+                "deposit registered; no participation decision yet",
+            )),
             _ => Err(DSMError::invalid_event(
                 self.state().clone(),
                 nonce_event.into(),
@@ -414,6 +464,11 @@ impl DepositSM {
                     Ok(DSMOutput::new())
                 }
             }
+            DepositState::Registered { .. } => Err(DSMError::rejected(
+                self.state().clone(),
+                partial_event.into(),
+                "deposit registered; no participation decision yet",
+            )),
             _ => Err(DSMError::invalid_event(
                 self.state().clone(),
                 partial_event.into(),
@@ -502,6 +557,12 @@ impl DepositSM {
                 Ok(DSMOutput::new())
             }
 
+            DepositState::Registered { .. } => Err(DSMError::rejected(
+                self.state.clone(),
+                confirmed.into(),
+                "deposit registered; no participation decision yet",
+            )),
+
             _ => Err(DSMError::invalid_event(
                 self.state.clone(),
                 confirmed.into(),
@@ -515,7 +576,11 @@ impl DepositSM {
     /// Returns `None` if the deposit UTXO has been confirmed spent on-chain.
     pub fn spendable_deposit_request_outpoint(&self) -> Option<OutPoint> {
         match self.state() {
-            DepositState::Accepted {
+            DepositState::Registered {
+                deposit_transaction,
+                ..
+            }
+            | DepositState::Accepted {
                 deposit_transaction,
                 ..
             }

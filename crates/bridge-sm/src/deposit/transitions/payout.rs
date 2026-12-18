@@ -89,6 +89,16 @@ impl DepositSM {
                 ));
             }
 
+            // Nothing is signed before this node takes part, so an assignment can only come
+            // from a foreign or stale feed; reject it rather than halt the node.
+            DepositState::Registered { .. } => {
+                return Err(DSMError::rejected(
+                    self.state().clone(),
+                    assignment.into(),
+                    "deposit registered; no participation decision yet",
+                ));
+            }
+
             // Exhaustive so a new state must be classified rather than inherit the fatal arm.
             DepositState::Accepted { .. }
             | DepositState::GraphGenerated { .. }
@@ -195,6 +205,12 @@ impl DepositSM {
                 }
             }
 
+            DepositState::Registered { .. } => Err(DSMError::rejected(
+                self.state().clone(),
+                fulfillment.into(),
+                "deposit registered; no participation decision yet",
+            )),
+
             _ => Err(DSMError::invalid_event(
                 self.state().clone(),
                 fulfillment.into(),
@@ -287,7 +303,8 @@ impl DepositSM {
             state => {
                 if matches!(
                     state,
-                    DepositState::Accepted { .. }
+                    DepositState::Registered { .. }
+                        | DepositState::Accepted { .. }
                         | DepositState::GraphGenerated { .. }
                         | DepositState::DepositNoncesCollected { .. }
                         | DepositState::DepositPartialsCollected { .. }
@@ -414,7 +431,8 @@ impl DepositSM {
             state => {
                 if matches!(
                     state,
-                    DepositState::Accepted { .. }
+                    DepositState::Registered { .. }
+                        | DepositState::Accepted { .. }
                         | DepositState::GraphGenerated { .. }
                         | DepositState::DepositNoncesCollected { .. }
                         | DepositState::DepositPartialsCollected { .. }
@@ -553,7 +571,8 @@ impl DepositSM {
             state => {
                 if matches!(
                     state,
-                    DepositState::Accepted { .. }
+                    DepositState::Registered { .. }
+                        | DepositState::Accepted { .. }
                         | DepositState::GraphGenerated { .. }
                         | DepositState::DepositNoncesCollected { .. }
                         | DepositState::DepositPartialsCollected { .. }
@@ -637,6 +656,14 @@ impl DepositSM {
                     payout_confirmed.clone().into(),
                 ));
             }
+            DepositState::Registered { .. } => {
+                return Err(DSMError::rejected(
+                    self.state().clone(),
+                    payout_confirmed.clone().into(),
+                    "deposit registered; no participation decision yet",
+                ));
+            }
+
             DepositState::Accepted { .. }
             | DepositState::GraphGenerated { .. }
             | DepositState::DepositNoncesCollected { .. }

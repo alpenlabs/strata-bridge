@@ -67,7 +67,8 @@ pub struct SMConfig {
 const fn is_terminal(state: &DepositState) -> bool {
     match state {
         DepositState::Spent { .. } | DepositState::Aborted | DepositState::Skipped(_) => true,
-        DepositState::Accepted { .. }
+        DepositState::Registered { .. }
+        | DepositState::Accepted { .. }
         | DepositState::GraphGenerated { .. }
         | DepositState::DepositNoncesCollected { .. }
         | DepositState::DepositPartialsCollected { .. }

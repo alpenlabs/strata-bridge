@@ -331,7 +331,8 @@ impl StrataBridgeMonitoringApiServer for BridgeRpc {
 
         let deposit_request_txid = dsm.context().deposit_request_outpoint().txid;
         let status = match dsm.state() {
-            DepositState::Accepted { .. }
+            DepositState::Registered { .. }
+            | DepositState::Accepted { .. }
             | DepositState::GraphGenerated { .. }
             | DepositState::DepositNoncesCollected { .. }
             | DepositState::DepositPartialsCollected { .. } => RpcDepositStatus::InProgress,
@@ -341,7 +342,15 @@ impl StrataBridgeMonitoringApiServer for BridgeRpc {
             DepositState::Skipped(reason) => RpcDepositStatus::Failed {
                 reason: reason.to_string(),
             },
-            _ => RpcDepositStatus::Complete {
+            DepositState::Deposited { .. }
+            | DepositState::Assigned { .. }
+            | DepositState::Fulfilled { .. }
+            | DepositState::PayoutDescriptorReceived { .. }
+            | DepositState::PayoutNoncesCollected { .. }
+            | DepositState::CooperativePathFailed { .. }
+            | DepositState::SweepNoncesPending { .. }
+            | DepositState::SweepNoncesCollected { .. }
+            | DepositState::Spent { .. } => RpcDepositStatus::Complete {
                 deposit_txid: dsm.context().deposit_outpoint().txid,
             },
         };
