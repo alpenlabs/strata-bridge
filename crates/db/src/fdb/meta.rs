@@ -5,11 +5,12 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use foundationdb::FdbBindingError;
+use foundationdb::{FdbBindingError, FdbError, directory::DirectoryError};
 use terrors::OneOf;
 
 use crate::{
     fdb::{
+        cfg::Config,
         client::FdbClient,
         errors::LayerError,
         row_spec::{
@@ -72,7 +73,74 @@ impl Display for SchemaCheckError {
 
 impl std::error::Error for SchemaCheckError {}
 
+/// Why [`FdbClient::initialize`] did not create a database.
+#[derive(Debug)]
+pub enum InitError {
+    /// The root directory already holds data of these schema versions.
+    Populated {
+        /// The configured root directory.
+        root: String,
+        /// The schema versions stored under it.
+        versions: Vec<u32>,
+    },
+    /// Listing the stored versions, or creating the directories and record, failed.
+    Directories(OneOf<(FdbBindingError, FdbError, DirectoryError)>),
+    /// Encoding the schema version record failed.
+    Record(LayerError),
+}
+
+impl Display for InitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Populated { root, versions } => {
+                let versions: Vec<_> = versions.iter().map(|v| format!("v{v}")).collect();
+                write!(
+                    f,
+                    "root directory {root} already holds data of schema {}: run \
+                     \"strata-bridge-dbtool status\" to see how to prepare it",
+                    versions.join(", ")
+                )
+            }
+            Self::Directories(err) => write!(f, "failed to set up the directories: {err:?}"),
+            Self::Record(err) => write!(f, "failed to encode the schema version record: {err:?}"),
+        }
+    }
+}
+
+impl std::error::Error for InitError {}
+
 impl FdbClient {
+    /// Fails with [`InitError::Populated`] if the root holds data of any schema version.
+    pub async fn ensure_unpopulated(config: &Config) -> Result<(), InitError> {
+        let versions = Self::stored_versions(config)
+            .await
+            .map_err(InitError::Directories)?;
+        if !versions.is_empty() {
+            return Err(InitError::Populated {
+                root: config.root_directory.clone(),
+                versions,
+            });
+        }
+        Ok(())
+    }
+
+    /// Creates a database at [`SCHEMA_VERSION`] unless the root holds data.
+    pub async fn initialize(config: Config, written_by: &str) -> Result<Self, InitError> {
+        // Two callers that both pass this check write the same directories and record.
+        Self::ensure_unpopulated(&config).await?;
+        let record = SchemaRecord {
+            version: SCHEMA_VERSION,
+            migrated_from: None,
+            written_by: written_by.to_string(),
+        }
+        .serialize()
+        .map_err(LayerError::failed_to_serialize_value)
+        .map_err(InitError::Record)?;
+        Self::create_recorded(config, &record)
+            .await
+            .map_err(InitError::Directories)
+    }
+
     /// Reads the schema version record, or `None` if there is none.
     pub async fn schema_record(&self) -> Result<Option<SchemaRecord>, MetaError> {
         if self.dirs().meta.is_none() {

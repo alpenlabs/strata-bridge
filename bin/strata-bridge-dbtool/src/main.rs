@@ -229,21 +229,13 @@ async fn init(config: FdbConfig, adopt: bool, write: bool) -> Result<()> {
         );
         return Ok(());
     }
-    if !stored_versions(&config).await?.is_empty() {
-        bail!(
-            "root directory {root} already holds data: run \"strata-bridge-dbtool status\" to \
-             see how to prepare it"
-        );
-    }
     if !write {
+        FdbClient::ensure_unpopulated(&config).await?;
         println!("would create root directory {root} at schema v{SCHEMA_VERSION}");
         println!("re-run with --write to apply");
         return Ok(());
     }
-    let client = FdbClient::create_or_open(config)
-        .await
-        .map_err(|err| anyhow!("failed to create directories: {err:?}"))?;
-    set_record(&client, SCHEMA_VERSION).await?;
+    FdbClient::initialize(config, WRITTEN_BY).await?;
     println!("created root directory {root} at schema v{SCHEMA_VERSION}");
     Ok(())
 }
@@ -278,7 +270,14 @@ async fn adopt_v1(config: &FdbConfig, write: bool) -> Result<()> {
     let client = FdbClient::create_version(config.clone(), 1)
         .await
         .map_err(|err| anyhow!("failed to create the meta subspace: {err:?}"))?;
-    set_record(&client, 1).await?;
+    client
+        .set_schema_record(SchemaRecord {
+            version: 1,
+            migrated_from: None,
+            written_by: WRITTEN_BY.to_string(),
+        })
+        .await
+        .map_err(|err| anyhow!("failed to write the schema record: {err:?}"))?;
     println!("recorded schema v1 for root directory {root}");
     Ok(())
 }
@@ -316,17 +315,6 @@ async fn stored_versions(config: &FdbConfig) -> Result<Vec<u32>> {
     FdbClient::stored_versions(config)
         .await
         .map_err(|err| anyhow!("failed to list stored schema versions: {err:?}"))
-}
-
-async fn set_record(client: &FdbClient, version: u32) -> Result<()> {
-    client
-        .set_schema_record(SchemaRecord {
-            version,
-            migrated_from: None,
-            written_by: WRITTEN_BY.to_string(),
-        })
-        .await
-        .map_err(|err| anyhow!("failed to write the schema record: {err:?}"))
 }
 
 #[cfg(test)]
