@@ -28,7 +28,8 @@ use crate::fdb::{
 
 /// Version of the stored layout this build reads and writes.
 ///
-/// v2: a deposit row's `Skipped` state gains a reason.
+/// v2: a deposit row's `Skipped` state gains a reason; a graph row's `Created` state gains
+/// `awaiting_participation`.
 pub const SCHEMA_VERSION: u32 = 2;
 
 /// Directory path holding the data of schema `version` under the configured `root`.

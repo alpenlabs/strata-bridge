@@ -35,6 +35,7 @@ mod tests {
 
         let state = GraphState::Created {
             last_block_height: INITIAL_BLOCK_HEIGHT,
+            awaiting_participation: false,
         };
 
         test_graph_transition(GraphTransition {
@@ -64,6 +65,7 @@ mod tests {
 
         let state = GraphState::Created {
             last_block_height: INITIAL_BLOCK_HEIGHT,
+            awaiting_participation: false,
         };
 
         test_transition::<GraphSM, _, _, _, _, _, _, _>(

@@ -249,6 +249,7 @@ mod tests {
             GraphHandlerOutput {
                 state: GraphState::Created {
                     last_block_height: INITIAL_BLOCK_HEIGHT,
+                    awaiting_participation: false,
                 },
                 event: GraphEvent::NagReceived(create_nag_event(NagRequestPayload::GraphData {
                     graph_idx: test_graph_sm_ctx().graph_idx(),
@@ -355,6 +356,7 @@ mod tests {
         let generating_states = [
             GraphState::Created {
                 last_block_height: INITIAL_BLOCK_HEIGHT,
+                awaiting_participation: false,
             },
             test_graph_generated_state(),
             adaptors_verified_state(deposit_params, graph.summarize()),
@@ -433,6 +435,7 @@ mod tests {
         test_graph_invalid_transition(GraphInvalidTransition {
             from_state: GraphState::Created {
                 last_block_height: INITIAL_BLOCK_HEIGHT,
+                awaiting_participation: false,
             },
             event: GraphEvent::NagReceived(create_nag_event(NagRequestPayload::GraphPartials {
                 graph_idx: test_graph_sm_ctx().graph_idx(),
@@ -446,6 +449,7 @@ mod tests {
         test_graph_invalid_transition(GraphInvalidTransition {
             from_state: GraphState::Created {
                 last_block_height: INITIAL_BLOCK_HEIGHT,
+                awaiting_participation: false,
             },
             event: GraphEvent::NagReceived(create_nag_event(NagRequestPayload::GraphNonces {
                 graph_idx: test_graph_sm_ctx().graph_idx(),

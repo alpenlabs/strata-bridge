@@ -152,7 +152,7 @@ impl GraphSM {
         let sm = Self {
             context,
             cfg,
-            state: GraphState::new(block_height),
+            state: GraphState::new(block_height, false),
         };
 
         let is_mine = sm.context().operator_table().pov_idx() == sm.context().operator_idx();

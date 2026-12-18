@@ -271,12 +271,14 @@ mod tests {
         test_graph_transition(GraphTransition {
             from_state: GraphState::Created {
                 last_block_height: INITIAL_BLOCK_HEIGHT,
+                awaiting_participation: false,
             },
             event: GraphEvent::NewBlock(NewBlockEvent {
                 block_height: INITIAL_BLOCK_HEIGHT + 1,
             }),
             expected_state: GraphState::Created {
                 last_block_height: INITIAL_BLOCK_HEIGHT + 1,
+                awaiting_participation: false,
             },
             expected_duties: vec![],
             expected_signals: vec![],
