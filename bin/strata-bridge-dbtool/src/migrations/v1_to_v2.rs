@@ -177,11 +177,26 @@ fn push_varint(row: &mut Vec<u8>, value: u32) {
 
 #[cfg(test)]
 mod tests {
-    use std::{num::NonZero, sync::Arc};
+    use std::{
+        num::NonZero,
+        sync::Arc,
+        time::{SystemTime, UNIX_EPOCH},
+    };
 
     use bitcoin::{Txid, hashes::Hash, relative};
     use serde::Serialize;
-    use strata_bridge_db::schema::SCHEMA_VERSION;
+    use strata_bridge_db::{
+        fdb::{
+            cfg::Config,
+            client::{FdbClient, boot_network},
+            row_spec::{
+                deposits::DepositStateKey, graphs::GraphStateKey, kv::PackableKey,
+                meta::SchemaRecord,
+            },
+        },
+        schema::SCHEMA_VERSION,
+        traits::BridgeDb,
+    };
     use strata_bridge_sm::{
         deposit::{
             config::DepositSMCfg as DepositCfg,
@@ -203,7 +218,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::migrations::{STEPS, step::chain};
+    use crate::migrations::{self, Outcome, STEPS, step::chain};
 
     fn deposit_sm(state: DepositState) -> DepositSM {
         let operator_table = test_operator_table(3, 0);
@@ -447,5 +462,85 @@ mod tests {
         ] {
             assert_eq!(migrate(table, b"any bytes").unwrap(), b"any bytes");
         }
+    }
+
+    /// v1 rows of every converted kind go through the migrate runner to v2, which this build
+    /// opens and reads back.
+    #[tokio::test]
+    async fn the_runner_migrates_v1_deposits_and_graphs_to_this_schema() {
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let config = Config {
+            root_directory: format!("test-migrate-v1-to-v2-{suffix}"),
+            ..Default::default()
+        };
+        let _guard = boot_network(&config).unwrap();
+
+        let skipped = deposit_sm(DepositState::Skipped(SkipReason::CapReached));
+        let mut aborted = deposit_sm(DepositState::Aborted);
+        aborted.context.deposit_idx += 1;
+        let graph = graph_sm(GraphState::Created {
+            last_block_height: 300,
+            awaiting_participation: false,
+        });
+
+        let source = FdbClient::create_version(config.clone(), 1).await.unwrap();
+        let dirs = source.dirs();
+        let deposit_key = |sm: &DepositSM| {
+            DepositStateKey {
+                deposit_idx: sm.context.deposit_idx,
+            }
+            .pack(dirs)
+            .unwrap()
+        };
+        let graph_key = GraphStateKey::from(graph.context.graph_idx)
+            .pack(dirs)
+            .unwrap();
+        source
+            .write_raw_rows(&[
+                (deposit_key(&skipped), v1_deposit_row(&skipped, &[14])),
+                (deposit_key(&aborted), v1_deposit_row(&aborted, &[11])),
+                (graph_key, v1_graph_row(&graph, &v1_state(0, &300u64))),
+            ])
+            .await
+            .unwrap();
+        source
+            .set_schema_record(SchemaRecord {
+                version: 1,
+                migrated_from: None,
+                written_by: "test".to_string(),
+            })
+            .await
+            .unwrap();
+
+        let Outcome::Applied(report) = migrations::migrate(&config, STEPS, true).await.unwrap()
+        else {
+            panic!("v1 data migrates");
+        };
+        assert_eq!((report.source, report.target), (1, SCHEMA_VERSION));
+        let written: u64 = report.tables.iter().map(|table| table.written).sum();
+        assert_eq!(written, 3);
+
+        let current = FdbClient::open_version(config.clone(), SCHEMA_VERSION)
+            .await
+            .unwrap();
+        assert_eq!(
+            current.check_schema().await.unwrap().version,
+            SCHEMA_VERSION
+        );
+        for expected in [skipped, aborted] {
+            let stored = current
+                .get_deposit_state(expected.context.deposit_idx)
+                .await
+                .unwrap();
+            assert_eq!(stored, Some(expected));
+        }
+        let stored = current
+            .get_graph_state(graph.context.graph_idx)
+            .await
+            .unwrap();
+        assert_eq!(stored, Some(graph));
     }
 }
