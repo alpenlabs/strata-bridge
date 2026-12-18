@@ -81,11 +81,11 @@ impl DepositSM {
 
             // No deposit transaction was signed here, so an assignment can only come from a
             // foreign or stale feed; reject it rather than halt the node.
-            DepositState::Skipped => {
+            DepositState::Skipped(_) => {
                 return Err(DSMError::rejected(
                     self.state.clone(),
                     assignment.into(),
-                    "deposit request skipped under the deposit cap",
+                    "deposit request skipped",
                 ));
             }
 
@@ -642,7 +642,8 @@ impl DepositSM {
             | DepositState::DepositNoncesCollected { .. }
             | DepositState::DepositPartialsCollected { .. }
             | DepositState::Aborted
-            | DepositState::Skipped => {
+            | DepositState::Skipped(_)
+            => {
                 return Err(DSMError::invalid_event(
                     self.state().clone(),
                     payout_confirmed.clone().into(),

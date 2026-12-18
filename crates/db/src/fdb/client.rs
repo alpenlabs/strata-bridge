@@ -934,10 +934,11 @@ mod tests {
         .await
         .unwrap();
 
+        let path = data_path(&root, SCHEMA_VERSION);
         let (missing, opened) = client
             .db
             .run(|trx, _| {
-                let root = root.clone();
+                let path = path.clone();
                 let dirs = &client.dirs;
                 async move {
                     foundationdb::directory::Directory::remove(
@@ -947,16 +948,11 @@ mod tests {
                     )
                     .await
                     .unwrap();
-                    let missing = Directories::open_partial(&trx, std::slice::from_ref(&root))
+                    let missing = Directories::open_partial(&trx, &path)
                         .await
                         .unwrap()
                         .missing;
-                    Ok((
-                        missing,
-                        Directories::open(&trx, std::slice::from_ref(&root))
-                            .await
-                            .map(|_| ()),
-                    ))
+                    Ok((missing, Directories::open(&trx, &path).await.map(|_| ())))
                 }
             })
             .await
@@ -986,11 +982,12 @@ mod tests {
         .await
         .unwrap();
 
+        let path = data_path(&root, SCHEMA_VERSION);
         let opened = client
             .db
             .run(|trx, _| {
-                let root = root.clone();
-                async move { Ok(Directories::open(&trx, &[root]).await) }
+                let path = path.clone();
+                async move { Ok(Directories::open(&trx, &path).await) }
             })
             .await
             .unwrap()
@@ -1001,8 +998,8 @@ mod tests {
         let result = client
             .db
             .run(|trx, _| {
-                let missing = missing.clone();
-                async move { Ok(Directories::open(&trx, &[missing]).await.map(|_| ())) }
+                let missing = data_path(&missing, SCHEMA_VERSION);
+                async move { Ok(Directories::open(&trx, &missing).await.map(|_| ())) }
             })
             .await
             .unwrap();

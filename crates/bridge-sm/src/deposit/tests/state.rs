@@ -2,7 +2,11 @@
 #[cfg(test)]
 mod tests {
     use crate::{
-        deposit::{machine::DepositSM, state::DepositState, tests::*},
+        deposit::{
+            machine::DepositSM,
+            state::{DepositState, SkipReason},
+            tests::*,
+        },
         projection::ProtocolProjection,
     };
 
@@ -153,7 +157,7 @@ mod tests {
                     sweep_partials: BTreeMap::new(),
                 },
             ),
-            (14, DepositState::Skipped),
+            (14, DepositState::Skipped(SkipReason::CapReached)),
         ];
 
         for (expected_index, state) in cases {
