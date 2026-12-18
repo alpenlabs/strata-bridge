@@ -1252,7 +1252,9 @@ name = "moho-types"
 version = "0.6.0"
 source = "git+https://github.com/alpenlabs/moho?tag=v0.6.0#6c2ec2d37bb376a74be914d779b72e67afecf99c"
 dependencies = [
+ "const-hex",
  "hex",
+ "serde",
  "sha2 0.11.0",
  "ssz",
  "ssz_codegen",
@@ -2895,8 +2897,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "cfg-if",
+ "hex",
  "moho-recursive-proof",
  "moho-types",
+ "serde",
  "serde_json",
  "ssz",
  "ssz_derive",
@@ -2907,6 +2911,7 @@ dependencies = [
  "strata-asm-proto-bridge-txs",
  "strata-asm-spec",
  "strata-bridge-proof-common",
+ "strata-identifiers",
  "strata-merkle",
  "strata-predicate",
  "zkaleido",
