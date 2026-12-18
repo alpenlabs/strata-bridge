@@ -1,7 +1,8 @@
 //! The sidecar hook in the pipeline: asking about deposits waiting in `Registered`.
 //!
 //! The hook itself, [`SidecarHook`], and its request and decision types live in
-//! [`strata_bridge_exec::sidecar_hook`]; they are re-exported here.
+//! [`strata_bridge_exec::sidecar_hook`], so that the fulfillment executor can ask it too; they are
+//! re-exported here.
 //!
 //! With a hook attached through
 //! [`Pipeline::with_sidecar_hook`](crate::pipeline::Pipeline::with_sidecar_hook) (`[sidecar]` set
@@ -16,10 +17,13 @@
 //! as usual, so indices stay aligned across operators, and a registered deposit keeps observing
 //! Bitcoin and counts against the active-deposit cap.
 //!
-//! Under safe harbour nothing is asked: registered deposits are aborted.
+//! The withdrawal check runs in the fulfillment executor, next to its deadline check; the
+//! pipeline holds nothing. Under safe harbour nothing is asked: registered deposits are aborted
+//! and withdrawal duties are suppressed.
 
 pub use strata_bridge_exec::sidecar_hook::{
-    DepositParticipationRequest, ParticipationDecision, SIDECAR_RETRY_INTERVAL, SidecarHook,
+    DepositParticipationRequest, FulfillmentDecision, ParticipationDecision,
+    SIDECAR_RETRY_INTERVAL, SidecarHook, WithdrawalFulfillmentRequest,
 };
 use strata_bridge_primitives::types::DepositIdx;
 use strata_bridge_sm::deposit::state::DepositState;
@@ -75,7 +79,8 @@ pub(crate) mod testing {
 
     use super::*;
 
-    /// A hook that answers from a fixed table and records every request it is asked about.
+    /// A hook that answers deposits from a fixed table, records every deposit request it is asked
+    /// about, and never decides a withdrawal.
     #[derive(Debug, Default)]
     pub(crate) struct FixedHook {
         decisions: Mutex<BTreeMap<DepositIdx, ParticipationDecision>>,
@@ -88,7 +93,7 @@ pub(crate) mod testing {
             self.decisions.lock().unwrap().insert(deposit_idx, decision);
         }
 
-        /// Returns every request asked so far, in order.
+        /// Returns every participation request asked so far, in order.
         pub(crate) fn asked(&self) -> Vec<DepositParticipationRequest> {
             self.asked.lock().unwrap().clone()
         }
@@ -105,6 +110,13 @@ pub(crate) mod testing {
                 .unwrap()
                 .get(&request.deposit_idx)
                 .copied()
+        }
+
+        fn withdrawal_fulfillment(
+            &self,
+            _request: &WithdrawalFulfillmentRequest,
+        ) -> Option<FulfillmentDecision> {
+            None
         }
     }
 }
