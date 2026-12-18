@@ -38,9 +38,16 @@ mod tests {
     fn deposit_state_variant_indices_are_stable() {
         let desc = random_p2tr_desc();
 
-        let cases: [(u8, DepositState); 15] = [
+        let cases: [(u8, DepositState); 16] = [
             (
                 0,
+                DepositState::Registered {
+                    deposit_transaction: test_deposit_txn(),
+                    last_block_height: INITIAL_BLOCK_HEIGHT,
+                },
+            ),
+            (
+                1,
                 DepositState::Accepted {
                     deposit_transaction: test_deposit_txn(),
                     last_block_height: INITIAL_BLOCK_HEIGHT,
@@ -48,7 +55,7 @@ mod tests {
                 },
             ),
             (
-                1,
+                2,
                 DepositState::GraphGenerated {
                     deposit_transaction: test_deposit_txn(),
                     last_block_height: INITIAL_BLOCK_HEIGHT,
@@ -57,7 +64,7 @@ mod tests {
                 },
             ),
             (
-                2,
+                3,
                 DepositState::DepositNoncesCollected {
                     deposit_transaction: test_deposit_txn(),
                     last_block_height: INITIAL_BLOCK_HEIGHT,
@@ -68,20 +75,20 @@ mod tests {
                 },
             ),
             (
-                3,
+                4,
                 DepositState::DepositPartialsCollected {
                     last_block_height: INITIAL_BLOCK_HEIGHT,
                     deposit_transaction: test_deposit_txn().as_ref().clone(),
                 },
             ),
             (
-                4,
+                5,
                 DepositState::Deposited {
                     last_block_height: INITIAL_BLOCK_HEIGHT,
                 },
             ),
             (
-                5,
+                6,
                 DepositState::Assigned {
                     last_block_height: INITIAL_BLOCK_HEIGHT,
                     assignee: TEST_ASSIGNEE,
@@ -90,7 +97,7 @@ mod tests {
                 },
             ),
             (
-                6,
+                7,
                 DepositState::Fulfilled {
                     last_block_height: INITIAL_BLOCK_HEIGHT,
                     assignee: TEST_ASSIGNEE,
@@ -100,7 +107,7 @@ mod tests {
                 },
             ),
             (
-                7,
+                8,
                 DepositState::PayoutDescriptorReceived {
                     last_block_height: INITIAL_BLOCK_HEIGHT,
                     assignee: TEST_ASSIGNEE,
@@ -111,7 +118,7 @@ mod tests {
                 },
             ),
             (
-                8,
+                9,
                 DepositState::PayoutNoncesCollected {
                     last_block_height: INITIAL_BLOCK_HEIGHT,
                     assignee: TEST_ASSIGNEE,
@@ -124,7 +131,7 @@ mod tests {
                 },
             ),
             (
-                9,
+                10,
                 DepositState::CooperativePathFailed {
                     last_block_height: INITIAL_BLOCK_HEIGHT,
                     assignee: TEST_ASSIGNEE,
@@ -132,15 +139,15 @@ mod tests {
                 },
             ),
             (
-                10,
+                11,
                 DepositState::Spent {
                     fulfillment_txid: None,
                     assignee: None,
                 },
             ),
-            (11, DepositState::Aborted),
+            (12, DepositState::Aborted),
             (
-                12,
+                13,
                 DepositState::SweepNoncesPending {
                     last_block_height: INITIAL_BLOCK_HEIGHT,
                     sweep_tx: test_sweep_txn(desc.clone()),
@@ -148,7 +155,7 @@ mod tests {
                 },
             ),
             (
-                13,
+                14,
                 DepositState::SweepNoncesCollected {
                     last_block_height: INITIAL_BLOCK_HEIGHT,
                     sweep_tx: test_sweep_txn(desc.clone()),
@@ -157,7 +164,7 @@ mod tests {
                     sweep_partials: BTreeMap::new(),
                 },
             ),
-            (14, DepositState::Skipped(SkipReason::CapReached)),
+            (15, DepositState::Skipped(SkipReason::CapReached)),
         ];
 
         for (expected_index, state) in cases {

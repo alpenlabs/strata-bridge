@@ -192,7 +192,8 @@ pub(super) const fn duty_applies_to_operator(
 pub(super) const fn withdrawal_status(deposit_state: &DepositState) -> Option<RpcWithdrawalStatus> {
     match deposit_state {
         // Unassigned states
-        DepositState::Accepted { .. }
+        DepositState::Registered { .. }
+        | DepositState::Accepted { .. }
         | DepositState::GraphGenerated { .. }
         | DepositState::DepositNoncesCollected { .. }
         | DepositState::DepositPartialsCollected { .. }

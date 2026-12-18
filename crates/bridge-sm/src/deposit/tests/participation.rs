@@ -1,0 +1,344 @@
+//! A deposit in `Registered` waits for a participation decision: it keeps observing Bitcoin,
+//! survives a restart, releases its graphs only when this node takes part, and cannot be revived
+//! once it reaches a terminal state.
+
+use std::collections::BTreeMap;
+
+use bitcoin::{Amount, OutPoint};
+use strata_bridge_primitives::covenant::CovenantId;
+use strata_bridge_test_utils::bitcoin::generate_txid;
+use strata_bridge_tx_graph::transactions::prelude::DepositData;
+
+use super::{
+    INITIAL_BLOCK_HEIGHT, N_TEST_OPERATORS, TEST_DEPOSIT_IDX, create_sm, test_deposit_sm_cfg,
+    test_deposit_txn,
+};
+use crate::{
+    deposit::{
+        errors::DSMError,
+        events::{
+            DepositConfirmedEvent, DepositEvent, NagTickEvent, NewBlockEvent,
+            ParticipationDecidedEvent, RetryTickEvent, SafeHarbourAbortEvent, UserTakeBackEvent,
+        },
+        machine::DepositSM,
+        state::{DepositState, SkipReason},
+    },
+    signals::{DepositSignal, DepositToGraph, GraphToDeposit},
+    state_machine::StateMachine,
+    testing::fixtures::{TEST_POV_IDX, test_operator_table, test_takeback_tx},
+};
+
+/// Applies this node's participation decision through the state machine.
+fn decide(sm: &mut DepositSM, participate: bool) -> Result<(), DSMError> {
+    sm.process_event(
+        (),
+        DepositEvent::ParticipationDecided(ParticipationDecidedEvent { participate }),
+    )
+    .map(|_| ())
+}
+
+fn registered() -> DepositSM {
+    create_sm(DepositState::Registered {
+        deposit_transaction: test_deposit_txn(),
+        last_block_height: INITIAL_BLOCK_HEIGHT,
+    })
+}
+
+#[test]
+fn registered_is_durable_tracks_blocks_and_emits_no_retry_duties() {
+    let mut sm = registered();
+    for event in [
+        DepositEvent::RetryTick(RetryTickEvent),
+        DepositEvent::NagTick(NagTickEvent),
+        DepositEvent::NewBlock(NewBlockEvent {
+            block_height: INITIAL_BLOCK_HEIGHT + 1,
+        }),
+    ] {
+        let output = sm.process_event((), event).unwrap();
+        assert!(output.duties.is_empty());
+        assert!(output.signals.is_empty());
+    }
+    let encoded = postcard::to_allocvec(&sm).unwrap();
+    let mut recovered: DepositSM = postcard::from_bytes(&encoded).unwrap();
+    assert_eq!(sm, recovered);
+    let context = recovered.context().clone();
+    let output = recovered
+        .process_event(
+            (),
+            DepositEvent::ParticipationDecided(ParticipationDecidedEvent { participate: true }),
+        )
+        .unwrap();
+    assert!(output.duties.is_empty());
+    assert_eq!(
+        output.signals,
+        vec![DepositSignal::ToGraph(
+            DepositToGraph::ParticipationAccepted {
+                deposit_idx: TEST_DEPOSIT_IDX
+            }
+        )],
+        "taking part releases the deposit's graphs"
+    );
+    assert_eq!(recovered.context(), &context);
+    assert!(
+        matches!(recovered.state(), DepositState::Accepted { last_block_height, .. } if *last_block_height == INITIAL_BLOCK_HEIGHT + 1)
+    );
+    assert!(
+        decide(&mut recovered, true).is_err(),
+        "a second decision is rejected"
+    );
+}
+
+#[test]
+fn events_that_advance_the_deposit_are_rejected_while_registered() {
+    for event in [
+        DepositEvent::GraphMessage(GraphToDeposit::GraphAvailable {
+            claim_txid: generate_txid(),
+            operator_idx: 0,
+            deposit_idx: TEST_DEPOSIT_IDX,
+        }),
+        DepositEvent::DepositConfirmed(DepositConfirmedEvent {
+            deposit_transaction: test_deposit_txn().as_ref().clone(),
+        }),
+    ] {
+        let mut sm = registered();
+        let before = sm.state().clone();
+        let err = sm.process_event((), event).unwrap_err();
+        assert!(matches!(err, DSMError::Rejected { .. }), "{err:?}");
+        assert_eq!(sm.state(), &before);
+    }
+}
+
+#[test]
+fn takeback_and_safe_harbour_abort_cannot_be_revived_by_a_late_decision() {
+    for event in [
+        DepositEvent::UserTakeBack(UserTakeBackEvent {
+            tx: test_takeback_tx(OutPoint::default()),
+        }),
+        DepositEvent::SafeHarbourAbort(SafeHarbourAbortEvent),
+    ] {
+        let mut sm = registered();
+        let output = sm.process_event((), event).unwrap();
+        assert!(output.duties.is_empty());
+        assert!(
+            matches!(
+                output.signals.as_slice(),
+                [DepositSignal::ToGraph(
+                    DepositToGraph::DepositRequestTakenBack { .. }
+                )]
+            ),
+            "the waiting graphs are aborted too: {:?}",
+            output.signals
+        );
+        assert_eq!(sm.state(), &DepositState::Aborted);
+        assert!(decide(&mut sm, true).is_err());
+        assert!(decide(&mut sm, false).is_err());
+        assert_eq!(sm.state(), &DepositState::Aborted);
+    }
+}
+
+#[test]
+fn declining_skips_for_failed_screening_and_cannot_be_reopened() {
+    let mut sm = registered();
+    let context = sm.context().clone();
+    let output = sm
+        .process_event(
+            (),
+            DepositEvent::ParticipationDecided(ParticipationDecidedEvent { participate: false }),
+        )
+        .unwrap();
+    assert!(output.duties.is_empty());
+    assert!(output.signals.is_empty(), "the graphs keep waiting");
+    assert_eq!(sm.context(), &context);
+    assert_eq!(
+        sm.state(),
+        &DepositState::Skipped(SkipReason::ScreeningFailed)
+    );
+    assert!(decide(&mut sm, true).is_err());
+    assert!(
+        decide(&mut sm, false).is_err(),
+        "declining twice changes nothing"
+    );
+}
+
+#[test]
+fn a_decision_changes_no_state_but_registered() {
+    let accepted = DepositState::Accepted {
+        deposit_transaction: test_deposit_txn(),
+        claim_txids: BTreeMap::new(),
+        last_block_height: INITIAL_BLOCK_HEIGHT,
+    };
+    for state in [
+        accepted,
+        DepositState::Aborted,
+        DepositState::Skipped(SkipReason::CapReached),
+        DepositState::Skipped(SkipReason::ScreeningFailed),
+    ] {
+        let mut sm = create_sm(state.clone());
+        assert!(decide(&mut sm, true).is_err());
+        assert!(decide(&mut sm, false).is_err());
+        assert_eq!(sm.state(), &state);
+    }
+}
+
+#[test]
+fn new_registered_builds_the_same_deposit_as_new_but_waits_in_registered() {
+    let cfg = test_deposit_sm_cfg();
+    let operator_table = test_operator_table(N_TEST_OPERATORS, TEST_POV_IDX);
+    let covenant = CovenantId::from_operator_table(&operator_table, INITIAL_BLOCK_HEIGHT).unwrap();
+    let depositor_pubkey = operator_table.pov_btc_key().x_only_public_key().0;
+    let deposit_data = DepositData {
+        deposit_idx: TEST_DEPOSIT_IDX,
+        deposit_request_outpoint: OutPoint::default(),
+        magic_bytes: cfg.magic_bytes(),
+    };
+    let drt_output_amount = cfg.deposit_amount() + Amount::from_sat(10_000);
+
+    let accepted = DepositSM::new(
+        cfg.clone(),
+        covenant,
+        operator_table.clone(),
+        deposit_data.clone(),
+        depositor_pubkey,
+        drt_output_amount,
+        INITIAL_BLOCK_HEIGHT,
+    );
+    let registered = DepositSM::new_registered(
+        cfg,
+        covenant,
+        operator_table,
+        deposit_data,
+        depositor_pubkey,
+        drt_output_amount,
+        INITIAL_BLOCK_HEIGHT,
+    );
+
+    let DepositState::Accepted {
+        deposit_transaction,
+        ..
+    } = accepted.state()
+    else {
+        panic!(
+            "DepositSM::new starts in Accepted, got {}",
+            accepted.state()
+        );
+    };
+    assert_eq!(registered.context(), accepted.context());
+    assert_eq!(
+        registered.state(),
+        &DepositState::Registered {
+            deposit_transaction: deposit_transaction.clone(),
+            last_block_height: INITIAL_BLOCK_HEIGHT,
+        }
+    );
+}
+
+#[test]
+fn skip_reasons_display_in_plain_words() {
+    assert_eq!(SkipReason::CapReached.to_string(), "Deposit cap reached");
+    assert_eq!(
+        SkipReason::ScreeningFailed.to_string(),
+        "Transaction screening failed"
+    );
+    assert_eq!(
+        DepositState::Skipped(SkipReason::ScreeningFailed).to_string(),
+        "Skipped(Transaction screening failed)"
+    );
+}
+
+/// Each handler rejects these itself while the deposit is registered: peers' signing messages,
+/// fulfillment and payout events, sweep messages, and nags. None changes the state.
+#[test]
+fn signing_payout_sweep_and_nag_events_are_rejected_while_registered() {
+    use strata_bridge_p2p_types::NagRequestPayload;
+    use strata_bridge_test_utils::musig2::{generate_partial_signature, generate_pubnonce};
+
+    use crate::{
+        deposit::{
+            events::{
+                FulfillmentConfirmedEvent, NagReceivedEvent, NonceReceivedEvent,
+                PartialReceivedEvent, PayoutConfirmedEvent, PayoutDescriptorReceivedEvent,
+                PayoutNonceReceivedEvent, PayoutPartialReceivedEvent, SweepNonceReceivedEvent,
+                SweepPartialReceivedEvent,
+            },
+            tests::random_p2tr_desc,
+        },
+        testing::fixtures::{test_fulfillment_tx, test_payout_tx},
+    };
+
+    for event in [
+        DepositEvent::NonceReceived(NonceReceivedEvent {
+            nonce: generate_pubnonce(),
+            operator_idx: 1,
+        }),
+        DepositEvent::PartialReceived(PartialReceivedEvent {
+            partial_sig: generate_partial_signature(),
+            operator_idx: 1,
+        }),
+        DepositEvent::FulfillmentConfirmed(FulfillmentConfirmedEvent {
+            fulfillment_transaction: test_fulfillment_tx(),
+            fulfillment_height: INITIAL_BLOCK_HEIGHT + 1,
+        }),
+        DepositEvent::PayoutDescriptorReceived(PayoutDescriptorReceivedEvent {
+            operator_idx: 1,
+            operator_desc: random_p2tr_desc(),
+        }),
+        DepositEvent::PayoutNonceReceived(PayoutNonceReceivedEvent {
+            payout_nonce: generate_pubnonce(),
+            operator_idx: 1,
+        }),
+        DepositEvent::PayoutPartialReceived(PayoutPartialReceivedEvent {
+            partial_signature: generate_partial_signature(),
+            operator_idx: 1,
+        }),
+        DepositEvent::PayoutConfirmed(PayoutConfirmedEvent {
+            tx: test_payout_tx(OutPoint::default()),
+        }),
+        DepositEvent::SweepNonceReceived(SweepNonceReceivedEvent {
+            sweep_nonce: generate_pubnonce(),
+            operator_idx: 1,
+        }),
+        DepositEvent::SweepPartialReceived(SweepPartialReceivedEvent {
+            partial_signature: generate_partial_signature(),
+            operator_idx: 1,
+        }),
+        DepositEvent::NagReceived(NagReceivedEvent {
+            payload: NagRequestPayload::DepositNonce {
+                deposit_idx: TEST_DEPOSIT_IDX,
+            },
+            sender_operator_idx: 1,
+        }),
+    ] {
+        let mut sm = registered();
+        let before = sm.state().clone();
+        let err = sm.process_event((), event.clone()).unwrap_err();
+        assert!(matches!(err, DSMError::Rejected { .. }), "{event}: {err:?}");
+        assert_eq!(sm.state(), &before, "{event}");
+    }
+}
+
+/// Every event that would move a registered deposit forward is rejected without a state change;
+/// the chain events (new block, takeback, safe-harbour abort) and the ticks are covered above.
+#[test]
+fn peer_and_withdrawal_events_are_rejected_while_registered() {
+    use crate::deposit::{
+        events::{SweepRequestedEvent, WithdrawalAssignedEvent},
+        tests::random_p2tr_desc,
+    };
+
+    for event in [
+        DepositEvent::WithdrawalAssigned(WithdrawalAssignedEvent {
+            assignee: 0,
+            deadline: INITIAL_BLOCK_HEIGHT + 100,
+            recipient_desc: random_p2tr_desc(),
+        }),
+        DepositEvent::SweepRequested(SweepRequestedEvent {
+            safe_harbour_desc: random_p2tr_desc(),
+        }),
+    ] {
+        let mut sm = registered();
+        let before = sm.state().clone();
+        let err = sm.process_event((), event).unwrap_err();
+        assert!(matches!(err, DSMError::Rejected { .. }), "{err:?}");
+        assert_eq!(sm.state(), &before);
+    }
+}

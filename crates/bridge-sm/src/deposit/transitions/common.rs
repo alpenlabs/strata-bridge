@@ -22,7 +22,10 @@ impl DepositSM {
 
         let operator_idxs = self.context().operator_table().operator_idxs();
         match self.state_mut() {
-            DepositState::Accepted {
+            DepositState::Registered {
+                last_block_height, ..
+            }
+            | DepositState::Accepted {
                 last_block_height, ..
             }
             | DepositState::GraphGenerated {

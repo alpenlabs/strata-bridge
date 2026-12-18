@@ -44,10 +44,28 @@ impl Display for SkipReason {
 /// stored format and needs a schema version bump.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DepositState {
-    /// This state represents the initial phase after deposit request confirmation.
+    /// The first state of a deposit request whose participation is not decided yet: a valid
+    /// deposit request in a buried block, with its deposit index allocated and nothing signed.
     ///
-    /// This happens from the confirmation of the deposit request transaction until all operators
-    /// have generated and linked their graphs for this deposit.
+    /// The deposit waits here for this node's participation decision, and its graphs wait in
+    /// [`GraphState::Created`](crate::graph::state::GraphState::Created). Taking part moves it to
+    /// [`DepositState::Accepted`] and releases the graphs; declining moves it to
+    /// [`DepositState::Skipped`]`(`[`SkipReason::ScreeningFailed`]`)`. A takeback or safe harbour
+    /// moves it to [`DepositState::Aborted`].
+    ///
+    /// While it waits, the deposit follows the chain but does not act on peer messages,
+    /// assignments or sweeps: each handler rejects them, and peers' messages are recovered through
+    /// nags once this node takes part.
+    Registered {
+        /// Unsigned deposit transaction fixed at registration.
+        deposit_transaction: DepositTx,
+        /// Latest observed Bitcoin height; observation continues while no decision is available.
+        last_block_height: BitcoinBlockHeight,
+    },
+    /// This node takes part in the deposit and generates and links graphs: the deposit starts here
+    /// when this node takes part in every deposit, or comes from [`DepositState::Registered`].
+    ///
+    /// This lasts until all operators have generated and linked their graphs for this deposit.
     Accepted {
         /// The unsigned deposit transaction derived from the deposit request.
         deposit_transaction: DepositTx,
@@ -246,6 +264,7 @@ pub enum DepositState {
 impl Display for DepositState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let display_str = match self {
+            DepositState::Registered { .. } => "Registered".to_string(),
             DepositState::Accepted { .. } => "Accepted".to_string(),
             DepositState::GraphGenerated { .. } => "GraphGenerated".to_string(),
             DepositState::DepositNoncesCollected { .. } => "DepositNoncesCollected".to_string(),
@@ -279,10 +298,26 @@ impl DepositState {
         }
     }
 
+    /// Constructs a new [`DepositState`] in the [`DepositState::Registered`] variant, recording
+    /// the deposit transaction and the current `block_height`.
+    pub const fn new_registered(
+        deposit_transaction: DepositTx,
+        block_height: BitcoinBlockHeight,
+    ) -> Self {
+        DepositState::Registered {
+            deposit_transaction,
+            last_block_height: block_height,
+        }
+    }
+
     /// Returns the height of the last processed Bitcoin block for this deposit state.
     pub const fn last_processed_block_height(&self) -> Option<&BitcoinBlockHeight> {
         match self {
-            DepositState::Accepted {
+            DepositState::Registered {
+                last_block_height: block_height,
+                ..
+            }
+            | DepositState::Accepted {
                 last_block_height: block_height,
                 ..
             }

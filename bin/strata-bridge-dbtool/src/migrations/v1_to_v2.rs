@@ -2,9 +2,10 @@
 //!
 //! v2 changes two tables; every other row is copied unchanged.
 //!
-//! - Deposits: `DepositState::Skipped` gains a `SkipReason`. v1 `Skipped` carried no reason and was
-//!   only ever written for a full deposit cap, so it becomes `Skipped(SkipReason::CapReached)`.
-//!   Every other state keeps its index and fields.
+//! - Deposits: `DepositState` gains `Registered` as its first variant, so every v1 variant moves
+//!   one index down and keeps its fields (v1 `Created` is v2 `Accepted`). v1 `Skipped` carried no
+//!   reason and was only ever written for a full deposit cap, so it becomes
+//!   `Skipped(SkipReason::CapReached)`.
 //! - Graphs: `GraphState::Created` gains `awaiting_participation` as its last field. No v1 graph
 //!   waited for a participation decision, so it is `false`.
 //!
@@ -119,11 +120,11 @@ fn migrate_deposit(value: &[u8]) -> Result<Vec<u8>, StepError> {
                     "v1 Skipped deposit state has trailing bytes".into(),
                 ));
             }
-            push_varint(&mut row, v1::DEPOSIT_SKIPPED);
+            push_varint(&mut row, v1::DEPOSIT_SKIPPED + 1);
             push_varint(&mut row, V2_SKIP_REASON_CAP_REACHED);
         }
         index if index < v1::DEPOSIT_STATES => {
-            push_varint(&mut row, index);
+            push_varint(&mut row, index + 1);
             row.extend_from_slice(payload);
         }
         index => {
@@ -306,7 +307,7 @@ mod tests {
     }
 
     #[test]
-    fn deposit_states_keep_their_index_and_fields() {
+    fn deposit_states_move_one_index_down_and_keep_their_fields() {
         let txid = Txid::from_byte_array([9; 32]);
         let deposit_tx = build_test_deposit_tx(
             &test_operator_table(3, 0),
