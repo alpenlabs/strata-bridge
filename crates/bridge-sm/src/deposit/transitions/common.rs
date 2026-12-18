@@ -154,7 +154,7 @@ impl DepositSM {
                 })
             }
 
-            DepositState::Spent { .. } | DepositState::Aborted | DepositState::Skipped => {
+            DepositState::Spent { .. } | DepositState::Aborted | DepositState::Skipped(_) => {
                 Err(DSMError::rejected(
                     self.state().clone(),
                     new_block.into(),

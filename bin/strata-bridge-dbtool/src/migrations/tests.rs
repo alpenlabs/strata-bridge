@@ -262,7 +262,14 @@ async fn undo_deletes_the_migrated_data_and_unseals_the_source() {
     undo_to(&config, TARGET, true).await.unwrap();
     assert_eq!(stored(&config).await, vec![SOURCE]);
     let source = open(&config, SOURCE).await;
-    assert_eq!(source.check_schema().await.unwrap().version, SOURCE);
+    // A release at the source version can start on it again: unsealed and still recorded at the
+    // source version.
+    assert!(
+        source.fence().await.unwrap().is_none(),
+        "the source is unsealed"
+    );
+    let record = source.schema_record().await.unwrap().unwrap();
+    assert_eq!(record.version, SOURCE);
     write_row(&source, 50).await;
 
     // The source migrates again, with the row written since.
