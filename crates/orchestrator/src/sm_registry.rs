@@ -2887,6 +2887,7 @@ mod recovery_height_tests {
                 if SMId::Graph(*id) != lagging {
                     sm.state = GraphState::Created {
                         last_block_height: 102,
+                        awaiting_participation: false,
                     };
                 }
             }

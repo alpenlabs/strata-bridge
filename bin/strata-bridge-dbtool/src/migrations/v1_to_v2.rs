@@ -1,30 +1,39 @@
 //! Schema v1 to v2: deposit participation.
 //!
-//! v2 changes the deposits table; every other row is copied unchanged.
+//! v2 changes two tables; every other row is copied unchanged.
 //!
 //! - Deposits: `DepositState::Skipped` gains a `SkipReason`. v1 `Skipped` carried no reason and was
 //!   only ever written for a full deposit cap, so it becomes `Skipped(SkipReason::CapReached)`.
 //!   Every other state keeps its index and fields.
+//! - Graphs: `GraphState::Created` gains `awaiting_participation` as its last field. No v1 graph
+//!   waited for a participation decision, so it is `false`.
 //!
 //! A state machine row is its context, its configuration and then its state. The step decodes the
 //! context and configuration with the frozen v1 types below to find where the state starts, reads
-//! the state's variant index, and rewrites only that index and, for the changed variant, its
-//! payload. Every other payload is already a valid v2 payload. The caller decodes each converted
-//! row strictly with the v2 types, which checks the payloads too.
+//! the state's variant index, and rewrites only that index and, for the two changed variants,
+//! their payload. Every other payload is already a valid v2 payload. The caller decodes each
+//! converted row strictly with the v2 types, which checks the payloads too.
 
-use bitcoin::{Amount, FeeRate, Network, OutPoint};
+use std::{collections::BTreeMap, num::NonZeroU16};
+
+use bitcoin::{Amount, FeeRate, Network, OutPoint, hashes::sha256};
+use bitcoin_bosd::Descriptor;
 use serde::de::DeserializeOwned;
 use strata_bridge_db::fdb::dirs::SubSpaceId;
 use strata_bridge_primitives::{
-    covenant::CovenantId, operator_table::OperatorTable, types::DepositIdx,
+    covenant::CovenantId,
+    operator_table::OperatorTable,
+    types::{BitcoinBlockHeight, DepositIdx, GraphIdx, OperatorIdx},
 };
+use strata_bridge_tx_graph::game_graph::{AdminMultisig, ProtocolParams};
 use strata_l1_txfmt::MagicBytes;
+use strata_predicate::PredicateKey;
 
 use super::step::{MigratedRow, Step, StepError};
 
-/// Frozen copies of the v1 types that precede a state in a deposit row, as tuples in field order
-/// (postcard encodes a struct as its fields in order). Types from other crates are used as they
-/// are: a change to one of them changes the stored encoding and needs its own step.
+/// Frozen copies of the v1 types that precede a state in a deposit or graph row, as tuples in
+/// field order (postcard encodes a struct as its fields in order). Types from other crates are
+/// used as they are: a change to one of them changes the stored encoding and needs its own step.
 mod v1 {
     use super::*;
 
@@ -36,11 +45,40 @@ mod v1 {
     /// bytes, recovery delay, sweep fee rate.
     pub(super) type DepositSMCfg = (Network, u64, Amount, Amount, MagicBytes, u16, FeeRate);
 
+    /// `GraphSMCtx`: covenant, graph index, deposit outpoint, stake outpoint, unstaking image,
+    /// operator table.
+    pub(super) type GraphSMCtx = (
+        CovenantId,
+        GraphIdx,
+        OutPoint,
+        OutPoint,
+        sha256::Hash,
+        OperatorTable,
+    );
+
+    /// `GraphSMCfg`: game graph parameters, operator fee, admin multisig, payout descriptors,
+    /// bridge proof predicate, counterproof predicate, proof delay, proof retry interval,
+    /// counterproof delay.
+    pub(super) type GraphSMCfg = (
+        ProtocolParams,
+        Amount,
+        AdminMultisig,
+        BTreeMap<OperatorIdx, Descriptor>,
+        PredicateKey,
+        PredicateKey,
+        u16,
+        NonZeroU16,
+        u16,
+    );
+
     /// Number of `DepositState` variants.
     pub(super) const DEPOSIT_STATES: u32 = 15;
 
     /// Index of `DepositState::Skipped`, a unit variant.
     pub(super) const DEPOSIT_SKIPPED: u32 = 14;
+
+    /// Index of `GraphState::Created { last_block_height }`.
+    pub(super) const GRAPH_CREATED: u32 = 0;
 }
 
 /// Index of `SkipReason::CapReached` in v2.
@@ -63,6 +101,7 @@ impl Step for V1ToV2 {
     ) -> Result<MigratedRow, StepError> {
         let value = match table {
             SubSpaceId::Deposits => migrate_deposit(value)?,
+            SubSpaceId::Graphs => migrate_graph(value)?,
             _ => value.to_vec(),
         };
         Ok(Some((key.to_vec(), value)))
@@ -96,6 +135,26 @@ fn migrate_deposit(value: &[u8]) -> Result<Vec<u8>, StepError> {
     Ok(row)
 }
 
+/// Converts a v1 graph row.
+fn migrate_graph(value: &[u8]) -> Result<Vec<u8>, StepError> {
+    let (_, index, payload) = split_row::<(v1::GraphSMCtx, v1::GraphSMCfg)>(value)?;
+    if index != v1::GRAPH_CREATED {
+        return Ok(value.to_vec());
+    }
+    let (_, rest) = postcard::take_from_bytes::<BitcoinBlockHeight>(payload)
+        .map_err(|err| StepError(format!("v1 Created graph state does not decode: {err}")))?;
+    if !rest.is_empty() {
+        return Err(StepError(
+            "v1 Created graph state has trailing bytes".into(),
+        ));
+    }
+    // `Created` is the last field of the row, so the new field goes at the end:
+    // `awaiting_participation: false`.
+    let mut row = value.to_vec();
+    row.push(0);
+    Ok(row)
+}
+
 /// Splits a state machine row into the bytes of its context and configuration, decoded as
 /// `Prefix`, its state's variant index, and the state's payload.
 fn split_row<Prefix: DeserializeOwned>(value: &[u8]) -> Result<(&[u8], u32, &[u8]), StepError> {
@@ -117,18 +176,27 @@ fn push_varint(row: &mut Vec<u8>, value: u32) {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeMap, sync::Arc};
+    use std::{num::NonZero, sync::Arc};
 
-    use bitcoin::{Txid, hashes::Hash};
+    use bitcoin::{Txid, hashes::Hash, relative};
     use serde::Serialize;
     use strata_bridge_db::schema::SCHEMA_VERSION;
-    use strata_bridge_sm::deposit::{
-        config::DepositSMCfg as DepositCfg,
-        context::DepositSMCtx as DepositCtx,
-        machine::DepositSM,
-        state::{DepositState, SkipReason},
+    use strata_bridge_sm::{
+        deposit::{
+            config::DepositSMCfg as DepositCfg,
+            context::DepositSMCtx as DepositCtx,
+            machine::DepositSM,
+            state::{DepositState, SkipReason},
+        },
+        graph::{
+            config::GraphSMCfg as GraphCfg, context::GraphSMCtx as GraphCtx, machine::GraphSM,
+            state::GraphState,
+        },
     };
-    use strata_bridge_test_utils::bridge_fixtures::{TEST_SWEEP_FEE_RATE, test_operator_table};
+    use strata_bridge_test_utils::{
+        bitcoin::generate_xonly_pubkey,
+        bridge_fixtures::{TEST_SWEEP_FEE_RATE, random_p2tr_desc, test_operator_table},
+    };
     use strata_bridge_tx_graph::transactions::{
         deposit::build_test_deposit_tx, prelude::DepositData,
     };
@@ -159,6 +227,49 @@ mod tests {
         }
     }
 
+    fn graph_sm(state: GraphState) -> GraphSM {
+        let operator_table = test_operator_table(3, 0);
+        GraphSM {
+            context: GraphCtx {
+                covenant: CovenantId::from_operator_table(&operator_table, 100).unwrap(),
+                graph_idx: GraphIdx {
+                    deposit: 7,
+                    operator: 1,
+                },
+                deposit_outpoint: OutPoint::new(Txid::from_byte_array([2; 32]), 0),
+                stake_outpoint: OutPoint::new(Txid::from_byte_array([3; 32]), 0),
+                unstaking_image: sha256::Hash::from_byte_array([4; 32]),
+                operator_table,
+            },
+            cfg: Arc::new(GraphCfg {
+                game_graph_params: ProtocolParams {
+                    network: Network::Regtest,
+                    magic_bytes: [0x54, 0x45, 0x53, 0x54].into(),
+                    contest_timelock: relative::Height::from_height(45),
+                    proof_timelock: relative::Height::from_height(15),
+                    ack_timelock: relative::Height::from_height(35),
+                    nack_timelock: relative::Height::from_height(30),
+                    contested_payout_timelock: relative::Height::from_height(60),
+                    counterproof_n_data: NonZero::new(128 + 4).unwrap(),
+                    deposit_amount: Amount::from_sat(1_000_000_000),
+                    stake_amount: Amount::from_sat(100_000_000),
+                },
+                operator_fee: Amount::from_sat(1_000),
+                admin: AdminMultisig {
+                    pubkeys: vec![generate_xonly_pubkey()],
+                    threshold: 1,
+                },
+                payout_descs: BTreeMap::from([(0, random_p2tr_desc())]),
+                bridge_proof_predicate: PredicateKey::always_accept(),
+                counterproof_predicate: PredicateKey::always_accept(),
+                proof_delay_blocks: 0,
+                proof_retry_blocks: NonZero::new(6).unwrap(),
+                counterproof_delay_blocks: 0,
+            }),
+            state,
+        }
+    }
+
     /// A v1 row: the machine's context and configuration, then a v1 state written by hand.
     fn v1_row(context_and_cfg: &impl Serialize, v1_state: &[u8]) -> Vec<u8> {
         let mut row = postcard::to_allocvec(context_and_cfg).unwrap();
@@ -167,6 +278,10 @@ mod tests {
     }
 
     fn v1_deposit_row(sm: &DepositSM, v1_state: &[u8]) -> Vec<u8> {
+        v1_row(&(&sm.context, &*sm.cfg), v1_state)
+    }
+
+    fn v1_graph_row(sm: &GraphSM, v1_state: &[u8]) -> Vec<u8> {
         v1_row(&(&sm.context, &*sm.cfg), v1_state)
     }
 
@@ -278,10 +393,50 @@ mod tests {
     }
 
     #[test]
+    fn a_v1_created_graph_is_not_waiting() {
+        let expected = graph_sm(GraphState::Created {
+            last_block_height: 300,
+            awaiting_participation: false,
+        });
+        let migrated = migrate(
+            SubSpaceId::Graphs,
+            &v1_graph_row(&expected, &v1_state(0, &300u64)),
+        )
+        .unwrap();
+        assert_eq!(migrated, postcard::to_allocvec(&expected).unwrap());
+        assert_eq!(
+            postcard::from_bytes::<GraphSM>(&migrated).unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn other_graph_states_are_copied_unchanged() {
+        let txid = Txid::from_byte_array([9; 32]);
+        let sm = graph_sm(GraphState::Withdrawn {
+            claim_txid: txid,
+            payout_txid: txid,
+        });
+        let row = postcard::to_allocvec(&sm).unwrap();
+        assert_eq!(migrate(SubSpaceId::Graphs, &row).unwrap(), row);
+    }
+
+    #[test]
+    fn graph_rows_that_are_not_v1_are_refused() {
+        let sm = graph_sm(GraphState::Created {
+            last_block_height: 300,
+            awaiting_participation: false,
+        });
+        // A v2 `Created` row already carries the new field.
+        let v2_row = postcard::to_allocvec(&sm).unwrap();
+        assert!(migrate(SubSpaceId::Graphs, &v2_row).is_err());
+        assert!(migrate(SubSpaceId::Graphs, &v1_graph_row(&sm, &[0])).is_err());
+    }
+
+    #[test]
     fn other_tables_are_copied_unchanged() {
         for table in [
             SubSpaceId::Signatures,
-            SubSpaceId::Graphs,
             SubSpaceId::Stakes,
             SubSpaceId::ClaimFundingReservations,
             SubSpaceId::StakeFundingReservations,

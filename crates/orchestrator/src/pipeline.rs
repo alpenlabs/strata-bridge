@@ -881,7 +881,10 @@ mod stake_initialization_tests {
             }
             for (&idx, sm) in populated.graphs() {
                 let mut graph = sm.clone();
-                let GraphState::Created { last_block_height } = &mut graph.state else {
+                let GraphState::Created {
+                    last_block_height, ..
+                } = &mut graph.state
+                else {
                     unreachable!()
                 };
                 *last_block_height = height - 1;

@@ -45,6 +45,7 @@ mod tests {
     fn test_process_graph_data_pov_operator() {
         let initial_state = GraphState::Created {
             last_block_height: INITIAL_BLOCK_HEIGHT,
+            awaiting_participation: false,
         };
 
         // POV operator processing its own graph — no VerifyAdaptors duties expected.
@@ -68,6 +69,7 @@ mod tests {
     fn test_process_graph_data_nonpov_operator() {
         let initial_state = GraphState::Created {
             last_block_height: INITIAL_BLOCK_HEIGHT,
+            awaiting_participation: false,
         };
 
         // Non-POV operator's graph — VerifyAdaptors duties should be emitted.
@@ -93,6 +95,7 @@ mod tests {
     fn test_duplicate_process_pov_graph_data() {
         let initial_state = GraphState::Created {
             last_block_height: INITIAL_BLOCK_HEIGHT,
+            awaiting_participation: false,
         };
 
         let sm = create_sm(initial_state);
@@ -115,6 +118,7 @@ mod tests {
     fn test_duplicate_process_nonpov_graph_data() {
         let initial_state = GraphState::Created {
             last_block_height: INITIAL_BLOCK_HEIGHT,
+            awaiting_participation: false,
         };
 
         let sm = create_nonpov_sm(initial_state);
@@ -155,6 +159,7 @@ mod tests {
     fn test_process_graph_data_rejects_short_adaptor_pubkeys() {
         let initial_state = GraphState::Created {
             last_block_height: INITIAL_BLOCK_HEIGHT,
+            awaiting_participation: false,
         };
 
         let params = test_deposit_params();
@@ -181,6 +186,7 @@ mod tests {
     fn test_process_graph_data_rejects_short_fault_pubkeys() {
         let initial_state = GraphState::Created {
             last_block_height: INITIAL_BLOCK_HEIGHT,
+            awaiting_participation: false,
         };
 
         let params = test_deposit_params();
@@ -257,6 +263,7 @@ mod tests {
             cfg: test_graph_sm_cfg(),
             state: GraphState::Created {
                 last_block_height: INITIAL_BLOCK_HEIGHT,
+                awaiting_participation: false,
             },
         }
     }

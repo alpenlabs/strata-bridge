@@ -226,6 +226,7 @@ mod tests {
         test_graph_invalid_transition(GraphInvalidTransition {
             from_state: GraphState::Created {
                 last_block_height: INITIAL_BLOCK_HEIGHT,
+                awaiting_participation: false,
             },
             event: GraphEvent::NoncesReceived(GraphNoncesReceivedEvent {
                 operator_idx: TEST_POV_IDX,
