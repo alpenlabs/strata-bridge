@@ -32,3 +32,4 @@ strata-predicate.workspace = true
 bitcoin-bosd.workspace = true
 proptest.workspace = true
 tokio.workspace = true
+toml.workspace = true

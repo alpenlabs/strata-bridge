@@ -60,7 +60,7 @@ def init_database(config_toml_path: str, env: dict | None) -> None:
     """
     Create the database the config at `config_toml_path` names, as an operator would.
 
-    The node no longer creates its database. On one already initialized this is a no-op.
+    A no-op on one already initialized.
     """
     subprocess.run(
         ["strata-bridge-dbtool", "--config", config_toml_path, "init", "--write"],
@@ -194,7 +194,6 @@ class BridgeOperatorFactory(PortProbingFactory):
             ),
             "BRIDGE_PROOF_ASM_GENESIS_SPEC_ID": str(ASM_SPEC_ID),
         }
-        init_database(config_toml_path, env)
         svc = ProcServiceWithEnv(
             props,
             cmd,
