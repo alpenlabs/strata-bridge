@@ -18,6 +18,9 @@ pub struct Config {
     pub tls: Option<TlsConfig>,
     /// Transaction retry options.
     pub retry: RetryConfig,
+    /// Creates the database when its root directory is missing; keep off in production.
+    #[serde(default)]
+    pub create_if_missing: bool,
 }
 
 /// Default root directory name for FDB's directory layer.
@@ -32,6 +35,7 @@ impl Default for Config {
             root_directory: default_root_directory(),
             tls: None,
             retry: RetryConfig::default(),
+            create_if_missing: false,
         }
     }
 }
@@ -82,5 +86,23 @@ impl RetryConfig {
             // inherently idempotent.
             is_idempotent: true,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn create_if_missing_is_off_unless_set() {
+        let config: Config = toml::from_str(
+            r#"
+            cluster_file_path = "/etc/foundationdb/fdb.cluster"
+            retry = { retry_limit = 5, timeout = { secs = 5, nanos = 0 } }
+            "#,
+        )
+        .unwrap();
+        assert!(!config.create_if_missing);
+        assert!(!Config::default().create_if_missing);
     }
 }

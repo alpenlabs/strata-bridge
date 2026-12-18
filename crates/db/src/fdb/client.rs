@@ -275,6 +275,22 @@ impl FdbClient {
         })
     }
 
+    /// Whether the configured root directory exists, whatever it holds.
+    pub async fn root_exists(
+        config: &Config,
+    ) -> Result<bool, OneOf<(FdbBindingError, FdbError, DirectoryError)>> {
+        let db =
+            Database::new(Some(&config.cluster_file_path.to_string_lossy())).map_err(OneOf::new)?;
+        let root = vec![config.root_directory.clone()];
+        db.run(|trx, _| {
+            let root = root.clone();
+            async move { Ok(DirectoryLayer::default().exists(&trx, &root).await) }
+        })
+        .await
+        .map_err(OneOf::new)?
+        .map_err(OneOf::new)
+    }
+
     /// Lists the schema versions that have data directories under the configured root, in
     /// ascending order. Empty when the root does not exist. Version 1 is listed when any of its
     /// subspaces sits directly under the root, so an incomplete v1 layout is not taken for none.
