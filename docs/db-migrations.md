@@ -22,6 +22,11 @@ A fresh node creates its database once:
 strata-bridge-dbtool --config config.toml init --write
 ```
 
+On development and staging nodes, `create_if_missing = true` under `[db]` lets the node do this
+itself on first start, when the root directory does not exist at all. It defaults to `false`;
+leave it off in production, where a mistyped root directory or cluster file must stop the node
+rather than start it on an empty database.
+
 A database written before version records existed is recorded once, after every row has been
 checked:
 
@@ -54,9 +59,9 @@ unseals the old data, so the previous release can start again. It does the same 
 `migrate --write` that failed part-way. Once the new release has run, the old data is stale and
 `prune --version <old> --write` deletes it; `prune` refuses before that.
 
-The node never creates its database and refuses to start on a missing root, a database without
-a version record, a database of another schema version, or data sealed by a migration. Each
-refusal names the command that resolves it.
+The node refuses to start on a missing root (unless `create_if_missing` is set), a database
+without a version record, a database of another schema version, or data sealed by a migration.
+Each refusal names the command that resolves it.
 
 The tool ships in the bridge image and with the release binaries. Built from source it is
 `cargo build --release --bin strata-bridge-dbtool` at the same tag as the node.

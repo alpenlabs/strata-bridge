@@ -17,7 +17,7 @@ use strata_bridge_db::{
 };
 use strata_tasks::TaskManager;
 use tokio::runtime;
-use tracing::{debug, error, info, trace};
+use tracing::{debug, error, info, trace, warn};
 
 mod args;
 mod config;
@@ -46,6 +46,9 @@ static GLOBAL: Jemalloc = Jemalloc;
 #[expect(non_upper_case_globals)]
 #[unsafe(export_name = "malloc_conf")]
 pub static malloc_conf: &[u8] = b"prof:true,prof_active:true,lg_prof_sample:19\0";
+
+/// Release that writes records, as stored in them.
+const WRITTEN_BY: &str = concat!("strata-bridge ", env!("CARGO_PKG_VERSION"));
 
 fn main() {
     let cli = args::Cli::parse();
@@ -137,11 +140,22 @@ fn main() {
     observability::finalize();
 }
 
-/// Opens the bridge's existing database and checks that this release may run on it.
-///
-/// Nothing is created: a fresh node is initialized with `strata-bridge-dbtool init`.
+/// Opens the bridge's database and checks that this release may run on it, first creating it
+/// when `create_if_missing` is set and the root directory does not exist.
 async fn open_database(config: FdbConfig) -> anyhow::Result<FdbClient> {
     let root_directory = config.root_directory.clone();
+    if config.create_if_missing
+        && !FdbClient::root_exists(&config)
+            .await
+            .map_err(|err| anyhow::anyhow!("failed to look up {root_directory}: {err:?}"))?
+    {
+        FdbClient::initialize(config.clone(), WRITTEN_BY).await?;
+        warn!(
+            %root_directory,
+            schema_version = SCHEMA_VERSION,
+            "created a new database because create_if_missing is set"
+        );
+    }
     let client = FdbClient::open_existing(config).await.map_err(|err| {
         anyhow::anyhow!(
             "failed to open the FDB directories of schema v{SCHEMA_VERSION} under \
@@ -154,9 +168,7 @@ async fn open_database(config: FdbConfig) -> anyhow::Result<FdbClient> {
         schema_version = record.version,
         "database schema matches this release"
     );
-    client
-        .record_first_open(concat!("strata-bridge ", env!("CARGO_PKG_VERSION")))
-        .await?;
+    client.record_first_open(WRITTEN_BY).await?;
     Ok(client)
 }
 
@@ -180,4 +192,65 @@ where
     debug!(path = %path.display(), target_type = type_name::<T>(), "parsed TOML file");
 
     parsed
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use super::*;
+
+    fn test_config(name: &str, create_if_missing: bool) -> FdbConfig {
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        FdbConfig {
+            root_directory: format!("test-open-database-{name}-{suffix}"),
+            create_if_missing,
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn creates_a_missing_root_only_when_asked() {
+        let off = test_config("off", false);
+        let guard = boot_network(&off).unwrap();
+
+        let err = open_database(off.clone()).await.unwrap_err();
+        assert!(
+            err.to_string().contains("strata-bridge-dbtool status"),
+            "{err}"
+        );
+        assert!(!FdbClient::root_exists(&off).await.unwrap());
+
+        let on = test_config("on", true);
+        let client = open_database(on.clone()).await.unwrap();
+        let record = client.schema_record().await.unwrap().unwrap();
+        assert_eq!(
+            (record.version, record.written_by.as_str()),
+            (SCHEMA_VERSION, WRITTEN_BY)
+        );
+        assert!(client.first_open().await.unwrap().is_some());
+
+        drop(client);
+        drop(guard);
+    }
+
+    #[tokio::test]
+    async fn never_creates_over_existing_data() {
+        let config = test_config("unversioned", true);
+        let guard = boot_network(&config).unwrap();
+        let client = FdbClient::create_or_open(config.clone()).await.unwrap();
+
+        let err = open_database(config).await.unwrap_err();
+        assert!(
+            err.to_string().contains("no schema version record"),
+            "{err}"
+        );
+        assert!(client.schema_record().await.unwrap().is_none());
+
+        drop(client);
+        drop(guard);
+    }
 }
