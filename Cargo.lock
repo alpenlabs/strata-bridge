@@ -12408,6 +12408,8 @@ dependencies = [
  "sha2 0.10.9",
  "strata-asm-bridge-types 0.6.0",
  "strata-bridge-db",
+ "strata-bridge-primitives",
+ "strata-bridge-sm",
  "tokio",
  "toml 0.8.23",
 ]

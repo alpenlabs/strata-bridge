@@ -18,7 +18,7 @@ use strata_bridge_db::{
 
 use super::{
     check::convert_row,
-    digest::digest_rows,
+    digest::{digest_height, digest_rows},
     step::{Step, chain},
 };
 use crate::{WRITTEN_BY, open_partial, open_version, stored_versions};
@@ -48,6 +48,9 @@ pub(crate) struct MigrationReport {
     pub(crate) tables: Vec<TableCount>,
     /// Digest of the protocol-level part of the migrated data.
     pub(crate) digest: String,
+    /// Last block height the migrated operator set processed, which digests compare at, or
+    /// `None` when the data holds no operator set.
+    pub(crate) height: Option<u64>,
 }
 
 /// The result of [`migrate`].
@@ -347,11 +350,13 @@ async fn plan(
 ) -> Result<(Vec<Row>, MigrationReport)> {
     let (rows, tables) = convert(source, chain, target).await?;
     let digest = digest_rows(&rows)?;
+    let height = digest_height(&rows)?;
     let report = MigrationReport {
         source: source_version,
         target,
         tables,
         digest,
+        height,
     };
     Ok((rows, report))
 }
