@@ -68,23 +68,6 @@ struct MohoGenesisFile {
     moho_state: serde_json::Value,
 }
 
-/// Builds a [`BridgeProofGenesis`] from ASM params file paths.
-pub fn load_genesis_from_paths(
-    asm_params_path: &Path,
-    asm_vk_path: &Path,
-    moho_vk_path: &Path,
-    asm_genesis_spec_id: SpecId,
-) -> BridgeProofGenesis {
-    load_genesis_from_source(
-        &GenesisSource::AsmParams {
-            asm_params_path: asm_params_path.to_owned(),
-            asm_vk_path: asm_vk_path.to_owned(),
-            spec_id: asm_genesis_spec_id,
-        },
-        moho_vk_path,
-    )
-}
-
 /// Builds a [`BridgeProofGenesis`] from `source`, verified by the Moho key in `moho_vk_path`.
 pub fn load_genesis_from_source(source: &GenesisSource, moho_vk_path: &Path) -> BridgeProofGenesis {
     let moho_vk = parse_predicate_json(&read_or_panic("moho-vk", moho_vk_path));

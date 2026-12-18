@@ -27,7 +27,6 @@ ssz_derive.workspace = true
 
 [target.'cfg(not(target_os = "zkvm"))'.dependencies]
 anyhow.workspace = true
-strata-asm-common.workspace = true
 
 [dev-dependencies]
 strata-identifiers.workspace = true

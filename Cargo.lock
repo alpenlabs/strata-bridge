@@ -12354,7 +12354,6 @@ dependencies = [
  "secp256k1 0.29.1",
  "ssz 0.19.0",
  "ssz_derive 0.19.0",
- "strata-asm-common",
  "strata-asm-proto-bridge",
  "strata-asm-proto-bridge-txs",
  "strata-bridge-connectors",
