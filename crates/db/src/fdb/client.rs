@@ -86,9 +86,11 @@ impl std::fmt::Debug for FdbClient {
 ///
 /// None of the modes opens a root that belongs to another layer.
 #[derive(Debug, Clone, Copy)]
-enum DirectoryMode {
+enum DirectoryMode<'a> {
     /// Creates whatever is missing, then opens everything.
     CreateOrOpen,
+    /// [`Self::CreateOrOpen`], then writes this encoded schema record in the same transaction.
+    CreateRecorded(&'a [u8]),
     /// Opens the full layout without creating anything; fails if the root or any data
     /// subspace is missing. The meta subspace is optional.
     OpenExisting,
@@ -221,10 +223,23 @@ impl FdbClient {
         Self::connect(config, version, DirectoryMode::CreateOrOpen).await
     }
 
+    /// Creates this build's directories and writes the encoded `schema_record` in one transaction.
+    pub(super) async fn create_recorded(
+        config: Config,
+        schema_record: &[u8],
+    ) -> Result<Self, OneOf<(FdbBindingError, FdbError, DirectoryError)>> {
+        Self::connect(
+            config,
+            SCHEMA_VERSION,
+            DirectoryMode::CreateRecorded(schema_record),
+        )
+        .await
+    }
+
     async fn connect(
         config: Config,
         version: u32,
-        mode: DirectoryMode,
+        mode: DirectoryMode<'_>,
     ) -> Result<Self, OneOf<(FdbBindingError, FdbError, DirectoryError)>> {
         let db =
             Database::new(Some(&config.cluster_file_path.to_string_lossy())).map_err(OneOf::new)?;
@@ -236,6 +251,14 @@ impl FdbClient {
                 async move {
                     Ok(match mode {
                         DirectoryMode::CreateOrOpen => Directories::setup(&trx, &path).await,
+                        DirectoryMode::CreateRecorded(record) => {
+                            Directories::setup(&trx, &path).await.inspect(|dirs| {
+                                let key = MetaKey::Schema
+                                    .pack(dirs)
+                                    .expect("setup always creates the meta subspace");
+                                trx.set(&key, record);
+                            })
+                        }
                         DirectoryMode::OpenExisting => Directories::open(&trx, &path).await,
                         DirectoryMode::OpenPartial => Directories::open_partial(&trx, &path).await,
                     })
