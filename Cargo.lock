@@ -12414,6 +12414,7 @@ dependencies = [
  "strata-bridge-test-utils",
  "strata-bridge-tx-graph",
  "strata-l1-txfmt",
+ "strata-predicate",
  "tokio",
  "toml 0.8.23",
 ]

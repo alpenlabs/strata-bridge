@@ -241,6 +241,7 @@ fn graph_data_response_returns_graph_data_for_matching_claim() {
 fn graph_data_response_returns_none_before_graph_is_generated() {
     let state = GraphState::Created {
         last_block_height: 100,
+        awaiting_participation: false,
     };
 
     let response = graph_data_response(&test_graph_ctx(), &state, &test_graph_cfg());
@@ -844,6 +845,7 @@ fn reimbursement_status_reports_each_graph_state() {
             "Created",
             GraphState::Created {
                 last_block_height: 100,
+                awaiting_participation: false,
             },
             not_started.clone(),
         ),

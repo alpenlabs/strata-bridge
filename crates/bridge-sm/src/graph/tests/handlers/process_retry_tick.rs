@@ -259,6 +259,7 @@ mod tests {
         let non_retriable_states = vec![
             GraphState::Created {
                 last_block_height: INITIAL_BLOCK_HEIGHT,
+                awaiting_participation: false,
             },
             GraphState::AdaptorsVerified {
                 last_block_height: INITIAL_BLOCK_HEIGHT,

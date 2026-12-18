@@ -611,6 +611,7 @@ pub(super) fn all_state_variants() -> Vec<GraphState> {
     let graph_summary = TEST_GRAPH_SUMMARY.clone();
     let mut states = vec![GraphState::Created {
         last_block_height: LATER_BLOCK_HEIGHT,
+        awaiting_participation: false,
     }];
     states.extend(pre_signing_states());
     states.push(assigned_state(
@@ -643,7 +644,7 @@ pub(super) fn all_state_variants() -> Vec<GraphState> {
 /// Constructs a valid `GraphGenerated` state directly by generating the graph.
 pub(super) fn test_graph_generated_state() -> GraphState {
     let cfg = test_graph_sm_cfg();
-    let sm = create_nonpov_sm(GraphState::new(INITIAL_BLOCK_HEIGHT));
+    let sm = create_nonpov_sm(GraphState::new(INITIAL_BLOCK_HEIGHT, false));
 
     let deposit_params = DepositParams {
         deposit_outpoint: sm.context.deposit_outpoint(),

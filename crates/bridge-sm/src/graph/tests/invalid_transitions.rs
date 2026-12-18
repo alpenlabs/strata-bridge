@@ -436,7 +436,7 @@ fn peer_driven_events_are_accepted_from_their_source_state() {
     } = &*SIGNING_FIXTURES;
     let cases = [
         (
-            GraphState::new(INITIAL_BLOCK_HEIGHT),
+            GraphState::new(INITIAL_BLOCK_HEIGHT, false),
             graph_data_produced_event(),
         ),
         (

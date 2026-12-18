@@ -79,6 +79,7 @@ mod tests {
         let takeback_txid = generate_txid();
         let mut states = vec![GraphState::Created {
             last_block_height: INITIAL_BLOCK_HEIGHT,
+            awaiting_participation: false,
         }];
         states.extend(pre_signing_states());
 
@@ -170,6 +171,7 @@ mod tests {
     fn test_deposit_request_taken_back_for_different_deposit_is_invalid() {
         let from_state = GraphState::Created {
             last_block_height: INITIAL_BLOCK_HEIGHT,
+            awaiting_participation: false,
         };
         let mut sm = crate::graph::tests::create_sm(from_state.clone());
 
