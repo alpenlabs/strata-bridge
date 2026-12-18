@@ -108,6 +108,7 @@ def generate_config_toml(
             root_directory=fdb_props["root_directory"],
             tls=None,
             retry=FdbRetryConfig(retry_limit=5, timeout=Duration(secs=5, nanos=0)),
+            create_if_missing=True,
         ),
         p2p=P2pConfig(
             idle_connection_timeout=Duration(secs=1000, nanos=0),

@@ -34,6 +34,7 @@ class DbConfig:
     root_directory: str
     tls: dict | None
     retry: FdbRetryConfig
+    create_if_missing: bool
 
 
 @dataclass
