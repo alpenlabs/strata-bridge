@@ -655,6 +655,57 @@ mod tests {
         }
     }
 
+    #[test]
+    fn deposit_rows_round_trip_both_skip_reasons() {
+        use strata_bridge_sm::deposit::state::SkipReason;
+
+        use crate::fdb::row_spec::kv::SerializableValue;
+        let mut sm = make_deposit_sm(
+            0,
+            OutPoint::null(),
+            test_operator_table(3, 0),
+            DepositState::Skipped(SkipReason::CapReached),
+        );
+        for reason in [SkipReason::CapReached, SkipReason::ScreeningFailed] {
+            sm.state = DepositState::Skipped(reason);
+            let bytes = <DepositSM as SerializableValue>::serialize(&sm).unwrap();
+            assert_eq!(
+                <DepositSM as SerializableValue>::deserialize(&bytes).unwrap(),
+                sm
+            );
+        }
+    }
+
+    #[test]
+    fn graph_rows_round_trip_created_waiting_or_not() {
+        use crate::fdb::row_spec::kv::SerializableValue;
+
+        let graph_idx = GraphIdx {
+            deposit: 0,
+            operator: 1,
+        };
+        let mut sm = make_graph_sm(
+            graph_idx,
+            OutPoint::new(Txid::from_byte_array([7; 32]), 0),
+            test_operator_table(3, 0),
+            GraphState::Created {
+                last_block_height: 300,
+                awaiting_participation: false,
+            },
+        );
+        for awaiting_participation in [false, true] {
+            sm.state = GraphState::Created {
+                last_block_height: 300,
+                awaiting_participation,
+            };
+            let bytes = <GraphSM as SerializableValue>::serialize(&sm).unwrap();
+            assert_eq!(
+                <GraphSM as SerializableValue>::deserialize(&bytes).unwrap(),
+                sm
+            );
+        }
+    }
+
     /// Builds a [`SweepTx`] for exercising the round-trip of the Psbt-carrying sweep states.
     fn make_sweep_tx(deposit_outpoint: OutPoint) -> SweepTx {
         let deposit_connector = NOfNConnector::new(
@@ -977,6 +1028,7 @@ mod tests {
             table,
             GraphState::Created {
                 last_block_height: 101,
+                awaiting_participation: false,
             },
         ));
         (before, after)
@@ -1109,6 +1161,7 @@ mod tests {
                     table.clone(),
                     GraphState::Created {
                         last_block_height: u64::from(deposit) + 1,
+                        awaiting_participation: false,
                     },
                 ));
                 expected_deposits.push((deposit, batch.deposits()[0].clone()));
@@ -1435,7 +1488,7 @@ mod tests {
             // TODO: <https://alpenlabs.atlassian.net/browse/STR-2697>
             // Implement `Arbitrary` for `GraphSM` to allow testing of all variants.
             let state = match variant_selector {
-                0 => GraphState::Created { last_block_height: block_height },
+                0 => GraphState::Created { last_block_height: block_height, awaiting_participation: false },
                 1 => GraphState::Withdrawn { claim_txid: txid, payout_txid: txid },
                 2 => GraphState::Aborted {
                     claim_txid: Some(txid),
@@ -1496,7 +1549,7 @@ mod tests {
         ) {
             prop_assume!(operator_a != operator_b);
 
-            let state = GraphState::Created { last_block_height };
+            let state = GraphState::Created { last_block_height, awaiting_participation: false };
             let gs_a = make_graph_sm(GraphIdx { deposit: deposit_idx, operator: operator_a }, outpoint, operator_table.clone(), state.clone());
 
             let gs_b = make_graph_sm(GraphIdx { deposit: deposit_idx, operator: operator_b }, outpoint, operator_table, state);
@@ -1533,7 +1586,7 @@ mod tests {
                 operator: operator_idx},
                 outpoint,
                 operator_table,
-                GraphState::Created { last_block_height },
+                GraphState::Created { last_block_height, awaiting_participation: false },
             );
 
             block_on(async {
@@ -2134,7 +2187,7 @@ mod tests {
             let state = DepositState::Deposited { last_block_height };
             let deposit_sm = make_deposit_sm(deposit_idx, outpoint, operator_table.clone(), state);
 
-            let graph_state = GraphState::Created { last_block_height };
+            let graph_state = GraphState::Created { last_block_height, awaiting_participation: false };
             let graph_sm_a = make_graph_sm(GraphIdx{ deposit: deposit_idx, operator: operator_a }, outpoint, operator_table, graph_state);
 
             let mut graph_sm_b = graph_sm_a.clone();
@@ -2206,7 +2259,7 @@ mod tests {
         ) {
             prop_assume!(target_op != survivor_op);
 
-            let state = GraphState::Created { last_block_height };
+            let state = GraphState::Created { last_block_height, awaiting_participation: false };
             let graph_sm_a = make_graph_sm(GraphIdx{deposit: deposit_a, operator: target_op }, outpoint, operator_table, state);
 
             let mut graph_sm_b = graph_sm_a.clone();
@@ -2281,7 +2334,7 @@ mod tests {
                 operator: operator_idx},
                 outpoint,
                 operator_table.clone(),
-                GraphState::Created { last_block_height },
+                GraphState::Created { last_block_height, awaiting_participation: false },
             );
 
             let stake_op_idx = operator_table.pov_idx();
@@ -2344,11 +2397,11 @@ mod tests {
             );
             let graph_a = make_graph_sm(
                 GraphIdx { deposit: deposit_idx_a, operator:  operator_idx_a}, outpoint, operator_table.clone(),
-                GraphState::Created { last_block_height },
+                GraphState::Created { last_block_height, awaiting_participation: false },
             );
             let graph_b = make_graph_sm(
                 GraphIdx { deposit: deposit_idx_b, operator:  operator_idx_b}, outpoint, operator_table,
-                GraphState::Created { last_block_height },
+                GraphState::Created { last_block_height, awaiting_participation: false },
             );
 
             block_on(async {
@@ -2396,7 +2449,7 @@ mod tests {
             );
             let old_graph = make_graph_sm(
                 GraphIdx { deposit: deposit_idx, operator: operator_idx }, outpoint, operator_table.clone(),
-                GraphState::Created { last_block_height: old_height },
+                GraphState::Created { last_block_height: old_height, awaiting_participation: false },
             );
             let new_deposit = make_deposit_sm(
                 deposit_idx, outpoint, operator_table.clone(),
@@ -2404,7 +2457,7 @@ mod tests {
             );
             let new_graph = make_graph_sm(
                 GraphIdx { deposit: deposit_idx, operator: operator_idx }, outpoint, operator_table,
-                GraphState::Created { last_block_height: new_height },
+                GraphState::Created { last_block_height: new_height, awaiting_participation: false },
             );
 
             block_on(async {
@@ -2469,7 +2522,7 @@ mod tests {
         ) {
             let graph_sm = make_graph_sm(
                 GraphIdx { deposit: deposit_idx, operator: operator_idx }, outpoint, operator_table,
-                GraphState::Created { last_block_height },
+                GraphState::Created { last_block_height, awaiting_participation: false },
             );
 
             block_on(async {
@@ -2510,11 +2563,11 @@ mod tests {
             );
             let graph_a = make_graph_sm(
                 GraphIdx{ deposit:deposit_idx_a, operator: operator_idx}, outpoint, operator_table.clone(),
-                GraphState::Created { last_block_height },
+                GraphState::Created { last_block_height, awaiting_participation: false },
             );
             let graph_b = make_graph_sm(
                 GraphIdx { deposit: deposit_idx_b, operator: operator_idx}, outpoint, operator_table,
-                GraphState::Created { last_block_height },
+                GraphState::Created { last_block_height, awaiting_participation: false },
             );
 
             block_on(async {

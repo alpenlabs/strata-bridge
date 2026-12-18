@@ -109,6 +109,13 @@ pub enum GraphState {
     Created {
         /// Latest Bitcoin block height observed by the state machine.
         last_block_height: BitcoinBlockHeight,
+        /// Whether this node is still waiting for its decision to take part in the deposit.
+        ///
+        /// While it waits, the graph owner neither produces its graph data nor answers requests
+        /// for it, and no graph asks peers for their graph data or accepts it.
+        /// [`ParticipationAccepted`](crate::signals::DepositToGraph::ParticipationAccepted)
+        /// ends the wait.
+        awaiting_participation: bool,
     },
     /// The pegout graph for this deposit and operator has been generated.
     GraphGenerated {
@@ -511,9 +518,10 @@ pub enum GraphState {
 
 impl GraphState {
     /// Constructs a new [`GraphState`] in the [`GraphState::Created`] variant.
-    pub const fn new(block_height: BitcoinBlockHeight) -> Self {
+    pub const fn new(block_height: BitcoinBlockHeight, awaiting_participation: bool) -> Self {
         Self::Created {
             last_block_height: block_height,
+            awaiting_participation,
         }
     }
 }

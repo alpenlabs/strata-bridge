@@ -35,6 +35,7 @@ mod tests {
 
         let state = GraphState::Created {
             last_block_height: INITIAL_BLOCK_HEIGHT,
+            awaiting_participation: false,
         };
 
         test_graph_transition(GraphTransition {
@@ -53,6 +54,34 @@ mod tests {
     }
 
     #[test]
+    fn test_nag_tick_emits_nothing_while_awaiting_participation() {
+        let state = GraphState::Created {
+            last_block_height: INITIAL_BLOCK_HEIGHT,
+            awaiting_participation: true,
+        };
+
+        test_graph_transition(GraphTransition {
+            from_state: state.clone(),
+            event: GraphEvent::NagTick(NagTickEvent),
+            expected_state: state.clone(),
+            expected_duties: vec![],
+            expected_signals: vec![],
+        });
+        test_transition::<GraphSM, _, _, _, _, _, _, _>(
+            create_nonpov_sm,
+            get_state,
+            (),
+            GraphTransition {
+                from_state: state.clone(),
+                event: GraphEvent::NagTick(NagTickEvent),
+                expected_state: state,
+                expected_duties: vec![],
+                expected_signals: vec![],
+            },
+        );
+    }
+
+    #[test]
     fn test_nag_tick_emits_nag_graph_data_for_nonpov_owned_created_graph() {
         let operator_table = test_operator_table(N_TEST_OPERATORS, TEST_NONPOV_IDX);
         let graph_idx = test_graph_sm_ctx().graph_idx();
@@ -64,6 +93,7 @@ mod tests {
 
         let state = GraphState::Created {
             last_block_height: INITIAL_BLOCK_HEIGHT,
+            awaiting_participation: false,
         };
 
         test_transition::<GraphSM, _, _, _, _, _, _, _>(

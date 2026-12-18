@@ -7,7 +7,7 @@ mod tests {
         duties::DepositDuty,
         errors::DSMError,
         events::{DepositEvent, SweepRequestedEvent},
-        state::DepositState,
+        state::{DepositState, SkipReason},
         tests::*,
     };
 
@@ -171,7 +171,7 @@ mod tests {
         let desc = random_p2tr_desc();
 
         let invalid_states = [
-            DepositState::Created {
+            DepositState::Accepted {
                 deposit_transaction: test_deposit_txn(),
                 last_block_height: INITIAL_BLOCK_HEIGHT,
                 claim_txids: BTreeMap::new(),
@@ -195,7 +195,7 @@ mod tests {
                 deposit_transaction: test_deposit_txn().as_ref().clone(),
             },
             DepositState::Aborted,
-            DepositState::Skipped,
+            DepositState::Skipped(SkipReason::CapReached),
         ];
 
         for state in invalid_states {

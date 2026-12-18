@@ -589,7 +589,7 @@ mod tests {
             unstaking_image: <sha256::Hash as bitcoin::hashes::Hash>::all_zeros(),
             operator_table,
         };
-        let (gsm, _duty) = GraphSM::new(test_graph_sm_cfg(), gsm_ctx, INITIAL_BLOCK_HEIGHT);
+        let (gsm, _duty) = GraphSM::new(test_graph_sm_cfg(), gsm_ctx, INITIAL_BLOCK_HEIGHT, false);
         gsm
     }
 
@@ -1072,6 +1072,7 @@ mod tests {
                 operator_table: table,
             },
             INITIAL_BLOCK_HEIGHT,
+            false,
         );
         registry.insert_graph(graph_idx, graph).unwrap();
 

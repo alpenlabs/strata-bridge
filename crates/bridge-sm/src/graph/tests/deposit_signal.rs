@@ -47,6 +47,17 @@ mod tests {
         })
     }
 
+    fn participation_accepted_event(deposit_idx: DepositIdx) -> GraphEvent {
+        GraphEvent::DepositMessage(DepositToGraph::ParticipationAccepted { deposit_idx })
+    }
+
+    const fn awaiting_state() -> GraphState {
+        GraphState::Created {
+            last_block_height: INITIAL_BLOCK_HEIGHT,
+            awaiting_participation: true,
+        }
+    }
+
     fn is_after_fulfilled_state(state: &GraphState) -> bool {
         matches!(
             state,
@@ -79,6 +90,7 @@ mod tests {
         let takeback_txid = generate_txid();
         let mut states = vec![GraphState::Created {
             last_block_height: INITIAL_BLOCK_HEIGHT,
+            awaiting_participation: false,
         }];
         states.extend(pre_signing_states());
 
@@ -167,9 +179,10 @@ mod tests {
     }
 
     #[test]
-    fn test_deposit_request_taken_back_for_different_deposit_is_invalid() {
+    fn test_deposit_request_taken_back_for_different_deposit_is_rejected() {
         let from_state = GraphState::Created {
             last_block_height: INITIAL_BLOCK_HEIGHT,
+            awaiting_participation: false,
         };
         let mut sm = crate::graph::tests::create_sm(from_state.clone());
 
@@ -181,18 +194,108 @@ mod tests {
         assert!(
             matches!(
                 &result,
-                Err(GSMError::InvalidEvent {
-                    reason: Some(reason),
-                    ..
-                }) if reason.contains("different deposit")
+                Err(GSMError::Rejected { reason, .. }) if reason.contains("different deposit")
             ),
-            "expected misrouted deposit request takeback to be invalid, got {result:?}"
+            "expected misrouted deposit request takeback to be rejected, got {result:?}"
         );
         assert_eq!(
             sm.state(),
             &from_state,
-            "invalid deposit request takeback must not mutate state"
+            "rejected deposit request takeback must not mutate state"
         );
+    }
+
+    #[test]
+    fn test_new_graph_generates_its_data_only_when_not_awaiting_participation() {
+        let (owned, duty) = GraphSM::new(
+            test_graph_sm_cfg(),
+            test_graph_sm_ctx(),
+            INITIAL_BLOCK_HEIGHT,
+            true,
+        );
+        assert_eq!(owned.state(), &awaiting_state());
+        assert_eq!(duty, None, "a waiting graph must not generate its data");
+
+        let (owned, duty) = GraphSM::new(
+            test_graph_sm_cfg(),
+            test_graph_sm_ctx(),
+            INITIAL_BLOCK_HEIGHT,
+            false,
+        );
+        assert_eq!(duty, Some(owned.generate_graph_data_duty()));
+    }
+
+    #[test]
+    fn test_participation_accepted_releases_a_waiting_owned_graph() {
+        let expected_duty =
+            crate::graph::tests::create_sm(awaiting_state()).generate_graph_data_duty();
+
+        test_transition::<GraphSM, _, _, _, _, _, _, _>(
+            crate::graph::tests::create_sm,
+            get_state,
+            (),
+            GraphTransition {
+                from_state: awaiting_state(),
+                event: participation_accepted_event(TEST_DEPOSIT_IDX),
+                expected_state: GraphState::Created {
+                    last_block_height: INITIAL_BLOCK_HEIGHT,
+                    awaiting_participation: false,
+                },
+                expected_duties: vec![expected_duty],
+                expected_signals: vec![],
+            },
+        );
+    }
+
+    #[test]
+    fn test_participation_accepted_releases_a_waiting_peer_graph_without_duties() {
+        test_transition::<GraphSM, _, _, _, _, _, _, _>(
+            create_nonpov_sm,
+            get_state,
+            (),
+            GraphTransition {
+                from_state: awaiting_state(),
+                event: participation_accepted_event(TEST_DEPOSIT_IDX),
+                expected_state: GraphState::Created {
+                    last_block_height: INITIAL_BLOCK_HEIGHT,
+                    awaiting_participation: false,
+                },
+                expected_duties: vec![],
+                expected_signals: vec![],
+            },
+        );
+    }
+
+    #[test]
+    fn test_participation_accepted_is_a_duplicate_for_a_graph_not_waiting() {
+        for initial_state in all_state_variants() {
+            let state_name = initial_state.to_string();
+            let mut sm = crate::graph::tests::create_sm(initial_state.clone());
+
+            let result = sm.process_event((), participation_accepted_event(TEST_DEPOSIT_IDX));
+
+            assert!(
+                matches!(result, Err(GSMError::Duplicate { .. })),
+                "expected a duplicate in {state_name}, got {result:?}"
+            );
+            assert_eq!(sm.state(), &initial_state, "{state_name} must not change");
+        }
+    }
+
+    #[test]
+    fn test_participation_accepted_for_different_deposit_is_rejected() {
+        let mut sm = crate::graph::tests::create_sm(awaiting_state());
+
+        let result = sm.process_event((), participation_accepted_event(TEST_DEPOSIT_IDX + 1));
+
+        assert!(
+            matches!(
+                &result,
+                Err(GSMError::Rejected { reason, .. }) if reason.contains("different deposit")
+            ),
+            "expected a misrouted participation decision to be rejected, got {result:?}"
+        );
+        assert_eq!(sm.state(), &awaiting_state());
     }
 
     #[test]

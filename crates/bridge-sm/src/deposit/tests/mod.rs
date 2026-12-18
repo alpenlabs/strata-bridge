@@ -6,6 +6,7 @@
 mod deposit;
 mod duties;
 mod handlers;
+mod participation;
 mod payout;
 mod prop_tests;
 mod state;
@@ -59,7 +60,7 @@ use crate::{
             SweepRequestedEvent, UserTakeBackEvent, WithdrawalAssignedEvent,
         },
         machine::DepositSM,
-        state::DepositState,
+        state::{DepositState, SkipReason},
     },
     signals::{DepositSignal, GraphToDeposit},
     testing::{
@@ -416,7 +417,7 @@ impl Arbitrary for DepositState {
 
         prop_oneof![
             (block_height.clone()).prop_map(|height| {
-                DepositState::Created {
+                DepositState::Accepted {
                     last_block_height: height,
                     deposit_transaction: test_deposit_txn(),
                     claim_txids: BTreeMap::new(),
@@ -528,7 +529,7 @@ impl Arbitrary for DepositState {
                 assignee: Some(TEST_ASSIGNEE),
             }),
             Just(DepositState::Aborted),
-            Just(DepositState::Skipped),
+            Just(DepositState::Skipped(SkipReason::CapReached)),
         ]
         .boxed()
     }
@@ -633,7 +634,7 @@ pub(super) fn arb_terminal_state() -> impl Strategy<Value = DepositState> {
             assignee: None,
         }),
         Just(DepositState::Aborted),
-        Just(DepositState::Skipped),
+        Just(DepositState::Skipped(SkipReason::CapReached)),
     ]
 }
 

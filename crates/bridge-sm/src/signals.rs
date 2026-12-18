@@ -74,6 +74,11 @@ pub enum DepositToGraph {
         /// The transaction that spent the deposit request output.
         takeback_txid: Txid,
     },
+    /// Indicates that this node decided to take part in the deposit, so its graphs stop waiting.
+    ParticipationAccepted {
+        /// The index of the deposit this node takes part in.
+        deposit_idx: DepositIdx,
+    },
 }
 
 /// The signals that need to be sent from the Graph State Machine to the [Deposit State

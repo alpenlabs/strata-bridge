@@ -45,6 +45,7 @@ mod tests {
     fn test_process_graph_data_pov_operator() {
         let initial_state = GraphState::Created {
             last_block_height: INITIAL_BLOCK_HEIGHT,
+            awaiting_participation: false,
         };
 
         // POV operator processing its own graph — no VerifyAdaptors duties expected.
@@ -68,6 +69,7 @@ mod tests {
     fn test_process_graph_data_nonpov_operator() {
         let initial_state = GraphState::Created {
             last_block_height: INITIAL_BLOCK_HEIGHT,
+            awaiting_participation: false,
         };
 
         // Non-POV operator's graph — VerifyAdaptors duties should be emitted.
@@ -93,6 +95,7 @@ mod tests {
     fn test_duplicate_process_pov_graph_data() {
         let initial_state = GraphState::Created {
             last_block_height: INITIAL_BLOCK_HEIGHT,
+            awaiting_participation: false,
         };
 
         let sm = create_sm(initial_state);
@@ -115,6 +118,7 @@ mod tests {
     fn test_duplicate_process_nonpov_graph_data() {
         let initial_state = GraphState::Created {
             last_block_height: INITIAL_BLOCK_HEIGHT,
+            awaiting_participation: false,
         };
 
         let sm = create_nonpov_sm(initial_state);
@@ -137,6 +141,30 @@ mod tests {
     }
 
     #[test]
+    fn test_process_graph_data_rejected_while_awaiting_participation() {
+        let state = GraphState::Created {
+            last_block_height: INITIAL_BLOCK_HEIGHT,
+            awaiting_participation: true,
+        };
+
+        for create in [create_sm, create_nonpov_sm] {
+            test_graph_invalid_transition_with(
+                create,
+                GraphInvalidTransition {
+                    from_state: state.clone(),
+                    event: GraphEvent::GraphDataProduced(test_graph_data_event()),
+                    expected_error: |e| {
+                        matches!(
+                            e,
+                            GSMError::Rejected { reason, .. } if reason.contains("has not decided yet")
+                        )
+                    },
+                },
+            );
+        }
+    }
+
+    #[test]
     fn test_invalid_process_graph_data_from_withdrawn() {
         // Peer-provided graph data should be rejected once the graph is terminal.
         let state = GraphState::Withdrawn {
@@ -155,6 +183,7 @@ mod tests {
     fn test_process_graph_data_rejects_short_adaptor_pubkeys() {
         let initial_state = GraphState::Created {
             last_block_height: INITIAL_BLOCK_HEIGHT,
+            awaiting_participation: false,
         };
 
         let params = test_deposit_params();
@@ -181,6 +210,7 @@ mod tests {
     fn test_process_graph_data_rejects_short_fault_pubkeys() {
         let initial_state = GraphState::Created {
             last_block_height: INITIAL_BLOCK_HEIGHT,
+            awaiting_participation: false,
         };
 
         let params = test_deposit_params();
@@ -257,6 +287,7 @@ mod tests {
             cfg: test_graph_sm_cfg(),
             state: GraphState::Created {
                 last_block_height: INITIAL_BLOCK_HEIGHT,
+                awaiting_participation: false,
             },
         }
     }

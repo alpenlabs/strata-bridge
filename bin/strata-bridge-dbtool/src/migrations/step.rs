@@ -4,6 +4,8 @@ use std::fmt::{self, Display};
 
 use strata_bridge_db::fdb::dirs::SubSpaceId;
 
+use super::v1_to_v2::V1ToV2;
+
 /// Why a step could not convert a row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StepError(pub(crate) String);
@@ -38,7 +40,7 @@ pub(crate) trait Step: Send + Sync {
 
 /// Every migration step this build ships, in version order. A build at schema version N
 /// carries the steps from each supported older version up to N.
-pub(crate) const STEPS: &[&dyn Step] = &[];
+pub(crate) const STEPS: &[&dyn Step] = &[&V1ToV2];
 
 /// Selects the contiguous chain of steps from `source` to `target`.
 pub(super) fn chain<'a>(

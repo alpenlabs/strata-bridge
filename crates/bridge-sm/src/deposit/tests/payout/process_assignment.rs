@@ -9,7 +9,7 @@ mod tests {
         duties::DepositDuty,
         errors::DSMError,
         events::{DepositEvent, WithdrawalAssignedEvent},
-        state::DepositState,
+        state::{DepositState, SkipReason},
         tests::*,
     };
 
@@ -208,7 +208,7 @@ mod tests {
         let desc = random_p2tr_desc();
 
         let invalid_states = [
-            DepositState::Created {
+            DepositState::Accepted {
                 deposit_transaction: test_deposit_txn(),
                 last_block_height: INITIAL_BLOCK_HEIGHT,
                 claim_txids: BTreeMap::new(),
@@ -252,7 +252,7 @@ mod tests {
     #[test]
     fn test_assignment_in_skipped_is_rejected() {
         test_deposit_invalid_transition(DepositInvalidTransition {
-            from_state: DepositState::Skipped,
+            from_state: DepositState::Skipped(SkipReason::CapReached),
             event: DepositEvent::WithdrawalAssigned(WithdrawalAssignedEvent {
                 assignee: TEST_ASSIGNEE,
                 deadline: LATER_BLOCK_HEIGHT,

@@ -514,6 +514,7 @@ mod tests {
     fn classify_tx_returns_none_in_created() {
         let sm = create_sm(GraphState::Created {
             last_block_height: LATER_BLOCK_HEIGHT,
+            awaiting_participation: false,
         });
 
         let result = sm.classify_tx(&(), &TestGraphTxKind::Claim.into(), LATER_BLOCK_HEIGHT);

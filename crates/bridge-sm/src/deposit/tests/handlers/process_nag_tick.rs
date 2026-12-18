@@ -9,7 +9,7 @@ mod tests {
         deposit::{
             duties::{DepositDuty, NagDuty},
             events::{DepositEvent, NagTickEvent},
-            state::DepositState,
+            state::{DepositState, SkipReason},
             tests::*,
         },
         testing::fixtures::test_operator_table,
@@ -433,7 +433,7 @@ mod tests {
     #[test]
     fn test_nag_tick_noop_for_non_naggable_states() {
         let non_naggable_states = [
-            DepositState::Created {
+            DepositState::Accepted {
                 deposit_transaction: test_deposit_txn(),
                 last_block_height: INITIAL_BLOCK_HEIGHT,
                 claim_txids: BTreeMap::new(),
@@ -468,7 +468,7 @@ mod tests {
                 assignee: Some(TEST_ASSIGNEE),
             },
             DepositState::Aborted,
-            DepositState::Skipped,
+            DepositState::Skipped(SkipReason::CapReached),
         ];
 
         for state in non_naggable_states {

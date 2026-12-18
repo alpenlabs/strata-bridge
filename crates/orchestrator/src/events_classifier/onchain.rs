@@ -361,12 +361,14 @@ fn try_register_deposit(
         height,
     );
 
-    // Apply the deposit cap. The request is still registered, as skipped, so the deposit index
-    // stays in step with the other operators; this node just never acts on it.
+    // Apply the deposit cap. A request over the cap still gets its index, so indices stay in
+    // step with the other operators, and starts in `Skipped(CapReached)`: this node never acts
+    // on it.
     if applicator.registry().deposit_cap_reached() {
         warn!(
             %drt_txid,
             %deposit_idx,
+            reason = "cap_reached",
             "deposit cap reached; registering deposit request as skipped"
         );
         applicator.insert_deposit(deposit_idx, dsm.into_skipped())?;
@@ -410,7 +412,7 @@ fn try_register_deposit(
             cfg.game_graph_params.stake_amount = binding.stake_amount;
             Arc::new(cfg)
         };
-        let (gsm, duty) = GraphSM::new(gsm_cfg, gsm_ctx, height);
+        let (gsm, duty) = GraphSM::new(gsm_cfg, gsm_ctx, height, false);
 
         info!(%graph_idx, "registering new GraphSM for detected DRT");
         applicator.insert_graph(gsm.context().graph_idx(), gsm)?;
@@ -525,7 +527,10 @@ mod tests {
     use strata_bridge_db::fdb::{cfg::Config, client::FdbClient};
     use strata_bridge_primitives::{covenant::CovenantId, operator_table::PublicOperatorTable};
     use strata_bridge_sm::{
-        deposit::{events::UserTakeBackEvent, state::DepositState},
+        deposit::{
+            events::UserTakeBackEvent,
+            state::{DepositState, SkipReason},
+        },
         graph::duties::GraphDuty,
         operator_set::{ConfirmedExit, ExitKind, MembershipUpdate, OperatorSetSM},
         stake::state::StakeState,
@@ -768,7 +773,7 @@ mod tests {
         );
         assert_eq!(
             registry.get_deposit(&1).unwrap().state(),
-            &DepositState::Skipped
+            &DepositState::Skipped(SkipReason::CapReached)
         );
         assert_eq!(
             graph_ids_of(&registry, 1),
@@ -916,7 +921,7 @@ mod tests {
         assert!(register_drt(&mut registry, &operator_table, &cfg, &drt).is_empty());
         assert_eq!(
             registry.get_deposit(&0).unwrap().state(),
-            &DepositState::Skipped
+            &DepositState::Skipped(SkipReason::CapReached)
         );
         assert_eq!(graph_ids_of(&registry, 0), 0);
     }
@@ -956,7 +961,7 @@ mod tests {
         );
         assert_eq!(
             registry.get_deposit(&1).unwrap().state(),
-            &DepositState::Skipped
+            &DepositState::Skipped(SkipReason::CapReached)
         );
         assert_eq!(
             registry.next_deposit_idx(registry.last_deposit_idx(), &operator_table, TEST_POV_IDX),
@@ -986,7 +991,7 @@ mod tests {
         assert!(
             matches!(
                 registry.get_deposit(&1).unwrap().state(),
-                DepositState::Created { .. }
+                DepositState::Accepted { .. }
             ),
             "the slot freed earlier in the block admits the later DRT"
         );
@@ -1013,7 +1018,7 @@ mod tests {
         );
         assert!(matches!(
             registry.get_deposit(&1).unwrap().state(),
-            DepositState::Created { .. }
+            DepositState::Accepted { .. }
         ));
         assert_eq!(graph_ids_of(&registry, 1), N_TEST_OPERATORS);
     }
@@ -1032,7 +1037,7 @@ mod tests {
 
         assert!(matches!(
             registry.get_deposit(&0).unwrap().state(),
-            DepositState::Created { .. }
+            DepositState::Accepted { .. }
         ));
         assert_eq!(
             registry
@@ -1045,7 +1050,7 @@ mod tests {
         );
         assert_eq!(
             registry.get_deposit(&1).unwrap().state(),
-            &DepositState::Skipped
+            &DepositState::Skipped(SkipReason::CapReached)
         );
         assert_eq!(graph_ids_of(&registry, 1), 0);
     }
@@ -1063,7 +1068,7 @@ mod tests {
 
         assert_eq!(
             registry.get_deposit(&0).unwrap().state(),
-            &DepositState::Skipped
+            &DepositState::Skipped(SkipReason::CapReached)
         );
     }
 
@@ -1081,7 +1086,7 @@ mod tests {
         assert!(register_drt(&mut registry, &operator_table, &cfg, &drt).is_empty());
         assert_eq!(
             registry.get_deposit(&3).unwrap().state(),
-            &DepositState::Skipped
+            &DepositState::Skipped(SkipReason::CapReached)
         );
         assert_eq!(registry.num_active_deposits(), 3, "nothing is evicted");
     }

@@ -331,17 +331,26 @@ impl StrataBridgeMonitoringApiServer for BridgeRpc {
 
         let deposit_request_txid = dsm.context().deposit_request_outpoint().txid;
         let status = match dsm.state() {
-            DepositState::Created { .. }
+            DepositState::Registered { .. }
+            | DepositState::Accepted { .. }
             | DepositState::GraphGenerated { .. }
             | DepositState::DepositNoncesCollected { .. }
             | DepositState::DepositPartialsCollected { .. } => RpcDepositStatus::InProgress,
             DepositState::Aborted => RpcDepositStatus::Failed {
                 reason: "Deposit request spent elsewhere".to_string(),
             },
-            DepositState::Skipped => RpcDepositStatus::Failed {
-                reason: "Deposit cap reached".to_string(),
+            DepositState::Skipped(reason) => RpcDepositStatus::Failed {
+                reason: reason.to_string(),
             },
-            _ => RpcDepositStatus::Complete {
+            DepositState::Deposited { .. }
+            | DepositState::Assigned { .. }
+            | DepositState::Fulfilled { .. }
+            | DepositState::PayoutDescriptorReceived { .. }
+            | DepositState::PayoutNoncesCollected { .. }
+            | DepositState::CooperativePathFailed { .. }
+            | DepositState::SweepNoncesPending { .. }
+            | DepositState::SweepNoncesCollected { .. }
+            | DepositState::Spent { .. } => RpcDepositStatus::Complete {
                 deposit_txid: dsm.context().deposit_outpoint().txid,
             },
         };

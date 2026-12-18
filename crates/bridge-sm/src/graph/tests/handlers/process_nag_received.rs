@@ -249,6 +249,7 @@ mod tests {
             GraphHandlerOutput {
                 state: GraphState::Created {
                     last_block_height: INITIAL_BLOCK_HEIGHT,
+                    awaiting_participation: false,
                 },
                 event: GraphEvent::NagReceived(create_nag_event(NagRequestPayload::GraphData {
                     graph_idx: test_graph_sm_ctx().graph_idx(),
@@ -264,6 +265,25 @@ mod tests {
                 }],
             },
         );
+    }
+
+    #[test]
+    fn test_nag_received_graph_data_while_awaiting_participation_is_rejected() {
+        test_graph_invalid_transition(GraphInvalidTransition {
+            from_state: GraphState::Created {
+                last_block_height: INITIAL_BLOCK_HEIGHT,
+                awaiting_participation: true,
+            },
+            event: GraphEvent::NagReceived(create_nag_event(NagRequestPayload::GraphData {
+                graph_idx: test_graph_sm_ctx().graph_idx(),
+            })),
+            expected_error: |e| {
+                matches!(
+                    e,
+                    GSMError::Rejected { reason, .. } if reason.contains("has not decided yet")
+                )
+            },
+        });
     }
 
     #[test]
@@ -355,6 +375,7 @@ mod tests {
         let generating_states = [
             GraphState::Created {
                 last_block_height: INITIAL_BLOCK_HEIGHT,
+                awaiting_participation: false,
             },
             test_graph_generated_state(),
             adaptors_verified_state(deposit_params, graph.summarize()),
@@ -433,6 +454,7 @@ mod tests {
         test_graph_invalid_transition(GraphInvalidTransition {
             from_state: GraphState::Created {
                 last_block_height: INITIAL_BLOCK_HEIGHT,
+                awaiting_participation: false,
             },
             event: GraphEvent::NagReceived(create_nag_event(NagRequestPayload::GraphPartials {
                 graph_idx: test_graph_sm_ctx().graph_idx(),
@@ -446,6 +468,7 @@ mod tests {
         test_graph_invalid_transition(GraphInvalidTransition {
             from_state: GraphState::Created {
                 last_block_height: INITIAL_BLOCK_HEIGHT,
+                awaiting_participation: false,
             },
             event: GraphEvent::NagReceived(create_nag_event(NagRequestPayload::GraphNonces {
                 graph_idx: test_graph_sm_ctx().graph_idx(),

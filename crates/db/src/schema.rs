@@ -27,7 +27,10 @@ use crate::fdb::{
 };
 
 /// Version of the stored layout this build reads and writes.
-pub const SCHEMA_VERSION: u32 = 1;
+///
+/// v2: a deposit row's state gains `Registered` as its first variant and a reason on `Skipped`;
+/// a graph row's `Created` state gains `awaiting_participation`.
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// Directory path holding the data of schema `version` under the configured `root`.
 ///
@@ -44,8 +47,8 @@ pub fn data_path(root: &str, version: u32) -> Vec<String> {
 /// How a table encodes its values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Codec {
-    /// `postcard` encoding of a serde type. Positional: fields cannot be added, removed or
-    /// reordered, and enum variants can only be appended.
+    /// `postcard` encoding of a serde type. Positional: without a schema version bump, fields
+    /// cannot be added, removed or reordered, and enum variants can only be appended.
     Postcard,
     /// Bitcoin consensus encoding in a fixed field order.
     Consensus,

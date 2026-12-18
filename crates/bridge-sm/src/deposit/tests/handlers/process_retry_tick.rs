@@ -8,7 +8,7 @@ mod tests {
     use crate::deposit::{
         duties::DepositDuty,
         events::{DepositEvent, RetryTickEvent},
-        state::DepositState,
+        state::{DepositState, SkipReason},
         tests::*,
     };
 
@@ -285,7 +285,7 @@ mod tests {
     #[test]
     fn test_retry_tick_noop_for_non_retriable_states() {
         let non_retriable_states = [
-            DepositState::Created {
+            DepositState::Accepted {
                 deposit_transaction: test_deposit_txn(),
                 last_block_height: INITIAL_BLOCK_HEIGHT,
                 claim_txids: BTreeMap::new(),
@@ -317,7 +317,7 @@ mod tests {
                 assignee: Some(TEST_ASSIGNEE),
             },
             DepositState::Aborted,
-            DepositState::Skipped,
+            DepositState::Skipped(SkipReason::CapReached),
         ];
 
         for state in non_retriable_states {

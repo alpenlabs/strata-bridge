@@ -16,8 +16,8 @@ use crate::{
 /// Every state holding a live deposit UTXO — `Deposited` and the withdrawal states, whose
 /// progress never touches the fixed N-of-N outpoint — gets [`DepositEvent::SweepRequested`]
 /// carrying the frozen safe-harbour descriptor; safe-window deposits
-/// (`Created`/`GraphGenerated`) get [`DepositEvent::SafeHarbourAbort`]. Runs once per buried
-/// block, which is also the retry mechanism: the SM classifies replays as duplicates, so
+/// (`Registered`/`Accepted`/`GraphGenerated`) get [`DepositEvent::SafeHarbourAbort`]. Runs once per
+/// buried block, which is also the retry mechanism: the SM classifies replays as duplicates, so
 /// re-emission is idempotent until each deposit leaves its scanned state.
 pub fn safe_harbour_scan(registry: &SMRegistry) -> Vec<(SMId, SMEvent)> {
     let Some(address) = registry.safe_harbour_address() else {
@@ -43,7 +43,9 @@ pub fn safe_harbour_scan(registry: &SMRegistry) -> Vec<(SMId, SMEvent)> {
                 }
 
                 // Safe abort window: no partial signature gossiped yet.
-                DepositState::Created { .. } | DepositState::GraphGenerated { .. } => {
+                DepositState::Accepted { .. }
+                | DepositState::GraphGenerated { .. }
+                | DepositState::Registered { .. } => {
                     DepositEvent::SafeHarbourAbort(SafeHarbourAbortEvent)
                 }
 
@@ -57,7 +59,7 @@ pub fn safe_harbour_scan(registry: &SMRegistry) -> Vec<(SMId, SMEvent)> {
                 | DepositState::SweepNoncesCollected { .. }
                 | DepositState::Spent { .. }
                 | DepositState::Aborted
-                | DepositState::Skipped => return None,
+                | DepositState::Skipped(_) => return None,
             };
 
             Some((SMId::Deposit(deposit_idx), event.into()))
@@ -166,7 +168,7 @@ mod tests {
         let mut registry = test_empty_registry();
         registry.activate_safe_harbour(test_safe_harbour_address());
 
-        // A freshly registered deposit sits in Created.
+        // A deposit with its graphs sits in Accepted.
         insert_deposit_with_graphs(&mut registry, 0);
 
         let events = safe_harbour_scan(&registry);
@@ -175,7 +177,7 @@ mod tests {
                 scanned_event(&events, 0),
                 Some(DepositEvent::SafeHarbourAbort(_))
             ),
-            "Created must be scanned into SafeHarbourAbort",
+            "Accepted must be scanned into SafeHarbourAbort",
         );
     }
 

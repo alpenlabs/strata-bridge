@@ -16,16 +16,57 @@ use strata_bridge_tx_graph::transactions::{
     prelude::{CooperativePayoutTx, SweepTx},
 };
 
+/// Why this node skipped a deposit request.
+///
+/// Postcard encodes variants by declaration index: inserting or reordering variants changes the
+/// stored format and needs a schema version bump.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SkipReason {
+    /// The deposit cap was reached when the request was registered.
+    CapReached,
+    /// Transaction screening failed.
+    ScreeningFailed,
+}
+
+/// Describes the reason in plain words, for logs and the monitoring RPC.
+impl Display for SkipReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            SkipReason::CapReached => "Deposit cap reached",
+            SkipReason::ScreeningFailed => "Transaction screening failed",
+        })
+    }
+}
+
 /// The state of a Deposit.
 ///
-/// Postcard encodes variants by declaration index: append new ones, never reorder.
+/// Postcard encodes variants by declaration index: inserting or reordering variants changes the
+/// stored format and needs a schema version bump.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DepositState {
-    /// This state represents the initial phase after deposit request confirmation.
+    /// The first state of a deposit request whose participation is not decided yet: a valid
+    /// deposit request in a buried block, with its deposit index allocated and nothing signed.
     ///
-    /// This happens from the confirmation of the deposit request transaction until all operators
-    /// have generated and linked their graphs for this deposit.
-    Created {
+    /// The deposit waits here for this node's participation decision, and its graphs wait in
+    /// [`GraphState::Created`](crate::graph::state::GraphState::Created). Taking part moves it to
+    /// [`DepositState::Accepted`] and releases the graphs; declining moves it to
+    /// [`DepositState::Skipped`]`(`[`SkipReason::ScreeningFailed`]`)`. A takeback or safe harbour
+    /// moves it to [`DepositState::Aborted`].
+    ///
+    /// While it waits, the deposit follows the chain but does not act on peer messages,
+    /// assignments or sweeps: each handler rejects them, and peers' messages are recovered through
+    /// nags once this node takes part.
+    Registered {
+        /// Unsigned deposit transaction fixed at registration.
+        deposit_transaction: DepositTx,
+        /// Latest observed Bitcoin height; observation continues while no decision is available.
+        last_block_height: BitcoinBlockHeight,
+    },
+    /// This node takes part in the deposit and generates and links graphs: the deposit starts here
+    /// when this node takes part in every deposit, or comes from [`DepositState::Registered`].
+    ///
+    /// This lasts until all operators have generated and linked their graphs for this deposit.
+    Accepted {
         /// The unsigned deposit transaction derived from the deposit request.
         deposit_transaction: DepositTx,
 
@@ -35,7 +76,7 @@ pub enum DepositState {
         /// Claim txids by operator for this deposit.
         ///
         /// Dual purpose:
-        /// - In `Created`, its cardinality tracks graph-link progress (one entry per operator).
+        /// - In `Accepted`, its cardinality tracks graph-link progress (one entry per operator).
         /// - Across pre-deposit states, it provides the claim txids used by deposit-signing duties
         ///   to abort if any claim is already on chain.
         claim_txids: BTreeMap<OperatorIdx, Txid>,
@@ -51,7 +92,7 @@ pub enum DepositState {
         /// Latest Bitcoin block height observed by the state machine.
         last_block_height: BitcoinBlockHeight,
 
-        /// Claim txids by operator for this deposit, carried over from `Created`.
+        /// Claim txids by operator for this deposit, carried over from `Accepted`.
         claim_txids: BTreeMap<OperatorIdx, Txid>,
 
         /// Public nonces provided by each operator for signing.
@@ -68,7 +109,7 @@ pub enum DepositState {
         /// Latest Bitcoin block height observed by the state machine.
         last_block_height: BitcoinBlockHeight,
 
-        /// Claim txids by operator for this deposit, carried over from `Created`.
+        /// Claim txids by operator for this deposit, carried over from `Accepted`.
         claim_txids: BTreeMap<OperatorIdx, Txid>,
 
         /// Aggregated nonce used to validate partial signatures.
@@ -213,17 +254,18 @@ pub enum DepositState {
         /// The partial signatures, indexed by operator, for signing the sweep transaction.
         sweep_partials: BTreeMap<OperatorIdx, PartialSignature>,
     },
-    /// This represents the terminal state for a deposit request this node declined to take part
-    /// in because its deposit cap was reached. The request is registered so the deposit index
-    /// stays aligned across operators, but no graph is generated and nothing is signed; the
-    /// depositor takes the request back after the recovery delay.
-    Skipped,
+    /// Terminal state for a deposit request this node does not take part in: the deposit cap
+    /// was reached at registration, or screening failed. The request is registered so its index
+    /// stays aligned across operators. No graph is generated and nothing is signed; the
+    /// depositor can take it back after the recovery delay.
+    Skipped(SkipReason),
 }
 
 impl Display for DepositState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let display_str = match self {
-            DepositState::Created { .. } => "Created".to_string(),
+            DepositState::Registered { .. } => "Registered".to_string(),
+            DepositState::Accepted { .. } => "Accepted".to_string(),
             DepositState::GraphGenerated { .. } => "GraphGenerated".to_string(),
             DepositState::DepositNoncesCollected { .. } => "DepositNoncesCollected".to_string(),
             DepositState::DepositPartialsCollected { .. } => "DepositPartialsCollected".to_string(),
@@ -237,29 +279,45 @@ impl Display for DepositState {
             DepositState::SweepNoncesCollected { .. } => "SweepNoncesCollected".to_string(),
             DepositState::Spent { .. } => "Spent".to_string(),
             DepositState::Aborted => "Aborted".to_string(),
-            DepositState::Skipped => "Skipped".to_string(),
+            DepositState::Skipped(reason) => format!("Skipped({reason})"),
         };
         write!(f, "{}", display_str)
     }
 }
 
 impl DepositState {
-    /// Constructs a new [`DepositState`] in the [`DepositState::Created`] variant.
+    /// Constructs a new [`DepositState`] in the [`DepositState::Accepted`] variant.
     ///
     /// Initializes the required connectors and builds the deposit transaction from the provided
     /// deposit parameters, recording the current `block_height`.
     pub const fn new(deposit_transaction: DepositTx, block_height: BitcoinBlockHeight) -> Self {
-        DepositState::Created {
+        DepositState::Accepted {
             deposit_transaction,
             last_block_height: block_height,
             claim_txids: BTreeMap::new(),
         }
     }
 
+    /// Constructs a new [`DepositState`] in the [`DepositState::Registered`] variant, recording
+    /// the deposit transaction and the current `block_height`.
+    pub const fn new_registered(
+        deposit_transaction: DepositTx,
+        block_height: BitcoinBlockHeight,
+    ) -> Self {
+        DepositState::Registered {
+            deposit_transaction,
+            last_block_height: block_height,
+        }
+    }
+
     /// Returns the height of the last processed Bitcoin block for this deposit state.
     pub const fn last_processed_block_height(&self) -> Option<&BitcoinBlockHeight> {
         match self {
-            DepositState::Created {
+            DepositState::Registered {
+                last_block_height: block_height,
+                ..
+            }
+            | DepositState::Accepted {
                 last_block_height: block_height,
                 ..
             }
@@ -307,7 +365,7 @@ impl DepositState {
                 last_block_height: block_height,
                 ..
             } => Some(block_height),
-            DepositState::Spent { .. } | DepositState::Aborted | DepositState::Skipped => {
+            DepositState::Spent { .. } | DepositState::Aborted | DepositState::Skipped(_) => {
                 // Terminal states do not track block height
                 None
             }
