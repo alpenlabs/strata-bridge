@@ -28,8 +28,8 @@ use strata_bridge_primitives::{
     types::{BitcoinBlockHeight, DepositIdx, GraphIdx, OperatorIdx, P2POperatorPubKey},
 };
 use strata_bridge_sm::{
-    deposit::{config::DepositSMCfg, machine::DepositSM},
-    graph::{config::GraphSMCfg, context::GraphSMCtx, machine::GraphSM},
+    deposit::{config::DepositSMCfg, machine::DepositSM, state::DepositState},
+    graph::{config::GraphSMCfg, context::GraphSMCtx, machine::GraphSM, state::GraphState},
     operator_set::OperatorSetSM,
     stake::{
         config::StakeSMCfg,
@@ -174,6 +174,42 @@ pub(crate) fn test_safe_harbour_address() -> SafeHarborAddress {
 }
 
 // ===== Registry population helpers =====
+
+/// Returns `sm`, an accepted deposit with no graph linked yet, back in `Registered`, as if no
+/// participation decision had been made.
+pub(crate) fn as_registered(sm: &DepositSM) -> DepositSM {
+    let DepositState::Accepted {
+        deposit_transaction,
+        last_block_height,
+        claim_txids,
+    } = sm.state().clone()
+    else {
+        panic!("expected an accepted deposit, got {}", sm.state());
+    };
+    assert!(claim_txids.is_empty(), "a decision precedes any graph link");
+    let mut registered = sm.clone();
+    registered.state = DepositState::Registered {
+        deposit_transaction,
+        last_block_height,
+    };
+    registered
+}
+
+/// Returns `graph`, a graph in `Created`, waiting for this node's participation decision.
+pub(crate) fn as_waiting(graph: &GraphSM) -> GraphSM {
+    let GraphState::Created {
+        last_block_height, ..
+    } = graph.state().clone()
+    else {
+        panic!("expected a created graph, got {}", graph.state());
+    };
+    let mut waiting = graph.clone();
+    waiting.state = GraphState::Created {
+        last_block_height,
+        awaiting_participation: true,
+    };
+    waiting
+}
 
 /// Inserts a deposit SM admitted to the test membership activated at `activation_height`.
 ///

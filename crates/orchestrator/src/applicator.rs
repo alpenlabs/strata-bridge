@@ -17,7 +17,11 @@ use strata_bridge_primitives::{
     types::{BitcoinBlockHeight, DepositIdx, GraphIdx, OperatorIdx},
 };
 use strata_bridge_sm::{
-    deposit::machine::DepositSM,
+    deposit::{
+        events::ParticipationDecidedEvent,
+        machine::DepositSM,
+        state::{DepositState, SkipReason},
+    },
     graph::machine::GraphSM,
     operator_set::{MembershipUpdate, OperatorSetEvent, OperatorSetSM, OperatorSetSignal},
     stake::{context::StakeSMCtx, machine::StakeSM},
@@ -27,6 +31,7 @@ use tracing::{debug, info, warn};
 use crate::{
     errors::{PipelineError, ProcessError},
     persister::PersistenceTracker,
+    sidecar_hook::ParticipationDecision,
     signals_router,
     sm_registry::{IgnoredEventReason, ProcessOutcome, RegistryInsertError, SMRegistry},
     sm_types::{SMEvent, SMId, UnifiedDuty},
@@ -149,6 +154,48 @@ impl<'a> Applicator<'a> {
         self.registry.insert_graph(graph_idx, sm)?;
         self.tracker
             .link(SMId::Deposit(graph_idx.deposit), SMId::Graph(graph_idx));
+        Ok(())
+    }
+
+    /// Applies a local participation decision to a deposit in
+    /// [`DepositState::Registered`] as a
+    /// [`DepositEvent::ParticipationDecided`](strata_bridge_sm::deposit::events::DepositEvent::ParticipationDecided).
+    ///
+    /// Taking part moves the deposit to `Accepted`, and its `ParticipationAccepted` signal releases
+    /// the graphs built at registration in the same causal group: this node's own graph emits its
+    /// `GenerateGraphData` duty. Declining moves it to the terminal `Skipped(ScreeningFailed)`,
+    /// and its graphs keep waiting. A decision for a deposit that is missing or no longer in
+    /// `Registered` (taken back, aborted or already decided) changes nothing.
+    pub fn apply_participation_decision(
+        &mut self,
+        deposit_idx: DepositIdx,
+        decision: ParticipationDecision,
+    ) -> Result<(), PipelineError> {
+        let registered = self
+            .registry
+            .get_deposit(&deposit_idx)
+            .is_some_and(|sm| matches!(sm.state(), DepositState::Registered { .. }));
+        if !registered {
+            return Ok(());
+        }
+        let participate = decision == ParticipationDecision::Participate;
+        self.apply_batch([(
+            SMId::Deposit(deposit_idx),
+            SMEvent::Deposit(Box::new(ParticipationDecidedEvent { participate }.into())),
+        )])?;
+        match self
+            .registry
+            .get_deposit(&deposit_idx)
+            .map(DepositSM::state)
+        {
+            Some(DepositState::Accepted { .. }) if participate => {
+                info!(%deposit_idx, "deposit accepted; its graphs stop waiting");
+            }
+            Some(DepositState::Skipped(SkipReason::ScreeningFailed)) if !participate => {
+                info!(%deposit_idx, reason = "screening_failed", "sidecar hook declined the deposit: screening failed");
+            }
+            _ => {}
+        }
         Ok(())
     }
 
