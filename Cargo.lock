@@ -12403,6 +12403,7 @@ dependencies = [
  "clap",
  "foundationdb",
  "hex",
+ "postcard",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -12410,6 +12411,9 @@ dependencies = [
  "strata-bridge-db",
  "strata-bridge-primitives",
  "strata-bridge-sm",
+ "strata-bridge-test-utils",
+ "strata-bridge-tx-graph",
+ "strata-l1-txfmt",
  "tokio",
  "toml 0.8.23",
 ]

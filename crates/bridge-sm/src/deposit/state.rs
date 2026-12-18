@@ -16,9 +16,32 @@ use strata_bridge_tx_graph::transactions::{
     prelude::{CooperativePayoutTx, SweepTx},
 };
 
+/// Why this node skipped a deposit request.
+///
+/// Postcard encodes variants by declaration index: inserting or reordering variants changes the
+/// stored format and needs a schema version bump.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SkipReason {
+    /// The deposit cap was reached when the request was registered.
+    CapReached,
+    /// Transaction screening failed.
+    ScreeningFailed,
+}
+
+/// Describes the reason in plain words, for logs and the monitoring RPC.
+impl Display for SkipReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            SkipReason::CapReached => "Deposit cap reached",
+            SkipReason::ScreeningFailed => "Transaction screening failed",
+        })
+    }
+}
+
 /// The state of a Deposit.
 ///
-/// Postcard encodes variants by declaration index: append new ones, never reorder.
+/// Postcard encodes variants by declaration index: inserting or reordering variants changes the
+/// stored format and needs a schema version bump.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DepositState {
     /// This state represents the initial phase after deposit request confirmation.
@@ -213,11 +236,11 @@ pub enum DepositState {
         /// The partial signatures, indexed by operator, for signing the sweep transaction.
         sweep_partials: BTreeMap<OperatorIdx, PartialSignature>,
     },
-    /// This represents the terminal state for a deposit request this node declined to take part
-    /// in because its deposit cap was reached. The request is registered so the deposit index
-    /// stays aligned across operators, but no graph is generated and nothing is signed; the
-    /// depositor takes the request back after the recovery delay.
-    Skipped,
+    /// Terminal state for a deposit request this node does not take part in: the deposit cap
+    /// was reached at registration, or screening failed. The request is registered so its index
+    /// stays aligned across operators. No graph is generated and nothing is signed; the
+    /// depositor can take it back after the recovery delay.
+    Skipped(SkipReason),
 }
 
 impl Display for DepositState {
@@ -237,7 +260,7 @@ impl Display for DepositState {
             DepositState::SweepNoncesCollected { .. } => "SweepNoncesCollected".to_string(),
             DepositState::Spent { .. } => "Spent".to_string(),
             DepositState::Aborted => "Aborted".to_string(),
-            DepositState::Skipped => "Skipped".to_string(),
+            DepositState::Skipped(reason) => format!("Skipped({reason})"),
         };
         write!(f, "{}", display_str)
     }
@@ -307,7 +330,7 @@ impl DepositState {
                 last_block_height: block_height,
                 ..
             } => Some(block_height),
-            DepositState::Spent { .. } | DepositState::Aborted | DepositState::Skipped => {
+            DepositState::Spent { .. } | DepositState::Aborted | DepositState::Skipped(_) => {
                 // Terminal states do not track block height
                 None
             }

@@ -655,6 +655,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn deposit_rows_round_trip_both_skip_reasons() {
+        use strata_bridge_sm::deposit::state::SkipReason;
+
+        use crate::fdb::row_spec::kv::SerializableValue;
+        let mut sm = make_deposit_sm(
+            0,
+            OutPoint::null(),
+            test_operator_table(3, 0),
+            DepositState::Skipped(SkipReason::CapReached),
+        );
+        for reason in [SkipReason::CapReached, SkipReason::ScreeningFailed] {
+            sm.state = DepositState::Skipped(reason);
+            let bytes = <DepositSM as SerializableValue>::serialize(&sm).unwrap();
+            assert_eq!(
+                <DepositSM as SerializableValue>::deserialize(&bytes).unwrap(),
+                sm
+            );
+        }
+    }
+
     /// Builds a [`SweepTx`] for exercising the round-trip of the Psbt-carrying sweep states.
     fn make_sweep_tx(deposit_outpoint: OutPoint) -> SweepTx {
         let deposit_connector = NOfNConnector::new(

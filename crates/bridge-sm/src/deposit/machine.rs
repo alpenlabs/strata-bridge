@@ -26,7 +26,7 @@ use crate::{
         duties::DepositDuty,
         errors::{DSMError, DSMResult},
         events::DepositEvent,
-        state::DepositState,
+        state::{DepositState, SkipReason},
     },
     error_policy::soften_peer_event_error,
     projection::{MachineProjection, ProtocolProjection},
@@ -209,18 +209,19 @@ impl DepositSM {
         }
     }
 
-    /// Declines this deposit request under the node's deposit cap.
+    /// Skips this deposit request because the node's deposit cap is reached.
     ///
     /// Meant for a machine fresh out of [`DepositSM::new`]: the context is kept, so the deposit
     /// index and outpoints still match every other operator's, but the state becomes
-    /// [`DepositState::Skipped`] and nothing is ever signed or emitted for it.
+    /// [`DepositState::Skipped`]`(`[`SkipReason::CapReached`]`)` and nothing is ever signed or
+    /// emitted for it.
     pub fn into_skipped(self) -> Self {
         debug_assert!(
             matches!(self.state, DepositState::Accepted { .. }),
             "only a freshly created deposit request can be skipped"
         );
         DepositSM {
-            state: DepositState::Skipped,
+            state: DepositState::Skipped(SkipReason::CapReached),
             ..self
         }
     }
