@@ -157,11 +157,15 @@ async fn run_migrate(config: &FdbConfig, write: bool, json: bool) -> Result<Exit
             table.table, table.read, table.written
         );
     }
-    println!("digest: {}", report.digest);
+    match report.height {
+        Some(height) => println!("digest: {}   at block height {height}", report.digest),
+        None => println!("digest: {}   (no operator set stored)", report.digest),
+    }
     match outcome {
         Outcome::Applied(_) => println!(
             "migrated and verified; schema v{} is sealed and kept until pruned. Compare the \
-             digest with the other operators before starting the new release",
+             digest with the other operators at the same block height before starting the \
+             new release",
             report.source
         ),
         _ => println!("dry run: nothing was written; re-run with --write to migrate"),

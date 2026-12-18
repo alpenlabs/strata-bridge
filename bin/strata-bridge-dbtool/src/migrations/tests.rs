@@ -381,6 +381,7 @@ async fn verify_rejects_stored_rows_that_digest_differently() {
                 })
                 .collect(),
             digest: digest_rows(&[row]).unwrap(),
+            height: None,
         }
     };
 
