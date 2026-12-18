@@ -9,9 +9,7 @@ use serde::Serialize;
 /// operator table, locally configured timeouts and proof pacing, and how far a state machine has
 /// progressed.
 ///
-/// The type that owns the fields decides which of them are protocol-level. An implementation
-/// destructures its type without `..`, so a new field does not compile until it is placed on one
-/// side.
+/// The type that owns the fields decides which of them are protocol-level.
 pub trait ProtocolProjection {
     /// The protocol-level part, borrowing from the value where it can.
     type View<'a>: Serialize
