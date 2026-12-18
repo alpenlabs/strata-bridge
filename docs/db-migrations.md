@@ -43,6 +43,12 @@ upgrade. It seals the old data and copies it into the new version's directory, l
 data in place. Compare the printed digest with the other operators before starting: it covers
 only the protocol-level state every operator must share.
 
+The digest compares only between nodes that stopped at the same block height, which `migrate`
+prints next to it: the operator set, deposits and graphs all move with each processed block.
+A node whose `max_active_deposits` cap skipped a deposit holds no graphs for it, so its digest
+differs from a node without the cap. A matching digest shows that the operators hold the same
+state, not that the migration converted it correctly.
+
 Until a node of the new release has started, `undo --write` deletes the migrated copy and
 unseals the old data, so the previous release can start again. It does the same after a
 `migrate --write` that failed part-way. Once the new release has run, the old data is stale and
