@@ -136,6 +136,9 @@ impl StateMachine for DepositSM {
                 self.process_nag_received(event)
                     .map_err(|err| soften_peer_event_error(sm_event, err))
             }
+            DepositEvent::ParticipationDecided(decision) => {
+                self.process_participation_decided(decision)
+            }
         }
     }
 }
@@ -174,6 +177,60 @@ impl DepositSM {
         drt_output_amount: Amount,
         block_height: BitcoinBlockHeight,
     ) -> Self {
+        let (context, deposit_tx) = Self::context_and_deposit_tx(
+            &bridge_cfg,
+            covenant,
+            operator_table,
+            deposit_data,
+            depositor_pubkey,
+            drt_output_amount,
+        );
+        DepositSM {
+            context,
+            cfg: bridge_cfg,
+            state: DepositState::new(deposit_tx, block_height),
+        }
+    }
+
+    /// Creates a new [`DepositSM`] in [`DepositState::Registered`], for a node that decides
+    /// whether to take part in each deposit.
+    ///
+    /// Takes the same inputs as [`DepositSM::new`] and builds the same context and deposit
+    /// transaction. The deposit then waits for a [`DepositEvent::ParticipationDecided`]; nothing is
+    /// signed or emitted for it meanwhile.
+    pub fn new_registered(
+        bridge_cfg: Arc<DepositSMCfg>,
+        covenant: CovenantId,
+        operator_table: OperatorTable,
+        deposit_data: DepositData,
+        depositor_pubkey: XOnlyPublicKey,
+        drt_output_amount: Amount,
+        block_height: BitcoinBlockHeight,
+    ) -> Self {
+        let (context, deposit_tx) = Self::context_and_deposit_tx(
+            &bridge_cfg,
+            covenant,
+            operator_table,
+            deposit_data,
+            depositor_pubkey,
+            drt_output_amount,
+        );
+        DepositSM {
+            context,
+            cfg: bridge_cfg,
+            state: DepositState::new_registered(deposit_tx, block_height),
+        }
+    }
+
+    /// Builds the context and the unsigned deposit transaction shared by both constructors.
+    fn context_and_deposit_tx(
+        bridge_cfg: &DepositSMCfg,
+        covenant: CovenantId,
+        operator_table: OperatorTable,
+        deposit_data: DepositData,
+        depositor_pubkey: XOnlyPublicKey,
+        drt_output_amount: Amount,
+    ) -> (DepositSMCtx, DepositTx) {
         let network = bridge_cfg.network();
         let deposit_amount = bridge_cfg.deposit_amount();
         let deposit_time_lock = relative::Height::from_height(bridge_cfg.recovery_delay);
@@ -202,11 +259,7 @@ impl DepositSM {
             operator_table,
         };
 
-        DepositSM {
-            context,
-            cfg: bridge_cfg,
-            state: DepositState::new(deposit_tx, block_height),
-        }
+        (context, deposit_tx)
     }
 
     /// Skips this deposit request because the node's deposit cap is reached.

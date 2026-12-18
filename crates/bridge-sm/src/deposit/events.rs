@@ -159,6 +159,13 @@ pub struct NagReceivedEvent {
     pub sender_operator_idx: OperatorIdx,
 }
 
+/// This node's decision on taking part in a deposit in `Registered`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParticipationDecidedEvent {
+    /// Whether this node takes part. `false` means screening failed.
+    pub participate: bool,
+}
+
 /// The external events that affect the Deposit State Machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DepositEvent {
@@ -211,6 +218,8 @@ pub enum DepositEvent {
     NagTick(NagTickEvent),
     /// Event received when another operator nags us for missing data.
     NagReceived(NagReceivedEvent),
+    /// This node's participation decision on a deposit in `Registered`.
+    ParticipationDecided(ParticipationDecidedEvent),
 }
 
 impl std::fmt::Display for DepositEvent {
@@ -235,6 +244,7 @@ impl std::fmt::Display for DepositEvent {
             DepositEvent::RetryTick(event) => write!(f, "{}", event),
             DepositEvent::NagTick(event) => write!(f, "{}", event),
             DepositEvent::NagReceived(event) => write!(f, "{}", event),
+            DepositEvent::ParticipationDecided(event) => write!(f, "{}", event),
         }
     }
 }
@@ -347,6 +357,16 @@ impl std::fmt::Display for RetryTickEvent {
     }
 }
 
+impl std::fmt::Display for ParticipationDecidedEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.participate {
+            write!(f, "ParticipationDecided: participate")
+        } else {
+            write!(f, "ParticipationDecided: decline")
+        }
+    }
+}
+
 impl std::fmt::Display for NagTickEvent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "NagTick")
@@ -397,3 +417,4 @@ impl_into_deposit_event!(NewBlockEvent, NewBlock);
 impl_into_deposit_event!(RetryTickEvent, RetryTick);
 impl_into_deposit_event!(NagTickEvent, NagTick);
 impl_into_deposit_event!(NagReceivedEvent, NagReceived);
+impl_into_deposit_event!(ParticipationDecidedEvent, ParticipationDecided);

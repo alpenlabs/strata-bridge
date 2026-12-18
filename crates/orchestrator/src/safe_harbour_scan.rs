@@ -16,8 +16,8 @@ use crate::{
 /// Every state holding a live deposit UTXO — `Deposited` and the withdrawal states, whose
 /// progress never touches the fixed N-of-N outpoint — gets [`DepositEvent::SweepRequested`]
 /// carrying the frozen safe-harbour descriptor; safe-window deposits
-/// (`Accepted`/`GraphGenerated`) get [`DepositEvent::SafeHarbourAbort`]. Runs once per buried
-/// block, which is also the retry mechanism: the SM classifies replays as duplicates, so
+/// (`Registered`/`Accepted`/`GraphGenerated`) get [`DepositEvent::SafeHarbourAbort`]. Runs once per
+/// buried block, which is also the retry mechanism: the SM classifies replays as duplicates, so
 /// re-emission is idempotent until each deposit leaves its scanned state.
 pub fn safe_harbour_scan(registry: &SMRegistry) -> Vec<(SMId, SMEvent)> {
     let Some(address) = registry.safe_harbour_address() else {
@@ -43,7 +43,9 @@ pub fn safe_harbour_scan(registry: &SMRegistry) -> Vec<(SMId, SMEvent)> {
                 }
 
                 // Safe abort window: no partial signature gossiped yet.
-                DepositState::Accepted { .. } | DepositState::GraphGenerated { .. } => {
+                DepositState::Accepted { .. }
+                | DepositState::GraphGenerated { .. }
+                | DepositState::Registered { .. } => {
                     DepositEvent::SafeHarbourAbort(SafeHarbourAbortEvent)
                 }
 

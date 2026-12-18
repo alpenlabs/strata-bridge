@@ -351,6 +351,7 @@ pub(crate) const fn deposit_state_kind(state: &DepositState) -> &'static str {
         DepositState::Spent { .. } => "spent",
         DepositState::Aborted => "aborted",
         DepositState::Skipped(_) => "skipped",
+        DepositState::Registered { .. } => "registered",
     }
 }
 

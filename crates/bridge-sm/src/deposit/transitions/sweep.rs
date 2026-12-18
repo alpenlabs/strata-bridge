@@ -32,8 +32,9 @@ use crate::{
 impl DepositSM {
     /// Processes the event aborting this deposit because the safe harbour activated.
     ///
-    /// Valid only in the safe abort window ([`DepositState::Accepted`] and
-    /// [`DepositState::GraphGenerated`]), where no partial signature has been gossiped yet.
+    /// Valid only in the safe abort window ([`DepositState::Registered`],
+    /// [`DepositState::Accepted`] and [`DepositState::GraphGenerated`]), where no partial
+    /// signature has been gossiped yet.
     /// Later pre-`Deposited` states must finish and be swept instead. Mirrors
     /// [`Self::process_drt_takeback`]: transitions to [`DepositState::Aborted`] and emits the
     /// existing graph-teardown signal, carrying the deposit-request txid since no on-chain
@@ -43,7 +44,9 @@ impl DepositSM {
         abort: SafeHarbourAbortEvent,
     ) -> DSMResult<DSMOutput> {
         match self.state() {
-            DepositState::Accepted { .. } | DepositState::GraphGenerated { .. } => {
+            DepositState::Accepted { .. }
+            | DepositState::GraphGenerated { .. }
+            | DepositState::Registered { .. } => {
                 self.state = DepositState::Aborted;
 
                 Ok(SMOutput {
@@ -136,6 +139,14 @@ impl DepositSM {
                 return Err(DSMError::duplicate(
                     self.state().clone(),
                     sweep_request.into(),
+                ));
+            }
+
+            DepositState::Registered { .. } => {
+                return Err(DSMError::rejected(
+                    self.state().clone(),
+                    sweep_request.into(),
+                    "deposit registered; no participation decision yet",
                 ));
             }
 
@@ -273,7 +284,8 @@ impl DepositSM {
             state => {
                 if matches!(
                     state,
-                    DepositState::Accepted { .. }
+                    DepositState::Registered { .. }
+                        | DepositState::Accepted { .. }
                         | DepositState::GraphGenerated { .. }
                         | DepositState::DepositNoncesCollected { .. }
                         | DepositState::DepositPartialsCollected { .. }
@@ -400,7 +412,8 @@ impl DepositSM {
             state => {
                 if matches!(
                     state,
-                    DepositState::Accepted { .. }
+                    DepositState::Registered { .. }
+                        | DepositState::Accepted { .. }
                         | DepositState::GraphGenerated { .. }
                         | DepositState::DepositNoncesCollected { .. }
                         | DepositState::DepositPartialsCollected { .. }
