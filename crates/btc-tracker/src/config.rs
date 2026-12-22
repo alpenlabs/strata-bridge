@@ -1,8 +1,11 @@
 //! Configuration for the Bitcoin ZMQ client.
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 
 use crate::constants::{
     DEFAULT_BACKFILL_FETCH_CONCURRENCY, DEFAULT_BLOCK_SUBSCRIPTION_CAPACITY, DEFAULT_BURY_DEPTH,
+    DEFAULT_HEARTBEAT_INTERVAL,
 };
 
 /// Main configuration type used to establish the connection with the ZMQ interface of Bitcoin.
@@ -26,6 +29,10 @@ pub struct BtcNotifyConfig {
     /// Number of block events each block subscription queues before the client waits for the
     /// subscriber, defaults to [`DEFAULT_BLOCK_SUBSCRIPTION_CAPACITY`].
     pub(crate) block_subscription_capacity: usize,
+
+    /// Interval between the heartbeats sent on each ZMQ connection, defaults to
+    /// [`DEFAULT_HEARTBEAT_INTERVAL`].
+    pub(crate) heartbeat_interval: Duration,
 
     /// Connection string used in `bitcoin.conf => zmqpubhashblock`.
     pub(crate) hashblock_connection_string: Option<String>,
@@ -146,6 +153,23 @@ impl BtcNotifyConfig {
     pub const fn block_subscription_capacity(&self) -> usize {
         self.block_subscription_capacity
     }
+
+    /// Updates the [`BtcNotifyConfig`] with a new heartbeat interval and returns the updated
+    /// config.
+    ///
+    /// The client sends a ZMTP `PING` on each ZMQ connection once per interval and expects the
+    /// publisher's `PONG` within the same interval. A connection that does not answer is closed
+    /// and re-established. An interval of zero disables heartbeats.
+    pub const fn with_heartbeat_interval(mut self, interval: Duration) -> Self {
+        self.heartbeat_interval = interval;
+        self
+    }
+
+    /// Returns the value configured with the [`BtcNotifyConfig::with_heartbeat_interval`]
+    /// function.
+    pub const fn heartbeat_interval(&self) -> Duration {
+        self.heartbeat_interval
+    }
 }
 
 impl Default for BtcNotifyConfig {
@@ -154,6 +178,7 @@ impl Default for BtcNotifyConfig {
             bury_depth: DEFAULT_BURY_DEPTH,
             backfill_fetch_concurrency: DEFAULT_BACKFILL_FETCH_CONCURRENCY,
             block_subscription_capacity: DEFAULT_BLOCK_SUBSCRIPTION_CAPACITY,
+            heartbeat_interval: DEFAULT_HEARTBEAT_INTERVAL,
             hashblock_connection_string: None,
             hashtx_connection_string: None,
             rawblock_connection_string: None,

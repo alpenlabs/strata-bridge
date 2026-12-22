@@ -9,7 +9,10 @@ use std::{
 
 use algebra::retry::{retry_with, Strategy};
 use bitcoin::{Block, Transaction};
-use bitcoincore_zmq::{subscribe_async_wait_handshake, Message, SocketMessage};
+use bitcoincore_zmq::{
+    subscribe_async_monitor, subscribe_async_monitor_stream::MessageStream, Message,
+    MonitorMessage, SocketEvent, SocketMessage,
+};
 use futures::{stream, StreamExt};
 use strata_bridge_primitives::subscription::Subscription;
 use tokio::{
@@ -91,6 +94,7 @@ pub struct BtcNotifyClient<State = Disconnected> {
     bury_depth: usize,
     backfill_fetch_concurrency: usize,
     block_subscription_capacity: usize,
+    heartbeat_interval: Duration,
     start_height: Option<u64>,
     sockets: Vec<String>,
     block_subs: Arc<Mutex<Vec<mpsc::Sender<BlockEvent>>>>,
@@ -277,6 +281,49 @@ async fn process_connected_block(
     }
 }
 
+/// Subscribes to `endpoints` with a heartbeat of `heartbeat_interval_ms` on every connection, and
+/// waits until each endpoint has completed its handshake.
+///
+/// Messages that arrive during the wait are discarded. A `heartbeat_interval_ms` of zero disables
+/// the heartbeat.
+async fn subscribe_with_heartbeat(
+    endpoints: &[&str],
+    heartbeat_interval_ms: i32,
+) -> Result<MessageStream, bitcoincore_zmq::Error> {
+    // The socket starts with no endpoint: ZMQ applies socket options only to the connections made
+    // after they are set.
+    let mut stream = subscribe_async_monitor(&[])?;
+    {
+        let socket = stream.as_zmq_socket().as_raw_socket();
+        socket.set_heartbeat_ivl(heartbeat_interval_ms)?;
+        socket.set_heartbeat_timeout(heartbeat_interval_ms)?;
+        for endpoint in endpoints {
+            socket.connect(endpoint)?;
+        }
+    }
+
+    let mut connecting = endpoints.len();
+    while connecting > 0 {
+        let Some(item) = stream.next().await else {
+            break;
+        };
+
+        match item? {
+            SocketMessage::Event(MonitorMessage {
+                event: SocketEvent::HandshakeSucceeded,
+                ..
+            }) => connecting -= 1,
+            SocketMessage::Event(MonitorMessage {
+                event: SocketEvent::Disconnected { .. },
+                ..
+            }) => connecting += 1,
+            SocketMessage::Event(_) | SocketMessage::Message(_) => {}
+        }
+    }
+
+    Ok(stream)
+}
+
 /// Sends `event` to every block subscriber, waiting for room in each subscriber's channel, and
 /// removes each subscriber whose receiver has been dropped.
 ///
@@ -346,6 +393,7 @@ impl BtcNotifyClient<Disconnected> {
             bury_depth: cfg.bury_depth,
             backfill_fetch_concurrency: cfg.backfill_fetch_concurrency,
             block_subscription_capacity: cfg.block_subscription_capacity,
+            heartbeat_interval: cfg.heartbeat_interval,
             sockets,
             block_subs,
             tx_subs,
@@ -387,6 +435,7 @@ impl BtcNotifyClient<Disconnected> {
         trace!(sockets=?self.sockets, "subscribing to bitcoind");
 
         let sockets = self.sockets.clone();
+        let heartbeat_interval_ms = i32::try_from(self.heartbeat_interval.as_millis())?;
         let strategy =
             Strategy::fixed_delay(HANDSHAKE_RETRY_BACKOFF).with_max_retries(HANDSHAKE_MAX_RETRIES);
         let mut stream = retry_with(strategy, move || {
@@ -395,7 +444,7 @@ impl BtcNotifyClient<Disconnected> {
                 let urls: Vec<&str> = sockets.iter().map(String::as_str).collect();
                 match tokio::time::timeout(
                     HANDSHAKE_ATTEMPT_TIMEOUT,
-                    subscribe_async_wait_handshake(&urls),
+                    subscribe_with_heartbeat(&urls, heartbeat_interval_ms),
                 )
                 .await
                 {
@@ -551,6 +600,7 @@ impl BtcNotifyClient<Disconnected> {
             bury_depth: self.bury_depth,
             backfill_fetch_concurrency: self.backfill_fetch_concurrency,
             block_subscription_capacity: self.block_subscription_capacity,
+            heartbeat_interval: self.heartbeat_interval,
             sockets: self.sockets.clone(),
             block_subs: self.block_subs.clone(),
             tx_subs: self.tx_subs.clone(),
@@ -589,6 +639,7 @@ impl BtcNotifyClient<Connected> {
             bury_depth: self.bury_depth,
             backfill_fetch_concurrency: self.backfill_fetch_concurrency,
             block_subscription_capacity: self.block_subscription_capacity,
+            heartbeat_interval: self.heartbeat_interval,
             sockets: self.sockets.clone(),
             block_subs: self.block_subs.clone(),
             tx_subs: self.tx_subs.clone(),
@@ -1729,6 +1780,7 @@ mod e2e_tests {
     async fn block_subscription_recovers_from_silently_dropped_connection(
     ) -> Result<(), Box<dyn std::error::Error>> {
         const BLOCK_ARRIVAL_TIMEOUT: Duration = Duration::from_secs(10);
+        const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(200);
         /// Time given to the client to notice that its connection no longer delivers anything.
         const RECOVERY_WINDOW: Duration = Duration::from_secs(3);
 
@@ -1746,7 +1798,8 @@ mod e2e_tests {
         // The client reaches bitcoind's rawblock publisher only through the forwarder.
         let cfg = BtcNotifyConfig::default()
             .with_bury_depth(DEFAULT_BURY_DEPTH)
-            .with_rawblock_connection_string(&format!("tcp://{}", forwarder.addr));
+            .with_rawblock_connection_string(&format!("tcp://{}", forwarder.addr))
+            .with_heartbeat_interval(HEARTBEAT_INTERVAL);
         let start_height = bitcoind.client.get_block_count()?.0.saturating_add(1);
         let fetcher = setup_fetcher(&bitcoind.rpc_url(), bitcoind.params.cookie_file.clone());
         let client = BtcNotifyClient::new(&cfg, VecDeque::new())

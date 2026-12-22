@@ -1,5 +1,7 @@
 //! This module provides the constant values used throughout the crate.
 
+use std::time::Duration;
+
 /// Default depth at which a block is considered "buried".
 ///
 /// This can be overridden everywhere it is used.
@@ -20,3 +22,6 @@ pub(crate) const DEFAULT_BACKFILL_FETCH_CONCURRENCY: usize = 8;
 ///
 /// This can be overridden everywhere it is used.
 pub(crate) const DEFAULT_BLOCK_SUBSCRIPTION_CAPACITY: usize = 16;
+
+/// Default interval between the heartbeats the client sends on each ZMQ connection.
+pub(crate) const DEFAULT_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
