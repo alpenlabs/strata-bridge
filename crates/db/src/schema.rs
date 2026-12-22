@@ -30,7 +30,10 @@ use crate::fdb::{
 ///
 /// v2: a deposit row's state gains `Registered` as its first variant and a reason on `Skipped`;
 /// a graph row's `Created` state gains `awaiting_participation`.
-pub const SCHEMA_VERSION: u32 = 2;
+///
+/// v3: a graph row's state records the contest txid in `AllNackd`, `Acked` and `Slashed`, what
+/// blocked the payout in the states that can be blocked, and the payout kind in `Withdrawn`.
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// Directory path holding the data of schema `version` under the configured `root`.
 ///

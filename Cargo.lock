@@ -12404,6 +12404,7 @@ dependencies = [
  "clap",
  "foundationdb",
  "hex",
+ "musig2",
  "postcard",
  "serde",
  "serde_json",
