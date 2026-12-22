@@ -1306,15 +1306,21 @@ mod tests {
 
 #[cfg(test)]
 mod e2e_tests {
-    use std::{path::PathBuf, sync::Mutex as StdMutex, task::Poll};
+    use std::{io, net::SocketAddr, path::PathBuf, sync::Mutex as StdMutex, task::Poll};
 
+    use bitcoin::BlockHash;
     use bitcoincore_zmq::SequenceMessage;
     use corepc_node::{client::client_sync::Auth, serde_json::json};
     use proptest::prelude::*;
     use serial_test::serial;
     use strata_bridge_common::logging;
     use strata_bridge_test_utils::prelude::{wait_for_blocks, wait_for_height};
-    use tokio::time::timeout;
+    use tokio::{
+        io::copy_bidirectional,
+        net::{TcpListener, TcpStream},
+        sync::watch,
+        time::{sleep, timeout},
+    };
 
     use super::*;
     use crate::{
@@ -1446,6 +1452,84 @@ mod e2e_tests {
             .await?;
 
         Ok((client_1, client_2, bitcoind))
+    }
+
+    /// TCP forwarder that can stop relaying on the connections it holds without closing them.
+    ///
+    /// A stateful device on the network path that forgets an idle flow behaves the same way: both
+    /// peers keep an open socket and neither is told that nothing gets through any more.
+    struct Forwarder {
+        /// Address the forwarder accepts connections on.
+        addr: SocketAddr,
+
+        /// Bumped each time the connections accepted so far stop being relayed.
+        dropped: watch::Sender<u64>,
+    }
+
+    impl Forwarder {
+        /// Starts relaying every connection accepted on a free local port to `upstream`.
+        async fn spawn(upstream: SocketAddr) -> io::Result<Self> {
+            let listener = TcpListener::bind("127.0.0.1:0").await?;
+            let addr = listener.local_addr()?;
+            let (dropped, dropped_rx) = watch::channel(0u64);
+
+            task::spawn(async move {
+                while let Ok((mut downstream, _)) = listener.accept().await {
+                    let mut dropped_rx = dropped_rx.clone();
+                    // Only drops requested after this connection was accepted apply to it.
+                    dropped_rx.borrow_and_update();
+
+                    task::spawn(async move {
+                        let Ok(mut upstream) = TcpStream::connect(upstream).await else {
+                            return;
+                        };
+
+                        tokio::select! {
+                            _ = copy_bidirectional(&mut downstream, &mut upstream) => return,
+                            _ = dropped_rx.changed() => {}
+                        }
+
+                        // Both sockets stay open and silent for the rest of the test.
+                        let _held = (downstream, upstream);
+                        std::future::pending::<()>().await;
+                    });
+                }
+            });
+
+            Ok(Self { addr, dropped })
+        }
+
+        /// Stops relaying on every connection accepted so far and leaves each of them open.
+        fn drop_connections_silently(&self) {
+            self.dropped.send_modify(|drops| *drops += 1);
+        }
+    }
+
+    /// Mines one block and returns its hash.
+    fn mine_block(bitcoind: &corepc_node::Node) -> Result<BlockHash, Box<dyn std::error::Error>> {
+        let mined = bitcoind
+            .client
+            .generate_to_address(1, &bitcoind.client.new_address()?)?
+            .into_model()?;
+
+        Ok(*mined.0.first().expect("must have mined one block"))
+    }
+
+    /// Reads `block_sub` until it yields `target`, and returns every block hash seen on the way.
+    async fn blocks_until(
+        block_sub: &mut Subscription<BlockEvent>,
+        target: BlockHash,
+    ) -> Vec<BlockHash> {
+        let mut seen = Vec::new();
+        while let Some(event) = block_sub.next().await {
+            let hash = event.block.block_hash();
+            seen.push(hash);
+            if hash == target {
+                break;
+            }
+        }
+
+        seen
     }
 
     #[tokio::test]
@@ -1632,6 +1716,70 @@ mod e2e_tests {
             {}
         })
         .await?;
+
+        // Explicitly drop the client here to prevent rustc from "optimizing" the code and dropping
+        // it earlier, aborting the producer thread
+        drop(client);
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn block_subscription_recovers_from_silently_dropped_connection(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        const BLOCK_ARRIVAL_TIMEOUT: Duration = Duration::from_secs(10);
+        /// Time given to the client to notice that its connection no longer delivers anything.
+        const RECOVERY_WINDOW: Duration = Duration::from_secs(3);
+
+        logging::init_from_env("btc-tracker");
+
+        let (node_cfg, bitcoind) = setup_node().await?;
+        let raw_block_addr: SocketAddr = node_cfg
+            .rawblock_connection_string
+            .as_deref()
+            .and_then(|socket| socket.strip_prefix("tcp://"))
+            .expect("must have a tcp rawblock socket")
+            .parse()?;
+        let forwarder = Forwarder::spawn(raw_block_addr).await?;
+
+        // The client reaches bitcoind's rawblock publisher only through the forwarder.
+        let cfg = BtcNotifyConfig::default()
+            .with_bury_depth(DEFAULT_BURY_DEPTH)
+            .with_rawblock_connection_string(&format!("tcp://{}", forwarder.addr));
+        let start_height = bitcoind.client.get_block_count()?.0.saturating_add(1);
+        let fetcher = setup_fetcher(&bitcoind.rpc_url(), bitcoind.params.cookie_file.clone());
+        let client = BtcNotifyClient::new(&cfg, VecDeque::new())
+            .connect(start_height, fetcher)
+            .await?;
+        let mut block_sub = client.subscribe_blocks().await;
+
+        let relayed = mine_block(&bitcoind)?;
+        assert!(
+            timeout(BLOCK_ARRIVAL_TIMEOUT, blocks_until(&mut block_sub, relayed))
+                .await
+                .is_ok(),
+            "a block mined while the forwarder relays must arrive"
+        );
+
+        forwarder.drop_connections_silently();
+        let missed = mine_block(&bitcoind)?;
+        sleep(RECOVERY_WINDOW).await;
+        let after_recovery = mine_block(&bitcoind)?;
+
+        let seen = timeout(
+            BLOCK_ARRIVAL_TIMEOUT,
+            blocks_until(&mut block_sub, after_recovery),
+        )
+        .await;
+        assert!(
+            seen.is_ok(),
+            "a block mined after the connection was silently dropped must still arrive"
+        );
+        assert!(
+            seen.is_ok_and(|seen| seen.contains(&missed)),
+            "the block published into the dropped connection must be backfilled"
+        );
 
         // Explicitly drop the client here to prevent rustc from "optimizing" the code and dropping
         // it earlier, aborting the producer thread
