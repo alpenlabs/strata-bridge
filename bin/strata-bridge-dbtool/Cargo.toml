@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 strata-bridge-db.workspace = true
 strata-bridge-primitives.workspace = true
+strata-bridge-sm.workspace = true
 strata-bridge-tx-graph.workspace = true
 
 bitcoin-bosd.workspace = true
@@ -24,6 +25,7 @@ bitcoin.workspace = true
 clap.workspace = true
 foundationdb.workspace = true
 hex.workspace = true
+musig2.workspace = true
 postcard.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["std"] }
@@ -32,7 +34,6 @@ tokio.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
-strata-bridge-sm.workspace = true
 strata-bridge-test-utils.workspace = true
 strata-bridge-tx-graph = { workspace = true, features = ["test_utils"] }
 
