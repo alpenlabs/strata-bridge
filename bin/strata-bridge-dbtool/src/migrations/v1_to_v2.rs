@@ -317,8 +317,9 @@ mod tests {
     #[test]
     fn steps_reach_this_schema_from_v1() {
         let chain = chain(STEPS, 1, SCHEMA_VERSION).unwrap();
-        assert_eq!(chain.len(), 1);
+        assert_eq!(chain.len(), 2);
         assert_eq!(chain[0].source_version(), 1);
+        assert_eq!(chain[1].source_version(), 2);
     }
 
     #[test]
