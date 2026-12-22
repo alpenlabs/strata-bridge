@@ -285,6 +285,12 @@ pub(crate) struct BtcZmqConfig {
 
     /// Connection string used in `bitcoin.conf => zmqpubsequence`.
     pub sequence_connection_string: Option<String>,
+
+    /// Interval between the heartbeats sent on each ZMQ connection. A connection that does not
+    /// answer one within the interval is closed and re-established.
+    ///
+    /// Absent means the ZMQ client's default, and zero disables heartbeats.
+    pub heartbeat_interval: Option<Duration>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -781,6 +787,26 @@ mod tests {
         let config = toml::from_str::<Config>(&without_cap).unwrap();
 
         assert_eq!(config.max_active_deposits, None);
+    }
+
+    #[test]
+    fn zmq_heartbeat_interval_absent_means_unset() {
+        assert_eq!(
+            test_config().btc_zmq.heartbeat_interval,
+            None,
+            "a config without the key must leave the interval unset"
+        );
+
+        let with_interval = format!("{BASE_TOML}\n{OPERATOR_WALLET_TOML}").replace(
+            "[btc_zmq]",
+            "[btc_zmq]\nheartbeat_interval = { secs = 5, nanos = 0 }",
+        );
+        let config = assert_roundtrips(&with_interval);
+        assert_eq!(
+            config.btc_zmq.heartbeat_interval,
+            Some(Duration::from_secs(5)),
+            "a configured interval must be parsed"
+        );
     }
 
     fn test_config_without(key: &str) -> String {
