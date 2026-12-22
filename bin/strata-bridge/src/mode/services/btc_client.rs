@@ -90,6 +90,10 @@ fn btc_notify_config(config: &Config, bury_depth: usize) -> BtcNotifyConfig {
         zmq_cfg = zmq_cfg.with_sequence_connection_string(conn);
     }
 
+    if let Some(interval) = config.btc_zmq.heartbeat_interval {
+        zmq_cfg = zmq_cfg.with_heartbeat_interval(interval);
+    }
+
     zmq_cfg
 }
 
@@ -117,5 +121,39 @@ impl BlockFetcher for BtcFetcher {
             async move { client.get_block_at(height).await }
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::test_config;
+
+    const BURY_DEPTH: usize = 6;
+
+    #[test]
+    fn unset_heartbeat_interval_keeps_the_tracker_default() {
+        let zmq_cfg = btc_notify_config(&test_config(), BURY_DEPTH);
+
+        assert_eq!(
+            zmq_cfg.heartbeat_interval(),
+            BtcNotifyConfig::default().heartbeat_interval(),
+            "an unset interval must leave the tracker's default in place"
+        );
+    }
+
+    #[test]
+    fn configured_heartbeat_interval_reaches_the_tracker() {
+        let interval = Duration::from_secs(5);
+        let mut config = test_config();
+        config.btc_zmq.heartbeat_interval = Some(interval);
+
+        let zmq_cfg = btc_notify_config(&config, BURY_DEPTH);
+
+        assert_eq!(
+            zmq_cfg.heartbeat_interval(),
+            interval,
+            "a configured interval must be passed to the tracker"
+        );
     }
 }
