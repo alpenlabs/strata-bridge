@@ -12,7 +12,7 @@ use bdk_bitcoind_rpc::{
     BitcoindRpcErrorExt, BlockEvent, Emitter,
 };
 use bdk_wallet::{
-    bitcoin::{consensus::encode, Block, BlockHash, Transaction, Txid},
+    bitcoin::{consensus::encode, Block, BlockHash, OutPoint, ScriptBuf, Transaction, Txid},
     chain::CheckPoint,
 };
 use thiserror::Error;
@@ -21,19 +21,38 @@ use tracing::{debug, warn};
 
 use crate::persist::{PersistedWallet, WalletStore};
 
-/// The node's mempool as one read found it.
+/// The mempool transactions that concern a set of wallets, as one read found them.
 ///
-/// The whole mempool is in it, so a transaction that becomes relevant to a wallet after its first
-/// sighting is still picked up.
+/// A transaction is in it when it spends an outpoint of the [`MempoolQuery`] that the read
+/// answers, or an output that another transaction in it pays to a script of that query. A payment
+/// to a wallet that spends none of these is not in it: the wallets see such a payment once a block
+/// holds it.
 #[derive(Debug)]
 pub(crate) struct MempoolSnapshot {
-    /// Every transaction in the mempool. A wallet keeps these to tell a live unconfirmed
-    /// transaction from one that left the mempool or was reorged out of the chain.
+    /// The transactions that the read found in the mempool. A wallet keeps these to tell a live
+    /// unconfirmed transaction from one that left the mempool or was reorged out of the chain.
     pub(crate) txids: HashSet<Txid>,
-    /// Every transaction of `txids`, along with the unix time of this sighting. The time only
-    /// orders conflicting unconfirmed transactions, which one mempool never holds together, so
-    /// the time of the read serves.
+    /// Every transaction of `txids`, along with the unix time of this sighting. BDK takes the
+    /// conflicting transaction seen last as canonical, and one mempool never holds two that
+    /// conflict, so the time of the read serves.
     pub(crate) txs: Vec<(Arc<Transaction>, u64)>,
+}
+
+/// What a mempool read asks the node about on behalf of a set of wallets.
+#[derive(Debug, Default)]
+pub(crate) struct MempoolQuery {
+    /// The script of each wallet.
+    pub(crate) scripts: Vec<ScriptBuf>,
+    /// The outpoints whose mempool spenders the wallets need.
+    pub(crate) outpoints: Vec<OutPoint>,
+}
+
+impl MempoolQuery {
+    /// Adds what `other` asks about.
+    pub(crate) fn merge(&mut self, other: Self) {
+        self.scripts.extend(other.scripts);
+        self.outpoints.extend(other.outpoints);
+    }
 }
 
 /// The sending half that a block emission reports through.
@@ -117,7 +136,8 @@ impl Backend {
         handle.await.expect("thread to be fine")
     }
 
-    /// Reads the backend's mempool for wallets whose view of the chain ends at `tip`.
+    /// Reads from the backend's mempool what `query` asks about, for wallets whose view of the
+    /// chain ends at `tip`.
     ///
     /// `None` when the backend's tip is not `tip` once the read is done. A block found during the
     /// read takes transactions out of the mempool, and a reorg puts them back, so such a read
@@ -125,10 +145,11 @@ impl Backend {
     pub(crate) async fn mempool_at(
         &self,
         tip: BlockHash,
+        query: MempoolQuery,
     ) -> Result<Option<MempoolSnapshot>, SyncError> {
         match self {
             Backend::BitcoinCore(client) => with_bitcoin_core(client.clone(), move |client| {
-                mempool_at_tip(client, tip, unix_now())
+                mempool_at_tip(client, tip, &query, unix_now())
             })
             .await
             .map_err(|e| (Box::new(e) as BoxedErr).into()),
@@ -217,17 +238,20 @@ async fn emit_bitcoin_core_blocks(
     .map_err(|e| (Box::new(e) as BoxedErr).into())
 }
 
-/// The node reads that a mempool snapshot takes.
+/// The node reads that a mempool read takes.
 trait MempoolSource {
     /// The hash of the tip of the node's best chain.
     fn tip_hash(&self) -> Result<BlockHash, bitcoincore_rpc::Error>;
 
-    /// The id of every transaction in the mempool.
-    fn mempool_txids(&self) -> Result<Vec<Txid>, bitcoincore_rpc::Error>;
+    /// The mempool transaction that spends each of `outpoints`, in that order, or `None` where
+    /// none does.
+    fn mempool_spenders(
+        &self,
+        outpoints: &[OutPoint],
+    ) -> Result<Vec<Option<Txid>>, bitcoincore_rpc::Error>;
 
     /// The transaction of each of `txids`, in that order, or `None` where the node no longer has
-    /// it. A node with `txindex` also returns a transaction that confirmed after the listing, and
-    /// the block that confirmed it moves the tip that the snapshot is checked against.
+    /// it. A node with `txindex` also returns a transaction that a block holds.
     fn mempool_txs(
         &self,
         txids: &[Txid],
@@ -239,8 +263,24 @@ impl MempoolSource for bitcoincore_rpc::Client {
         self.get_best_block_hash()
     }
 
-    fn mempool_txids(&self) -> Result<Vec<Txid>, bitcoincore_rpc::Error> {
-        self.get_raw_mempool()
+    /// One `gettxspendingprevout` call, which the node answers from its index of the outpoints
+    /// that its mempool spends.
+    fn mempool_spenders(
+        &self,
+        outpoints: &[OutPoint],
+    ) -> Result<Vec<Option<Txid>>, bitcoincore_rpc::Error> {
+        if outpoints.is_empty() {
+            return Ok(Vec::new());
+        }
+        let asked: Vec<serde_json::Value> = outpoints
+            .iter()
+            .map(|outpoint| {
+                serde_json::json!({ "txid": outpoint.txid.to_string(), "vout": outpoint.vout })
+            })
+            .collect();
+        // The typed surface of the client does not cover `gettxspendingprevout`, so call it raw.
+        let entries: Vec<serde_json::Value> = self.call("gettxspendingprevout", &[asked.into()])?;
+        spenders_of(outpoints, &entries)
     }
 
     /// One JSON-RPC batch of `getrawtransaction` calls, one per id. The batch is one round trip
@@ -267,6 +307,37 @@ impl MempoolSource for bitcoincore_rpc::Client {
             .map(mempool_tx_of)
             .collect()
     }
+}
+
+/// The spender that each entry of a `gettxspendingprevout` answer names, or `None` where the entry
+/// names none. Entry `i` must be about outpoint `i` of `outpoints`: an answer of another length,
+/// or an entry about another outpoint, is refused.
+fn spenders_of(
+    outpoints: &[OutPoint],
+    entries: &[serde_json::Value],
+) -> Result<Vec<Option<Txid>>, bitcoincore_rpc::Error> {
+    if entries.len() != outpoints.len() {
+        return Err(bitcoincore_rpc::Error::UnexpectedStructure);
+    }
+    outpoints
+        .iter()
+        .zip(entries)
+        .map(|(outpoint, entry)| {
+            let txid = entry["txid"].as_str().and_then(|txid| txid.parse().ok());
+            let vout = entry["vout"].as_u64();
+            if txid != Some(outpoint.txid) || vout != Some(u64::from(outpoint.vout)) {
+                return Err(bitcoincore_rpc::Error::UnexpectedStructure);
+            }
+            match &entry["spendingtxid"] {
+                serde_json::Value::Null => Ok(None),
+                spender => spender
+                    .as_str()
+                    .and_then(|spender| spender.parse().ok())
+                    .map(Some)
+                    .ok_or(bitcoincore_rpc::Error::UnexpectedStructure),
+            }
+        })
+        .collect()
 }
 
 /// The transaction in one slot of a batched `getrawtransaction`, or `None` where the node answered
@@ -297,9 +368,14 @@ fn unix_now() -> u64 {
         .map_or(0, |since_epoch| since_epoch.as_secs())
 }
 
-/// Listings that one mempool read takes at most. A read whose last listing still misses a
-/// transaction fails.
-const MAX_MEMPOOL_LISTINGS: usize = 8;
+/// Rounds that one mempool read takes at most, each a spender lookup and a fetch. A round follows
+/// a chain of unconfirmed transactions one step, and the node holds no chain this long, so a read
+/// that needs more is chasing spends that keep changing. Such a read fails.
+const MAX_MEMPOOL_ROUNDS: usize = 100;
+
+/// Outpoints that one spender lookup asks the node about at most.
+const SPENDER_LOOKUP_BATCH: NonZeroUsize =
+    NonZeroUsize::new(1_000).expect("a lookup holds an outpoint");
 
 /// Transactions that one fetch asks the node for at most.
 const MEMPOOL_FETCH_BATCH: NonZeroUsize = NonZeroUsize::new(100).expect("a batch holds an entry");
@@ -327,69 +403,103 @@ pub fn bitcoin_core_client(
     ))
 }
 
-/// Reads the mempool of `source` and fetches every transaction in it, each stamped `now`. BDK takes
-/// the conflicting transaction seen last as canonical. The transactions are asked for
-/// [`MEMPOOL_FETCH_BATCH`] at a time.
+/// Reads from the mempool of `source` what `query` asks about, each transaction stamped `now`.
 ///
-/// A transaction that leaves the mempool between the listing and its fetch is not in the result.
-/// A replacement of it can enter after the listing, and a snapshot without either reads the output
-/// they both spend as unspent. A fetch that misses therefore lists the mempool again and fetches
-/// every transaction of the new listing that no fetch has returned yet, a missed one included. The
-/// result is the first listing with no miss, so a transaction that left before it is not in the
-/// result either. A transaction that enters with no miss is no different from one that enters
-/// after the read.
-fn fetch_mempool(
+/// A round asks which mempool transactions spend the outpoints it has, and fetches those
+/// transactions. An output of a fetched transaction that pays a script of `query` is an outpoint
+/// for the next round, so the read follows a chain of spends to its end and crosses from one
+/// wallet into another.
+///
+/// The node can lose a spender between naming it and its fetch, and a replacement can take its
+/// place. The outpoints that named a lost spender are therefore asked about again, so the result
+/// never reads an outpoint as unspent on the word of a transaction that is gone.
+fn wallet_mempool(
     source: &impl MempoolSource,
+    query: &MempoolQuery,
     now: u64,
 ) -> Result<MempoolSnapshot, BitcoinCoreSyncError> {
-    fetch_mempool_in_batches(source, now, MEMPOOL_FETCH_BATCH)
+    wallet_mempool_in_batches(
+        source,
+        query,
+        now,
+        SPENDER_LOOKUP_BATCH,
+        MEMPOOL_FETCH_BATCH,
+    )
 }
 
-/// [`fetch_mempool`] with the transactions of a listing asked for `batch` at a time. A miss inside
-/// a batch does not stop the batches of its listing: the listing is read in full, so the next
-/// listing asks only for what is still missing.
-fn fetch_mempool_in_batches(
+/// [`wallet_mempool`] with the outpoints of a round asked about `lookup_batch` at a time, and its
+/// transactions asked for `fetch_batch` at a time.
+fn wallet_mempool_in_batches(
     source: &impl MempoolSource,
+    query: &MempoolQuery,
     now: u64,
-    batch: NonZeroUsize,
+    lookup_batch: NonZeroUsize,
+    fetch_batch: NonZeroUsize,
 ) -> Result<MempoolSnapshot, BitcoinCoreSyncError> {
-    let mut fetched = HashMap::new();
-    for _ in 0..MAX_MEMPOOL_LISTINGS {
-        let listing = source.mempool_txids()?;
-        let unfetched: Vec<Txid> = listing
-            .iter()
-            .filter(|txid| !fetched.contains_key(*txid))
-            .copied()
-            .collect();
-        let mut missed = false;
-        for asked in unfetched.chunks(batch.get()) {
-            let answered = source.mempool_txs(asked)?;
-            if answered.len() != asked.len() {
-                return Err(BitcoinCoreSyncError::BatchShape {
-                    asked: asked.len(),
-                    answered: answered.len(),
-                });
-            }
-            for (txid, tx) in asked.iter().zip(answered) {
-                match tx {
-                    Some(tx) => {
-                        fetched.insert(*txid, tx);
-                    }
-                    None => missed = true,
+    let mut asked: HashSet<OutPoint> = HashSet::new();
+    let mut outpoints: Vec<OutPoint> = query
+        .outpoints
+        .iter()
+        .copied()
+        .filter(|outpoint| asked.insert(*outpoint))
+        .collect();
+    let mut txids: HashSet<Txid> = HashSet::new();
+    let mut txs = Vec::new();
+
+    for _ in 0..MAX_MEMPOOL_ROUNDS {
+        // The spenders that this round has yet to fetch, in the order the node named them, and
+        // the outpoints that named each.
+        let mut named: Vec<Txid> = Vec::new();
+        let mut named_by: HashMap<Txid, Vec<OutPoint>> = HashMap::new();
+        for lookup in outpoints.chunks(lookup_batch.get()) {
+            let spenders = source.mempool_spenders(lookup)?;
+            ensure_answered(lookup.len(), spenders.len())?;
+            for (outpoint, spender) in lookup.iter().zip(spenders) {
+                let Some(spender) = spender.filter(|spender| !txids.contains(spender)) else {
+                    continue;
+                };
+                let namers = named_by.entry(spender).or_default();
+                if namers.is_empty() {
+                    named.push(spender);
                 }
+                namers.push(*outpoint);
             }
         }
-        if !missed {
-            let txs = listing
-                .iter()
-                .filter_map(|txid| fetched.remove(txid))
-                .map(|tx| (Arc::new(tx), now))
-                .collect();
-            let txids = listing.into_iter().collect();
+        outpoints.clear();
+
+        for fetch in named.chunks(fetch_batch.get()) {
+            let fetched = source.mempool_txs(fetch)?;
+            ensure_answered(fetch.len(), fetched.len())?;
+            for (txid, tx) in fetch.iter().zip(fetched) {
+                let Some(tx) = tx else {
+                    outpoints.extend(named_by.remove(txid).into_iter().flatten());
+                    continue;
+                };
+                let paid = (0u32..)
+                    .zip(&tx.output)
+                    .filter(|(_, output)| query.scripts.contains(&output.script_pubkey))
+                    .map(|(vout, _)| OutPoint::new(*txid, vout))
+                    .filter(|outpoint| asked.insert(*outpoint));
+                outpoints.extend(paid);
+                txids.insert(*txid);
+                txs.push((Arc::new(tx), now));
+            }
+        }
+
+        if outpoints.is_empty() {
             return Ok(MempoolSnapshot { txids, txs });
         }
     }
     Err(BitcoinCoreSyncError::MempoolUnsettled)
+}
+
+/// Fails unless the node answered as many entries as a call asked for.
+const fn ensure_answered(asked: usize, answered: usize) -> Result<(), BitcoinCoreSyncError> {
+    if asked == answered {
+        Ok(())
+    } else {
+        Err(BitcoinCoreSyncError::BatchShape { asked, answered })
+    }
 }
 
 /// Why a sync against bitcoind failed.
@@ -398,28 +508,29 @@ enum BitcoinCoreSyncError {
     /// A node call failed.
     #[error("bitcoind call: {0}")]
     Rpc(#[from] bitcoincore_rpc::Error),
-    /// Transactions kept leaving the mempool between a listing and their fetch, for every
-    /// listing that one read takes.
-    #[error("the mempool kept losing transactions during {MAX_MEMPOOL_LISTINGS} listings")]
+    /// The mempool transactions that spend the wallets' outputs kept changing, for every round
+    /// that one read takes.
+    #[error("the mempool spends of the wallets kept changing during {MAX_MEMPOOL_ROUNDS} rounds")]
     MempoolUnsettled,
-    /// A fetch answered a different number of transactions than it was asked for.
-    #[error("a mempool fetch of {asked} transactions answered {answered}")]
+    /// A node call answered a different number of entries than it was asked for.
+    #[error("a mempool call for {asked} entries answered {answered}")]
     BatchShape {
-        /// Transactions the fetch asked for.
+        /// Entries the call asked for.
         asked: usize,
-        /// Slots the node answered with.
+        /// Entries the node answered with.
         answered: usize,
     },
 }
 
-/// The mempool of `source`, each transaction stamped `now`, or `None` when the tip of `source` is
-/// not `tip` once the read is done.
+/// What `query` asks about in the mempool of `source`, each transaction stamped `now`, or `None`
+/// when the tip of `source` is not `tip` once the read is done.
 fn mempool_at_tip(
     source: &impl MempoolSource,
     tip: BlockHash,
+    query: &MempoolQuery,
     now: u64,
 ) -> Result<Option<MempoolSnapshot>, BitcoinCoreSyncError> {
-    let snapshot = fetch_mempool(source, now)?;
+    let snapshot = wallet_mempool(source, query, now)?;
     Ok((source.tip_hash()? == tip).then_some(snapshot))
 }
 
@@ -465,14 +576,11 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        cell::RefCell,
-        collections::{HashMap, VecDeque},
-        num::NonZeroUsize,
-    };
+    use std::{cell::RefCell, collections::VecDeque, num::NonZeroUsize};
 
     use bdk_wallet::bitcoin::{
-        absolute::LockTime, consensus::encode, hashes::Hash, transaction::Version,
+        absolute::LockTime, consensus::encode, hashes::Hash, transaction::Version, Amount, TxIn,
+        TxOut,
     };
 
     use super::*;
@@ -492,42 +600,87 @@ mod tests {
         BlockHash::from_byte_array([tag; 32])
     }
 
-    /// A node whose mempool listings play back in order. The last listing repeats, and a
-    /// transaction absent from `txs` reads as gone. A transaction in `gone_on_first_fetch` reads
-    /// as gone once, then as present. Every batch asked of it is recorded in `batches`. Its tip is
-    /// the block that [`block_hash`] gives for `tip`.
+    /// A distinct outpoint per `tag`, of a transaction that a block holds.
+    fn coin(tag: u8) -> OutPoint {
+        OutPoint::new(Txid::from_byte_array([tag; 32]), 0)
+    }
+
+    /// A distinct script per `tag`.
+    fn script(tag: u8) -> ScriptBuf {
+        ScriptBuf::from_bytes(vec![0x51, tag])
+    }
+
+    /// A transaction that spends `inputs` and pays each of `outputs`.
+    fn spend(inputs: &[OutPoint], outputs: &[&ScriptBuf]) -> Transaction {
+        Transaction {
+            version: Version::TWO,
+            lock_time: LockTime::ZERO,
+            input: inputs
+                .iter()
+                .map(|previous_output| TxIn {
+                    previous_output: *previous_output,
+                    ..TxIn::default()
+                })
+                .collect(),
+            output: outputs
+                .iter()
+                .map(|script| TxOut {
+                    value: Amount::from_sat(1_000),
+                    script_pubkey: (*script).clone(),
+                })
+                .collect(),
+        }
+    }
+
+    /// Output `vout` of `tx`.
+    fn output(tx: &Transaction, vout: u32) -> OutPoint {
+        OutPoint::new(tx.compute_txid(), vout)
+    }
+
+    /// A node whose mempool plays back in order: every call sees the next of `mempools`, and the
+    /// last one stays. Every lookup and every fetch asked of it is recorded. Its tip is the block
+    /// that [`block_hash`] gives for `tip`.
     #[derive(Default)]
     struct ScriptedMempool {
         tip: u8,
-        listings: RefCell<VecDeque<Vec<Txid>>>,
-        txs: HashMap<Txid, Transaction>,
-        gone_on_first_fetch: RefCell<HashSet<Txid>>,
-        batches: RefCell<Vec<Vec<Txid>>>,
+        mempools: RefCell<VecDeque<Vec<Transaction>>>,
+        lookups: RefCell<Vec<Vec<OutPoint>>>,
+        fetches: RefCell<Vec<Vec<Txid>>>,
+        fail_lookup: bool,
         fail_fetch: bool,
-        /// Answer every batch one slot short.
-        short_batch: bool,
+        /// Answer every lookup one entry short.
+        short_lookup: bool,
+        /// Answer every fetch one entry short.
+        short_fetch: bool,
     }
 
     impl ScriptedMempool {
-        fn new(listings: Vec<Vec<Txid>>, txs: &[&Transaction]) -> Self {
+        /// A node whose mempool holds `txs` throughout.
+        fn holding(txs: &[&Transaction]) -> Self {
+            Self::playing(vec![txs.to_vec()])
+        }
+
+        fn playing(mempools: Vec<Vec<&Transaction>>) -> Self {
             Self {
-                listings: RefCell::new(listings.into()),
-                txs: txs
-                    .iter()
-                    .map(|tx| (tx.compute_txid(), (*tx).clone()))
-                    .collect(),
+                mempools: RefCell::new(
+                    mempools
+                        .into_iter()
+                        .map(|txs| txs.into_iter().cloned().collect())
+                        .collect(),
+                ),
                 ..Self::default()
             }
         }
 
-        /// Every transaction asked for, in the order asked.
-        fn fetches(&self) -> Vec<Txid> {
-            self.batches.borrow().iter().flatten().copied().collect()
-        }
-
-        /// The size of every batch asked, in the order asked.
-        fn batch_sizes(&self) -> Vec<usize> {
-            self.batches.borrow().iter().map(Vec::len).collect()
+        /// The mempool that the next call sees.
+        fn next_mempool(&self) -> Vec<Transaction> {
+            let mut mempools = self.mempools.borrow_mut();
+            let mempool = if mempools.len() > 1 {
+                mempools.pop_front()
+            } else {
+                mempools.front().cloned()
+            };
+            mempool.unwrap_or_default()
         }
     }
 
@@ -536,14 +689,32 @@ mod tests {
             Ok(block_hash(self.tip))
         }
 
-        fn mempool_txids(&self) -> Result<Vec<Txid>, bitcoincore_rpc::Error> {
-            let mut listings = self.listings.borrow_mut();
-            let listing = if listings.len() > 1 {
-                listings.pop_front()
-            } else {
-                listings.front().cloned()
-            };
-            Ok(listing.unwrap_or_default())
+        fn mempool_spenders(
+            &self,
+            outpoints: &[OutPoint],
+        ) -> Result<Vec<Option<Txid>>, bitcoincore_rpc::Error> {
+            if self.fail_lookup {
+                return Err(bitcoincore_rpc::Error::ReturnedError("injected".into()));
+            }
+            self.lookups.borrow_mut().push(outpoints.to_vec());
+            let mempool = self.next_mempool();
+            let mut spenders: Vec<Option<Txid>> = outpoints
+                .iter()
+                .map(|outpoint| {
+                    mempool
+                        .iter()
+                        .find(|tx| {
+                            tx.input
+                                .iter()
+                                .any(|input| input.previous_output == *outpoint)
+                        })
+                        .map(Transaction::compute_txid)
+                })
+                .collect();
+            if self.short_lookup {
+                spenders.pop();
+            }
+            Ok(spenders)
         }
 
         fn mempool_txs(
@@ -553,21 +724,35 @@ mod tests {
             if self.fail_fetch {
                 return Err(bitcoincore_rpc::Error::ReturnedError("injected".into()));
             }
-            self.batches.borrow_mut().push(txids.to_vec());
+            self.fetches.borrow_mut().push(txids.to_vec());
+            let mempool = self.next_mempool();
             let mut txs: Vec<Option<Transaction>> = txids
                 .iter()
                 .map(|txid| {
-                    if self.gone_on_first_fetch.borrow_mut().remove(txid) {
-                        return None;
-                    }
-                    self.txs.get(txid).cloned()
+                    mempool
+                        .iter()
+                        .find(|tx| tx.compute_txid() == *txid)
+                        .cloned()
                 })
                 .collect();
-            if self.short_batch {
+            if self.short_fetch {
                 txs.pop();
             }
             Ok(txs)
         }
+    }
+
+    /// A query for one wallet that owns `script` and asks about `outpoints`.
+    fn query(script: &ScriptBuf, outpoints: &[OutPoint]) -> MempoolQuery {
+        MempoolQuery {
+            scripts: vec![script.clone()],
+            outpoints: outpoints.to_vec(),
+        }
+    }
+
+    /// The ids of `txs`.
+    fn ids(txs: &[&Transaction]) -> HashSet<Txid> {
+        txs.iter().map(|tx| tx.compute_txid()).collect()
     }
 
     fn unpack(snapshot: MempoolSnapshot) -> (HashSet<Txid>, Vec<(Transaction, u64)>) {
@@ -640,6 +825,60 @@ mod tests {
         );
     }
 
+    /// An answer entry of `gettxspendingprevout` about `outpoint`.
+    fn entry(outpoint: OutPoint, spender: Option<Txid>) -> serde_json::Value {
+        let mut entry = serde_json::json!({
+            "txid": outpoint.txid.to_string(),
+            "vout": outpoint.vout,
+        });
+        if let Some(spender) = spender {
+            entry["spendingtxid"] = spender.to_string().into();
+        }
+        entry
+    }
+
+    #[test]
+    fn an_entry_names_the_spender_of_its_outpoint_or_none() {
+        let spender = tx(1).compute_txid();
+        let got = spenders_of(
+            &[coin(1), coin(2)],
+            &[entry(coin(1), Some(spender)), entry(coin(2), None)],
+        )
+        .expect("a well-formed answer");
+        assert_eq!(
+            got,
+            [Some(spender), None],
+            "an entry without a spending txid is an outpoint that the mempool does not spend"
+        );
+    }
+
+    #[test]
+    fn an_answer_of_another_length_fails_the_lookup() {
+        assert!(
+            spenders_of(&[coin(1), coin(2)], &[entry(coin(1), None)]).is_err(),
+            "a missing entry is not an unspent outpoint"
+        );
+    }
+
+    #[test]
+    fn an_entry_about_another_outpoint_fails_the_lookup() {
+        let spender = tx(1).compute_txid();
+        assert!(
+            spenders_of(&[coin(1)], &[entry(coin(2), Some(spender))]).is_err(),
+            "a spender is not taken for an outpoint that the entry does not name"
+        );
+    }
+
+    #[test]
+    fn an_entry_with_a_malformed_spender_fails_the_lookup() {
+        let mut malformed = entry(coin(1), None);
+        malformed["spendingtxid"] = "not a txid".into();
+        assert!(
+            spenders_of(&[coin(1)], &[malformed]).is_err(),
+            "a spender that does not parse is not an unspent outpoint"
+        );
+    }
+
     /// A regtest node with mature coinbase in its own wallet.
     fn node() -> corepc_node::Node {
         let node = corepc_node::Node::with_conf("bitcoind", &corepc_node::Conf::default())
@@ -672,11 +911,12 @@ mod tests {
             .expect("a payment")
     }
 
-    /// The batched fetch against a node: every mempool entry comes back, and an id the node does
-    /// not have reads as a miss through the same wire path.
+    /// The lookup and the batched fetch against a node. The node names the mempool spender of an
+    /// outpoint and none for an outpoint that nothing spends, and an id it does not have reads as
+    /// a miss through the same wire path.
     #[tokio::test]
     #[serial_test::serial]
-    async fn a_node_answers_a_batch_with_its_mempool_and_misses() {
+    async fn a_node_answers_with_its_mempool_spenders_and_misses() {
         let node = node();
         let client = bitcoin_core_client(
             &node.rpc_url(),
@@ -686,11 +926,11 @@ mod tests {
         let (first, second) = (pay(&client), pay(&client));
         let unknown = tx(1).compute_txid();
 
-        let answered = client
+        let fetched = client
             .mempool_txs(&[first, second, unknown])
             .expect("the batch is answered");
         assert_eq!(
-            answered
+            fetched
                 .iter()
                 .map(|tx| tx.as_ref().map(Transaction::compute_txid))
                 .collect::<Vec<_>>(),
@@ -698,305 +938,358 @@ mod tests {
             "each slot answers its own id, and the unknown id is a miss"
         );
 
-        let (txids, _) = unpack(fetch_mempool(&client, 0).expect("a snapshot"));
+        let spent = fetched[0].as_ref().expect("the first payment").input[0].previous_output;
+        let unspent = OutPoint::new(second, 0);
         assert_eq!(
-            txids,
-            HashSet::from([first, second]),
-            "the snapshot holds the node's mempool"
+            client
+                .mempool_spenders(&[unspent, spent])
+                .expect("the lookup is answered"),
+            [None, Some(first)],
+            "each entry answers its own outpoint, and nothing spends an output of the last payment"
+        );
+
+        let snapshot = wallet_mempool(
+            &client,
+            &MempoolQuery {
+                scripts: Vec::new(),
+                outpoints: vec![spent],
+            },
+            0,
+        )
+        .expect("a read");
+        assert_eq!(
+            snapshot.txids,
+            HashSet::from([first]),
+            "the read holds the spender of the outpoint it asked about and nothing else"
         );
     }
 
-    /// Reads `node` with batches of `batch` entries at most.
-    fn read_in_batches(node: &ScriptedMempool, batch: usize) -> HashSet<Txid> {
+    /// Reads `node` with lookups and fetches of `batch` entries at most.
+    fn read_in_batches(
+        node: &ScriptedMempool,
+        query: &MempoolQuery,
+        batch: usize,
+    ) -> Result<MempoolSnapshot, BitcoinCoreSyncError> {
         let batch = NonZeroUsize::new(batch).expect("a test batch is not empty");
-        unpack(fetch_mempool_in_batches(node, 0, batch).expect("read")).0
+        wallet_mempool_in_batches(node, query, 0, batch, batch)
     }
 
     #[test]
-    fn a_listing_is_fetched_in_batches_of_the_given_size() {
-        let txs: Vec<Transaction> = (1..=5).map(tx).collect();
-        let listing: Vec<Txid> = txs.iter().map(Transaction::compute_txid).collect();
-        let node = ScriptedMempool::new(vec![listing.clone()], &txs.iter().collect::<Vec<_>>());
-        let txids = read_in_batches(&node, 2);
+    fn a_spender_of_a_wallet_output_is_read() {
+        let wallet = script(1);
+        let spender = spend(&[coin(1)], &[&script(9)]);
+        let node = ScriptedMempool::holding(&[&spender]);
+        let (txids, txs) =
+            unpack(wallet_mempool(&node, &query(&wallet, &[coin(1), coin(2)]), 42).expect("read"));
         assert_eq!(
             txids,
-            listing.iter().copied().collect::<HashSet<_>>(),
-            "every listed transaction is in the snapshot"
+            ids(&[&spender]),
+            "the read names the transaction that spends the wallet's output"
         );
         assert_eq!(
-            node.batch_sizes(),
-            [2, 2, 1],
-            "the listing goes out in full batches and one remainder"
-        );
-        assert_eq!(
-            node.fetches(),
-            listing,
-            "the batches keep the listing order"
+            txs,
+            vec![(spender, 42)],
+            "the transaction carries the time of the read"
         );
     }
 
     #[test]
-    fn a_listing_of_full_batches_sends_no_empty_batch() {
-        let txs: Vec<Transaction> = (1..=4).map(tx).collect();
-        let listing: Vec<Txid> = txs.iter().map(Transaction::compute_txid).collect();
-        let node = ScriptedMempool::new(vec![listing], &txs.iter().collect::<Vec<_>>());
-        read_in_batches(&node, 2);
+    fn a_chain_of_unconfirmed_spends_is_followed_to_its_end() {
+        let wallet = script(1);
+        let first = spend(&[coin(1)], &[&script(9), &wallet]);
+        let second = spend(&[output(&first, 1)], &[&wallet]);
+        let node = ScriptedMempool::holding(&[&first, &second]);
+        let snapshot = wallet_mempool(&node, &query(&wallet, &[coin(1)]), 0).expect("read");
         assert_eq!(
-            node.batch_sizes(),
-            [2, 2],
-            "an exact multiple of the batch size sends no trailing empty batch"
-        );
-    }
-
-    /// A miss inside a batch does not stop the batches of that listing, and the next listing
-    /// fetches only the missed and the new transactions.
-    #[test]
-    fn a_miss_inside_a_batch_fetches_only_the_missed_and_new_entries() {
-        let (a, back, c, newcomer) = (tx(1), tx(2), tx(3), tx(4));
-        let node = ScriptedMempool {
-            gone_on_first_fetch: RefCell::new(HashSet::from([back.compute_txid()])),
-            ..ScriptedMempool::new(
-                vec![
-                    vec![a.compute_txid(), back.compute_txid(), c.compute_txid()],
-                    vec![
-                        a.compute_txid(),
-                        back.compute_txid(),
-                        c.compute_txid(),
-                        newcomer.compute_txid(),
-                    ],
-                ],
-                &[&a, &back, &c, &newcomer],
-            )
-        };
-        let txids = read_in_batches(&node, 2);
-        assert_eq!(
-            txids,
-            HashSet::from([
-                a.compute_txid(),
-                back.compute_txid(),
-                c.compute_txid(),
-                newcomer.compute_txid()
-            ]),
-            "the second listing completes the snapshot"
+            snapshot.txids,
+            ids(&[&first, &second]),
+            "the spender of an output that the first spender pays the wallet is read too"
         );
         assert_eq!(
-            node.batches.borrow().as_slice(),
+            node.lookups.borrow().as_slice(),
             [
-                vec![a.compute_txid(), back.compute_txid()],
-                vec![c.compute_txid()],
-                vec![back.compute_txid(), newcomer.compute_txid()],
+                vec![coin(1)],
+                vec![output(&first, 1)],
+                vec![output(&second, 0)]
             ],
-            "the miss finishes the listing, and the relist asks only for what is not fetched"
+            "each round asks only about the wallet outputs that the round before found"
         );
     }
 
+    /// A transfer spends an output of one wallet and pays the other, and the read follows what the
+    /// other wallet does with it.
     #[test]
-    fn a_relist_with_nothing_left_to_fetch_sends_no_batch() {
-        let (a, gone) = (tx(1), tx(2));
-        let node = ScriptedMempool::new(
-            vec![
-                vec![a.compute_txid(), gone.compute_txid()],
-                vec![a.compute_txid()],
-            ],
-            &[&a],
-        );
-        let txids = read_in_batches(&node, 2);
-        assert_eq!(
-            txids,
-            HashSet::from([a.compute_txid()]),
-            "the snapshot is the relist"
-        );
-        assert_eq!(
-            node.batch_sizes(),
-            [2],
-            "a relist whose every entry is fetched asks the node for nothing"
-        );
-    }
-
-    #[test]
-    fn a_batch_answered_short_fails_the_read() {
-        let (a, b) = (tx(1), tx(2));
-        let node = ScriptedMempool {
-            short_batch: true,
-            ..ScriptedMempool::new(vec![vec![a.compute_txid(), b.compute_txid()]], &[&a, &b])
+    fn a_payment_from_one_wallet_to_another_is_followed_across() {
+        let (general, reserved) = (script(1), script(2));
+        let transfer = spend(&[coin(1)], &[&reserved]);
+        let onward = spend(&[output(&transfer, 0)], &[&script(9)]);
+        let node = ScriptedMempool::holding(&[&transfer, &onward]);
+        let query = MempoolQuery {
+            scripts: vec![general, reserved],
+            outpoints: vec![coin(1)],
         };
-        let batch = NonZeroUsize::new(2).expect("non-zero");
+        let snapshot = wallet_mempool(&node, &query, 0).expect("read");
+        assert_eq!(
+            snapshot.txids,
+            ids(&[&transfer, &onward]),
+            "the read crosses from the wallet that pays into the wallet that is paid"
+        );
+    }
+
+    #[test]
+    fn a_payment_that_spends_no_wallet_output_is_not_read() {
+        let wallet = script(1);
+        let outside = spend(&[coin(7)], &[&wallet]);
+        let node = ScriptedMempool::holding(&[&outside]);
+        let snapshot = wallet_mempool(&node, &query(&wallet, &[coin(1)]), 0).expect("read");
+        assert!(
+            snapshot.txids.is_empty(),
+            "nothing leads from the wallet's outpoints to a payment from outside"
+        );
+        assert!(
+            node.fetches.borrow().is_empty(),
+            "a lookup that names no spender fetches nothing"
+        );
+    }
+
+    #[test]
+    fn a_spender_that_left_before_its_fetch_is_left_out() {
+        let wallet = script(1);
+        let left = spend(&[coin(1)], &[&wallet]);
+        let node = ScriptedMempool::playing(vec![vec![&left], vec![]]);
+        let snapshot = wallet_mempool(&node, &query(&wallet, &[coin(1)]), 0).expect("read");
+        assert!(
+            snapshot.txids.is_empty(),
+            "a transaction that the node no longer has is not live"
+        );
+        assert_eq!(
+            node.lookups.borrow().as_slice(),
+            [vec![coin(1)], vec![coin(1)]],
+            "the outpoint that named the lost spender is asked about again"
+        );
+    }
+
+    /// The lookup names a spender, and its replacement takes its place before the fetch. Without
+    /// the replacement the output that both spend reads unspent.
+    #[test]
+    fn a_replaced_spender_gives_way_to_its_replacement() {
+        let wallet = script(1);
+        let replaced = spend(&[coin(1)], &[&wallet]);
+        let replacement = spend(&[coin(1)], &[&wallet, &wallet]);
+        let node = ScriptedMempool::playing(vec![vec![&replaced], vec![&replacement]]);
+        let snapshot = wallet_mempool(&node, &query(&wallet, &[coin(1)]), 0).expect("read");
+        assert_eq!(
+            snapshot.txids,
+            ids(&[&replacement]),
+            "the second lookup of the outpoint brings in the replacement"
+        );
+        assert_eq!(
+            node.fetches.borrow().as_slice(),
+            [
+                vec![replaced.compute_txid()],
+                vec![replacement.compute_txid()]
+            ],
+            "the lost spender is fetched once"
+        );
+    }
+
+    #[test]
+    fn a_spender_of_several_outpoints_is_fetched_once() {
+        let wallet = script(1);
+        let first = spend(&[coin(1)], &[&wallet]);
+        let both = spend(&[coin(2), output(&first, 0)], &[&script(9)]);
+        let node = ScriptedMempool::holding(&[&first, &both]);
+        let snapshot =
+            wallet_mempool(&node, &query(&wallet, &[coin(1), coin(2)]), 0).expect("read");
+        assert_eq!(
+            snapshot.txids,
+            ids(&[&first, &both]),
+            "both spenders are read"
+        );
+        assert_eq!(
+            node.fetches.borrow().as_slice(),
+            [vec![first.compute_txid(), both.compute_txid()]],
+            "a later round that names a fetched transaction again does not fetch it again"
+        );
+    }
+
+    #[test]
+    fn a_query_without_outpoints_asks_the_node_for_nothing() {
+        let node = ScriptedMempool::holding(&[]);
+        let snapshot = wallet_mempool(&node, &query(&script(1), &[]), 0).expect("read");
+        assert!(snapshot.txids.is_empty(), "an empty wallet has no spenders");
+        assert!(
+            node.lookups.borrow().is_empty() && node.fetches.borrow().is_empty(),
+            "a wallet without outputs costs no request"
+        );
+    }
+
+    #[test]
+    fn a_round_goes_out_in_batches_of_the_given_size() {
+        let wallet = script(1);
+        let coins: Vec<OutPoint> = (1..=5).map(coin).collect();
+        let spenders: Vec<Transaction> = coins
+            .iter()
+            .map(|coin| spend(&[*coin], &[&script(9)]))
+            .collect();
+        let node = ScriptedMempool::holding(&spenders.iter().collect::<Vec<_>>());
+        let snapshot = read_in_batches(&node, &query(&wallet, &coins), 2).expect("read");
+        assert_eq!(
+            snapshot.txids,
+            ids(&spenders.iter().collect::<Vec<_>>()),
+            "every spender is read"
+        );
+        assert_eq!(
+            node.lookups
+                .borrow()
+                .iter()
+                .map(Vec::len)
+                .collect::<Vec<_>>(),
+            [2, 2, 1],
+            "the outpoints go out in full lookups and one remainder"
+        );
+        assert_eq!(
+            node.fetches
+                .borrow()
+                .iter()
+                .map(Vec::len)
+                .collect::<Vec<_>>(),
+            [2, 2, 1],
+            "the spenders go out in full fetches and one remainder"
+        );
+    }
+
+    #[test]
+    fn a_round_of_full_batches_sends_no_empty_batch() {
+        let wallet = script(1);
+        let coins: Vec<OutPoint> = (1..=4).map(coin).collect();
+        let spenders: Vec<Transaction> = coins
+            .iter()
+            .map(|coin| spend(&[*coin], &[&script(9)]))
+            .collect();
+        let node = ScriptedMempool::holding(&spenders.iter().collect::<Vec<_>>());
+        read_in_batches(&node, &query(&wallet, &coins), 2).expect("read");
+        assert_eq!(
+            node.lookups.borrow().len(),
+            2,
+            "an exact multiple of the batch size sends no trailing empty lookup"
+        );
+        assert_eq!(
+            node.fetches.borrow().len(),
+            2,
+            "an exact multiple of the batch size sends no trailing empty fetch"
+        );
+    }
+
+    #[test]
+    fn a_lookup_answered_short_fails_the_read() {
+        let node = ScriptedMempool {
+            short_lookup: true,
+            ..ScriptedMempool::holding(&[])
+        };
         assert!(
             matches!(
-                fetch_mempool_in_batches(&node, 0, batch),
+                wallet_mempool(&node, &query(&script(1), &[coin(1), coin(2)]), 0),
                 Err(BitcoinCoreSyncError::BatchShape {
                     asked: 2,
                     answered: 1
                 })
             ),
-            "a batch with a slot missing is not a snapshot"
+            "a lookup with an entry missing does not say which outpoint is unspent"
         );
     }
 
     #[test]
-    fn a_snapshot_holds_every_transaction_stamped_with_the_read_time() {
-        let (a, b) = (tx(1), tx(2));
-        let node = ScriptedMempool::new(vec![vec![a.compute_txid(), b.compute_txid()]], &[&a, &b]);
-        let (txids, txs) = unpack(fetch_mempool(&node, 42).expect("read"));
-        assert_eq!(
-            txids,
-            HashSet::from([a.compute_txid(), b.compute_txid()]),
-            "every listed transaction is in the snapshot"
+    fn a_fetch_answered_short_fails_the_read() {
+        let (a, b) = (
+            spend(&[coin(1)], &[&script(9)]),
+            spend(&[coin(2)], &[&script(9)]),
         );
-        assert_eq!(
-            txs,
-            vec![(a, 42), (b, 42)],
-            "each transaction carries the time of the read"
-        );
-    }
-
-    #[test]
-    fn a_transaction_gone_before_its_fetch_is_left_out() {
-        let (a, gone) = (tx(1), tx(2));
-        let node = ScriptedMempool::new(
-            vec![
-                vec![gone.compute_txid(), a.compute_txid()],
-                vec![a.compute_txid()],
-            ],
-            &[&a],
-        );
-        let (txids, txs) = unpack(fetch_mempool(&node, 0).expect("read"));
-        assert_eq!(
-            txids,
-            HashSet::from([a.compute_txid()]),
-            "the snapshot names only fetched transactions"
-        );
-        assert_eq!(txs.len(), 1, "the gone transaction is not applied");
-    }
-
-    /// A replaces-B race: the listing names A, B replaces A before A's fetch, and the listing
-    /// never named B. Without B the output that both spend reads unspent.
-    #[test]
-    fn a_transaction_gone_before_its_fetch_lists_the_mempool_again() {
-        let (other, replaced, replacement) = (tx(1), tx(2), tx(3));
-        let node = ScriptedMempool::new(
-            vec![
-                vec![other.compute_txid(), replaced.compute_txid()],
-                vec![other.compute_txid(), replacement.compute_txid()],
-            ],
-            &[&other, &replacement],
-        );
-        let (txids, _) = unpack(fetch_mempool(&node, 0).expect("read"));
-        assert_eq!(
-            txids,
-            HashSet::from([other.compute_txid(), replacement.compute_txid()]),
-            "the second listing brings in the replacement"
-        );
-        assert_eq!(
-            node.fetches(),
-            [
-                other.compute_txid(),
-                replaced.compute_txid(),
-                replacement.compute_txid()
-            ],
-            "the second listing fetches only what the first did not name"
-        );
-    }
-
-    /// A transaction fetched for one listing can leave before the next. The snapshot is the last
-    /// listing, so the outputs of the transaction that left do not read as spendable.
-    #[test]
-    fn the_snapshot_is_the_last_listing() {
-        let (kept, left, missed, newcomer) = (tx(1), tx(2), tx(3), tx(4));
-        let node = ScriptedMempool::new(
-            vec![
-                vec![
-                    kept.compute_txid(),
-                    left.compute_txid(),
-                    missed.compute_txid(),
-                ],
-                vec![kept.compute_txid(), newcomer.compute_txid()],
-            ],
-            &[&kept, &left, &newcomer],
-        );
-        let (txids, txs) = unpack(fetch_mempool(&node, 0).expect("read"));
-        let expected = HashSet::from([kept.compute_txid(), newcomer.compute_txid()]);
-        assert_eq!(
-            txids, expected,
-            "the snapshot names what the last listing names"
-        );
-        assert_eq!(
-            txs.iter()
-                .map(|(tx, _)| tx.compute_txid())
-                .collect::<HashSet<_>>(),
-            expected,
-            "the snapshot applies what the last listing names"
-        );
-    }
-
-    /// A fetch can miss a transaction that the mempool takes back before the next listing. That
-    /// listing names it again, and without it the output it spends reads unspent.
-    #[test]
-    fn a_missed_transaction_listed_again_is_fetched_again() {
-        let back = tx(1);
         let node = ScriptedMempool {
-            gone_on_first_fetch: RefCell::new(HashSet::from([back.compute_txid()])),
-            ..ScriptedMempool::new(vec![vec![back.compute_txid()]], &[&back])
+            short_fetch: true,
+            ..ScriptedMempool::holding(&[&a, &b])
         };
-        let (txids, _) = unpack(fetch_mempool(&node, 0).expect("read"));
-        assert_eq!(
-            txids,
-            HashSet::from([back.compute_txid()]),
-            "the second listing fetches the transaction again"
+        assert!(
+            matches!(
+                wallet_mempool(&node, &query(&script(1), &[coin(1), coin(2)]), 0),
+                Err(BitcoinCoreSyncError::BatchShape {
+                    asked: 2,
+                    answered: 1
+                })
+            ),
+            "a fetch with a slot missing does not say which transaction is gone"
         );
     }
 
     #[test]
-    fn a_mempool_that_keeps_losing_transactions_fails_the_read() {
-        let gone: Vec<Vec<Txid>> = (0..=MAX_MEMPOOL_LISTINGS)
-            .map(|tag| vec![tx(tag as u32).compute_txid()])
-            .collect();
-        let node = ScriptedMempool::new(gone, &[]);
+    fn a_failed_lookup_fails_the_read() {
+        let node = ScriptedMempool {
+            fail_lookup: true,
+            ..ScriptedMempool::holding(&[])
+        };
         assert!(
-            fetch_mempool(&node, 0).is_err(),
-            "a read that never settles fails instead of returning a partial snapshot"
+            wallet_mempool(&node, &query(&script(1), &[coin(1)]), 0).is_err(),
+            "an RPC failure is not an unspent outpoint"
         );
     }
 
     #[test]
     fn a_failed_fetch_fails_the_read() {
-        let a = tx(1);
+        let spender = spend(&[coin(1)], &[&script(9)]);
         let node = ScriptedMempool {
             fail_fetch: true,
-            ..ScriptedMempool::new(vec![vec![a.compute_txid()]], &[&a])
+            ..ScriptedMempool::holding(&[&spender])
         };
         assert!(
-            fetch_mempool(&node, 0).is_err(),
+            wallet_mempool(&node, &query(&script(1), &[coin(1)]), 0).is_err(),
             "an RPC failure is not a missing transaction"
         );
     }
 
     #[test]
+    fn spenders_that_keep_leaving_fail_the_read() {
+        let spender = spend(&[coin(1)], &[&script(9)]);
+        let node = ScriptedMempool::playing(
+            (0..MAX_MEMPOOL_ROUNDS)
+                .flat_map(|_| [vec![&spender], vec![]])
+                .chain([vec![&spender]])
+                .collect(),
+        );
+        assert!(
+            matches!(
+                wallet_mempool(&node, &query(&script(1), &[coin(1)]), 0),
+                Err(BitcoinCoreSyncError::MempoolUnsettled)
+            ),
+            "a read that never settles fails instead of reading the outpoint as unspent"
+        );
+    }
+
+    #[test]
     fn a_read_that_ends_at_the_tip_it_was_asked_for_stands() {
-        let a = tx(1);
+        let spender = spend(&[coin(1)], &[&script(9)]);
         let node = ScriptedMempool {
             tip: 7,
-            ..ScriptedMempool::new(vec![vec![a.compute_txid()]], &[&a])
+            ..ScriptedMempool::holding(&[&spender])
         };
-        let snapshot = mempool_at_tip(&node, block_hash(7), 0)
+        let snapshot = mempool_at_tip(&node, block_hash(7), &query(&script(1), &[coin(1)]), 0)
             .expect("read")
             .expect("the tip did not move");
         assert_eq!(
             snapshot.txids,
-            HashSet::from([a.compute_txid()]),
+            ids(&[&spender]),
             "the snapshot is the mempool at that tip"
         );
     }
 
     #[test]
     fn a_read_that_ends_at_another_tip_is_dropped() {
-        let a = tx(1);
+        let spender = spend(&[coin(1)], &[&script(9)]);
         let node = ScriptedMempool {
             tip: 8,
-            ..ScriptedMempool::new(vec![vec![a.compute_txid()]], &[&a])
+            ..ScriptedMempool::holding(&[&spender])
         };
         assert!(
-            mempool_at_tip(&node, block_hash(7), 0)
+            mempool_at_tip(&node, block_hash(7), &query(&script(1), &[coin(1)]), 0)
                 .expect("read")
                 .is_none(),
             "a mempool read across a block describes neither tip"
