@@ -126,8 +126,9 @@ impl DepositSM {
                 // Check for `>=` instead of just `>` to allow disabling cooperative payout by
                 // setting this param to zero. This will come into effect after a 1-block delay
                 // (when the next block is observed).
-                // The stored deadline was built from the stored timeout. Apply the current
-                // node setting when checking it, without changing the persisted deposit.
+                // The stored deadline was built as fulfillment height + stored timeout, then
+                // carried into later payout states. Apply the live timeout for this check
+                // without changing the persisted deposit.
                 let effective_deadline = cooperative_payment_deadline
                     .saturating_sub(stored_payout_timeout)
                     .saturating_add(live_payout_timeout);

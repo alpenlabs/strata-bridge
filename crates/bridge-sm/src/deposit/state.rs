@@ -158,7 +158,8 @@ pub enum DepositState {
         fulfillment_txid: Txid,
         /// The block height where the fulfillment transaction was confirmed.
         fulfillment_height: BitcoinBlockHeight,
-        /// The block height by which the cooperative payout is attempted.
+        /// Deadline computed with this deposit's stored timeout. Block processing applies the
+        /// node's live timeout without changing this value.
         cooperative_payout_deadline: BitcoinBlockHeight,
     },
     /// This state indicates that the descriptor of the operator for the cooperative payout has been
@@ -171,7 +172,8 @@ pub enum DepositState {
         /// The txid of the fulfillment transaction.
         // NOTE: (@Rajil1213) this field is required purely for monitoring/introspection purposes.
         fulfillment_txid: Txid,
-        /// The block height by which the partials for the cooperative payout must be collected.
+        /// Deadline computed with this deposit's stored timeout. Block processing applies the
+        /// node's live timeout without changing this value.
         cooperative_payment_deadline: BitcoinBlockHeight,
         /// The cooperative payout transaction.
         cooperative_payout_tx: CooperativePayoutTx,
@@ -191,7 +193,8 @@ pub enum DepositState {
         fulfillment_txid: Txid,
         /// The cooperative payout transaction.
         cooperative_payout_tx: CooperativePayoutTx,
-        /// The block height by which the partials for the cooperative payout must be collected.
+        /// Deadline computed with this deposit's stored timeout. Block processing applies the
+        /// node's live timeout without changing this value.
         cooperative_payment_deadline: BitcoinBlockHeight,
         /// The pubnonces, indexed by operator, required to sign the cooperative payout
         /// transaction.
