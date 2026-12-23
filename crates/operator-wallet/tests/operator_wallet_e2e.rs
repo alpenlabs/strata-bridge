@@ -1231,7 +1231,7 @@ async fn failed_commit_aborts_the_attempt_and_the_retry_leaves_no_gaps() {
     let backend = Backend::BitcoinCore(Arc::new(sync_rpc_client(&bitcoind)));
 
     backend
-        .sync_wallet(&mut wallet, &mut store, cadence)
+        .sync_blocks(&mut wallet, &mut store, cadence)
         .await
         .expect_err("injected persist failure must abort the attempt");
     assert_eq!(
@@ -1244,7 +1244,7 @@ async fn failed_commit_aborts_the_attempt_and_the_retry_leaves_no_gaps() {
     assert_eq!(persisted_tip, 25, "only the successful batch is durable");
 
     backend
-        .sync_wallet(&mut wallet, &mut store, cadence)
+        .sync_blocks(&mut wallet, &mut store, cadence)
         .await
         .expect("retry succeeds");
     assert!(
