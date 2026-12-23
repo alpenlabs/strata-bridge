@@ -154,6 +154,8 @@ pub struct OperatorWallet<P> {
     general: TrackedWallet<P>,
     general_signer: GeneralSigner,
     reserved: TrackedWallet<P>,
+    /// The node that feeds both wallets. Its mempool is read once for the two of them.
+    sync_backend: Backend,
     config: OperatorWalletConfig,
     leases: Arc<LeaseSet>,
     /// The outcome of the most recent attempt of [`Self::sync`].
@@ -194,7 +196,7 @@ impl<P: WalletStore> OperatorWallet<P> {
         let reserved = TrackedWallet::load_or_create(
             reserved_desc,
             &config,
-            sync_backend,
+            sync_backend.clone(),
             reserved_store,
             bootstrap_checkpoint,
         )
@@ -204,6 +206,7 @@ impl<P: WalletStore> OperatorWallet<P> {
             general,
             general_signer,
             reserved,
+            sync_backend,
             config,
             leases: Arc::new(LeaseSet::with_committed(initial_leases)),
             last_sync: None,
@@ -595,18 +598,10 @@ impl<P: WalletStore> OperatorWallet<P> {
     pub async fn sync(&mut self) -> Result<(), Error> {
         let mut attempt = 0u32;
         loop {
-            // Both wallets sync on every attempt, so one store failure does not stop the other
-            // wallet from advancing.
-            let general_result = self.general.sync().await.map_err(Error::GeneralSync);
-            let reserved_result = self.reserved.sync().await.map_err(Error::ReservedSync);
-            // Each failure is logged: the result below carries only the first.
-            for e in [&general_result, &reserved_result]
-                .into_iter()
-                .filter_map(|result| result.as_ref().err())
-            {
+            let result = self.sync_once().await;
+            if let Err(e) = &result {
                 error!(?e, attempt, "error syncing wallet");
             }
-            let result = general_result.and(reserved_result);
             self.last_sync = Some(LastSync {
                 succeeded: result.is_ok(),
                 at: Instant::now(),
@@ -640,6 +635,45 @@ impl<P: WalletStore> OperatorWallet<P> {
             .collect();
         self.leases.prune_spent(&spent);
         Ok(())
+    }
+
+    /// One attempt of [`Self::sync`]: the new blocks of each wallet, then one read of the node's
+    /// mempool for both.
+    ///
+    /// The read counts only for the tip that the node had before the wallets took their blocks. A
+    /// block that the node finds after that sends the attempt back for the block and for another
+    /// read.
+    async fn sync_once(&mut self) -> Result<(), Error> {
+        loop {
+            let tip = self
+                .sync_backend
+                .tip_hash()
+                .await
+                .map_err(Error::MempoolRead)?;
+            // Both wallets take their blocks on every attempt, so one store failure does not stop
+            // the other wallet from advancing.
+            let general_result = self.general.sync_blocks().await.map_err(Error::GeneralSync);
+            let reserved_result = self
+                .reserved
+                .sync_blocks()
+                .await
+                .map_err(Error::ReservedSync);
+            if let (Err(_), Err(e)) = (&general_result, &reserved_result) {
+                // The result below carries only the first failure.
+                error!(?e, "error syncing wallet");
+            }
+            general_result.and(reserved_result)?;
+            let snapshot = self
+                .sync_backend
+                .mempool_at(tip)
+                .await
+                .map_err(Error::MempoolRead)?;
+            if let Some(snapshot) = snapshot {
+                self.general.apply_mempool(&snapshot);
+                self.reserved.apply_mempool(&snapshot);
+                return Ok(());
+            }
+        }
     }
 
     /// Returns how many free general-wallet UTXOs a block holds. These are the candidates for a
