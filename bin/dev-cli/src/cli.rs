@@ -277,7 +277,9 @@ pub(crate) struct BridgeProofArgs {
     about = "Post an unstaking intent transaction",
     long_about = "Post an unstaking intent transaction, in a package with a CPFP child that the \
                   operator's general wallet funds.\n\n\
-                  Tests the package against the node's mempool before it is broadcast.\n\n\
+                  Prints the aggregate signatures of the unstaking intent and unstaking \
+                  transactions, to back up outside the bridge node, and tests the package against \
+                  the node's mempool before it is broadcast.\n\n\
                   An unstaking intent removes its operator from the operator set for good.",
     version
 )]
