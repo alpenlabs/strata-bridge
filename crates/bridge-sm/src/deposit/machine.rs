@@ -64,7 +64,8 @@ impl ProtocolProjection for DepositSM {
 }
 
 impl StateMachine for DepositSM {
-    type Config = ();
+    /// The node's current cooperative payout timeout, in blocks.
+    type Config = u64;
     type Duty = DepositDuty;
     type OutgoingSignal = DepositSignal;
     type Event = DepositEvent;
@@ -72,7 +73,7 @@ impl StateMachine for DepositSM {
 
     fn process_event(
         &mut self,
-        _cfg: Self::Config,
+        live_payout_timeout: Self::Config,
         event: Self::Event,
     ) -> Result<SMOutput<Self::Duty, Self::OutgoingSignal>, Self::Error> {
         let cfg = self.cfg.clone();
@@ -94,7 +95,7 @@ impl StateMachine for DepositSM {
                 self.process_assignment(cfg, assignment)
             }
             DepositEvent::FulfillmentConfirmed(fulfillment) => {
-                self.process_fulfillment(cfg, fulfillment)
+                self.process_fulfillment(cfg, live_payout_timeout, fulfillment)
             }
             DepositEvent::PayoutDescriptorReceived(descriptor) => {
                 let event = DepositEvent::PayoutDescriptorReceived(descriptor.clone());
@@ -128,7 +129,9 @@ impl StateMachine for DepositSM {
                 self.process_sweep_partial_received(sweep_partial)
                     .map_err(|err| soften_peer_event_error(event, err))
             }
-            DepositEvent::NewBlock(new_block) => self.process_new_block(new_block),
+            DepositEvent::NewBlock(new_block) => {
+                self.process_new_block(live_payout_timeout, new_block)
+            }
             DepositEvent::RetryTick(_) => self.process_retry_tick(cfg),
             DepositEvent::NagTick(_) => self.process_nag_tick(cfg),
             DepositEvent::NagReceived(event) => {

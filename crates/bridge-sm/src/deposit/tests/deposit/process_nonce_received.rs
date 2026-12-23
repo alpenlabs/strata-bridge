@@ -52,7 +52,7 @@ mod tests {
 
         for (operator_idx, nonce) in &pubnonces {
             seq.process(
-                (),
+                TEST_COOPERATIVE_PAYOUT_TIMEOUT,
                 DepositEvent::NonceReceived(NonceReceivedEvent {
                     nonce: nonce.clone(),
                     operator_idx: *operator_idx,
@@ -109,7 +109,7 @@ mod tests {
                 nonce,
                 operator_idx: signer.operator_idx(),
             });
-            seq.process((), event.clone());
+            seq.process(TEST_COOPERATIVE_PAYOUT_TIMEOUT, event.clone());
 
             // Process the same event again to simulate duplicate
             test_deposit_invalid_transition(DepositInvalidTransition {

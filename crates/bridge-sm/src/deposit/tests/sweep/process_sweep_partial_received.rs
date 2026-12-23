@@ -187,10 +187,10 @@ mod tests {
             operator_idx: TEST_ARBITRARY_OPERATOR_IDX,
         });
 
-        sequence.process((), event.clone());
+        sequence.process(TEST_COOPERATIVE_PAYOUT_TIMEOUT, event.clone());
         sequence.assert_no_errors();
         // Second submission from the same operator - should fail with Duplicate
-        sequence.process((), event);
+        sequence.process(TEST_COOPERATIVE_PAYOUT_TIMEOUT, event);
 
         let errors = sequence.all_errors();
         assert_eq!(

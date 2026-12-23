@@ -103,6 +103,7 @@ const BIP34_MIN_BLOCK_HEIGHT: u64 = 17;
 const TEST_ASSIGNMENT_DEADLINE_OFFSET: u64 = 15;
 /// Cooperative payout timelock (in blocks) used for tests.
 const TEST_COOPERATIVE_PAYOUT_TIMELOCK: u64 = 1008;
+const TEST_COOPERATIVE_PAYOUT_TIMEOUT: u64 = 144;
 
 // ===== Configuration Helpers =====
 
@@ -112,7 +113,7 @@ pub(super) fn test_deposit_sm_cfg() -> Arc<DepositSMCfg> {
 
     Arc::new(DepositSMCfg {
         network: Network::Regtest,
-        cooperative_payout_timeout_blocks: 144,
+        cooperative_payout_timeout_blocks: TEST_COOPERATIVE_PAYOUT_TIMEOUT,
         deposit_amount: TEST_DEPOSIT_AMOUNT,
         operator_fee: TEST_OPERATOR_FEE,
         magic_bytes,
@@ -357,7 +358,12 @@ pub(super) type DepositInvalidTransition = InvalidTransition<DepositState, Depos
 
 /// Test a valid DepositSM transition with pre-configured test helpers.
 pub(super) fn test_deposit_transition(transition: DepositTransition) {
-    test_transition::<DepositSM, _, _, _, _, _, _, _>(create_sm, get_state, (), transition);
+    test_transition::<DepositSM, _, _, _, _, _, _, _>(
+        create_sm,
+        get_state,
+        TEST_COOPERATIVE_PAYOUT_TIMEOUT,
+        transition,
+    );
 }
 
 /// Test a valid DepositSM transition with a custom configuration.
@@ -371,14 +377,18 @@ pub(super) fn test_deposit_transition_with_cfg(
             ..create_sm(state)
         },
         get_state,
-        (),
+        cfg.cooperative_payout_timeout_blocks(),
         transition,
     );
 }
 
 /// Test an invalid DepositSM transition with pre-configured test helpers.
 pub(super) fn test_deposit_invalid_transition(invalid: DepositInvalidTransition) {
-    test_invalid_transition::<DepositSM, _, _, _, _, _, _>(create_sm, (), invalid);
+    test_invalid_transition::<DepositSM, _, _, _, _, _, _>(
+        create_sm,
+        TEST_COOPERATIVE_PAYOUT_TIMEOUT,
+        invalid,
+    );
 }
 
 /// Configuration for testing handlers that don't mutate state.

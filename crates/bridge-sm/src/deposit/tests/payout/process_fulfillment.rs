@@ -6,15 +6,18 @@ mod tests {
     use bitcoin::{OutPoint, Txid, hashes::Hash};
     use strata_bridge_test_utils::prelude::generate_spending_tx;
 
-    use crate::deposit::{
-        duties::DepositDuty,
-        errors::DSMError,
-        events::{DepositEvent, FulfillmentConfirmedEvent},
-        state::DepositState,
-        tests::{
-            DepositTransition, test_deposit_sm_cfg_with_timeout, test_deposit_transition_with_cfg,
-            *,
+    use crate::{
+        deposit::{
+            duties::DepositDuty,
+            errors::DSMError,
+            events::{DepositEvent, FulfillmentConfirmedEvent},
+            state::DepositState,
+            tests::{
+                DepositTransition, test_deposit_sm_cfg_with_timeout,
+                test_deposit_transition_with_cfg, *,
+            },
         },
+        state_machine::StateMachine,
     };
 
     /// tests correct transition from Assigned to Fulfilled state when FulfillmentConfirmed event
@@ -240,5 +243,34 @@ mod tests {
                 expected_signals: vec![],
             },
         );
+    }
+
+    #[test]
+    fn test_live_zero_timeout_skips_duty_with_a_nonzero_stored_timeout() {
+        let fulfillment_tx = generate_spending_tx(OutPoint::default(), &[]);
+        let mut sm = create_sm(DepositState::Assigned {
+            last_block_height: INITIAL_BLOCK_HEIGHT,
+            assignee: TEST_POV_IDX,
+            deadline: LATER_BLOCK_HEIGHT,
+            recipient_desc: random_p2tr_desc(),
+        });
+
+        let output = sm
+            .process_event(
+                0,
+                DepositEvent::FulfillmentConfirmed(FulfillmentConfirmedEvent {
+                    fulfillment_transaction: fulfillment_tx,
+                    fulfillment_height: LATER_BLOCK_HEIGHT,
+                }),
+            )
+            .expect("fulfillment must be accepted");
+
+        assert!(output.duties.is_empty());
+        assert!(matches!(
+            sm.state(),
+            DepositState::Fulfilled { cooperative_payout_deadline, .. }
+                if *cooperative_payout_deadline
+                    == LATER_BLOCK_HEIGHT + TEST_COOPERATIVE_PAYOUT_TIMEOUT
+        ));
     }
 }

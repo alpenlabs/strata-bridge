@@ -123,10 +123,10 @@ mod tests {
             operator_idx: TEST_ARBITRARY_OPERATOR_IDX,
         });
 
-        sequence.process((), nonce_event.clone());
+        sequence.process(TEST_COOPERATIVE_PAYOUT_TIMEOUT, nonce_event.clone());
         sequence.assert_no_errors();
         // Second submission from the same operator - should fail with Duplicate
-        sequence.process((), nonce_event);
+        sequence.process(TEST_COOPERATIVE_PAYOUT_TIMEOUT, nonce_event);
 
         let errors = sequence.all_errors();
         assert_eq!(

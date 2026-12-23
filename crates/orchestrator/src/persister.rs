@@ -961,6 +961,29 @@ mod sm_config_tests {
     }
 
     #[tokio::test]
+    async fn recovered_deposits_keep_their_stored_config_when_the_live_timeout_changes() {
+        let (persister, db, guard) = persister().await;
+        let registry = test_populated_registry(1);
+        persist_all(&persister, &registry).await;
+        let original = registry.cfg().clone();
+
+        let mut deposit_cfg = (*with_changed_params(&original).deposit).clone();
+        deposit_cfg.cooperative_payout_timeout_blocks += 10;
+        let changed = SMConfig {
+            deposit: Arc::new(deposit_cfg.clone()),
+            ..original.clone()
+        };
+
+        let restored = persister.recover_registry(changed).await.unwrap();
+        assert_eq!(*restored.cfg().deposit, deposit_cfg);
+        assert_eq!(restored.get_deposit(&0), registry.get_deposit(&0));
+
+        drop(persister);
+        drop(db);
+        drop(guard);
+    }
+
+    #[tokio::test]
     async fn graph_duties_carry_their_graphs_config_after_a_params_change() {
         let (persister, db, guard) = persister().await;
         let registry = test_populated_registry(1);
