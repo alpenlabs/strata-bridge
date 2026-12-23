@@ -1,21 +1,27 @@
 use std::{env::home_dir, time::Duration};
 
 use anyhow::{bail, Context, Result};
-use bitcoin::hashes::{sha256, Hash};
+use bitcoin::{
+    hashes::{sha256, Hash},
+    key::TapTweak,
+};
 use bitcoincore_rpc::RpcApi;
 use bitcoind_async_client::{Auth, Client as AsyncClient};
 use secp256k1::{schnorr, XOnlyPublicKey, SECP256K1};
+use serde_json::json;
 use strata_bridge_common::params::Params;
 use strata_bridge_connectors::{prelude::UnstakingIntentWitness, Connector, ParentTx};
 use strata_bridge_key_deriv::{Musig2Keys, PreimageIkm, WalletKeys};
-use strata_bridge_primitives::{covenant::StakeKey, cpfp::ChildSpend};
+use strata_bridge_primitives::{
+    covenant::StakeKey, cpfp::ChildSpend, scripts::taproot::TaprootTweak,
+};
 use strata_bridge_rpc::traits::{
     StrataBridgeControlApiClient, StrataBridgeDaApiClient, StrataBridgeMonitoringApiClient,
 };
 use strata_bridge_tx_graph::{
     musig_functor::StakeFunctor,
     stake_graph::{StakeData, StakeGraph},
-    transactions::{prelude::UnstakingIntentTx, PresignedTx},
+    transactions::PresignedTx,
 };
 use tracing::info;
 
@@ -150,16 +156,35 @@ pub(crate) async fn handle_unstaking_intent(args: cli::UnstakingIntentArgs) -> R
     });
     let presigned = StakeFunctor::unpack(agg_sigs.signatures)
         .ok_or_else(|| anyhow::anyhow!("invalid aggregate signature count for stake graph"))?;
-    let n_of_n_signature = presigned.unstaking_intent[0];
-    verify_n_of_n_signature(
+    verify_n_of_n_signatures(
         &stake_graph.unstaking_intent,
-        &n_of_n_signature,
+        &presigned.unstaking_intent,
         &setup.n_of_n_pubkey,
-    )?;
+    )
+    .context("verifying the aggregate signature of the unstaking intent")?;
+    verify_n_of_n_signatures(
+        &stake_graph.unstaking,
+        &presigned.unstaking,
+        &setup.n_of_n_pubkey,
+    )
+    .context("verifying the aggregate signatures of the unstaking transaction")?;
     let witness = UnstakingIntentWitness {
-        n_of_n_signature,
+        n_of_n_signature: presigned.unstaking_intent[0],
         unstaking_preimage: preimage,
     };
+
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&json!({
+            "covenant": covenant,
+            "setup": setup,
+            "txids": {
+                "unstaking_intent": stake_graph.unstaking_intent.as_ref().compute_txid(),
+                "unstaking": stake_graph.unstaking.as_ref().compute_txid(),
+            },
+            "aggregate_signatures": presigned,
+        }))?
+    );
 
     let anchor_key = stake_graph.unstaking_intent.cpfp_connector().internal_key();
     if anchor_key != musig2_keys.pubkey() {
@@ -209,14 +234,24 @@ pub(crate) async fn handle_unstaking_intent(args: cli::UnstakingIntentArgs) -> R
     Ok(())
 }
 
-/// Fails unless `signature` is a signature of `intent` by `n_of_n_pubkey`.
-fn verify_n_of_n_signature(
-    intent: &UnstakingIntentTx,
-    signature: &schnorr::Signature,
+/// Fails unless each of `signatures` signs the input of `tx` at its index for `n_of_n_pubkey`.
+fn verify_n_of_n_signatures<const N_INPUTS: usize>(
+    tx: &impl PresignedTx<N_INPUTS>,
+    signatures: &[schnorr::Signature; N_INPUTS],
     n_of_n_pubkey: &XOnlyPublicKey,
 ) -> Result<()> {
-    let [signing_info] = intent.signing_info();
-    SECP256K1
-        .verify_schnorr(signature, &signing_info.sighash, n_of_n_pubkey)
-        .context("the aggregate signature does not sign the unstaking intent")
+    for (index, (info, signature)) in tx.signing_info().into_iter().zip(signatures).enumerate() {
+        let key = match info.tweak {
+            TaprootTweak::Script => *n_of_n_pubkey,
+            TaprootTweak::Key { tweak } => n_of_n_pubkey
+                .tap_tweak(SECP256K1, tweak)
+                .0
+                .to_x_only_public_key(),
+            TaprootTweak::Bip328Key { .. } => bail!("input {index} takes a BIP-328 key"),
+        };
+        SECP256K1
+            .verify_schnorr(signature, &info.sighash, &key)
+            .with_context(|| format!("the signature does not sign input {index}"))?;
+    }
+    Ok(())
 }
