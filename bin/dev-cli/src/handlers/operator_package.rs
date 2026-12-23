@@ -120,7 +120,7 @@ impl Package {
     }
 
     /// The transactions as a JSON array of hex strings, the parent first.
-    fn to_hex(&self) -> Value {
+    pub(crate) fn to_hex(&self) -> Value {
         json!(self.txs.each_ref().map(serialize_hex))
     }
 
