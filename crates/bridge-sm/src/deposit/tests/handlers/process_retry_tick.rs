@@ -5,11 +5,14 @@ mod tests {
 
     use musig2::AggNonce;
 
-    use crate::deposit::{
-        duties::DepositDuty,
-        events::{DepositEvent, RetryTickEvent},
-        state::{DepositState, SkipReason},
-        tests::*,
+    use crate::{
+        deposit::{
+            duties::DepositDuty,
+            events::{DepositEvent, RetryTickEvent},
+            state::{DepositState, SkipReason},
+            tests::*,
+        },
+        state_machine::StateMachine,
     };
 
     #[test]
@@ -172,6 +175,55 @@ mod tests {
                 expected_signals: vec![],
             },
         );
+    }
+
+    #[test]
+    fn test_retry_tick_uses_live_timeout_when_stored_timeout_differs() {
+        for (stored_timeout, live_timeout, request_nonces) in [(0, 10, true), (10, 0, false)] {
+            let state = DepositState::Fulfilled {
+                last_block_height: INITIAL_BLOCK_HEIGHT,
+                assignee: TEST_POV_IDX,
+                fulfillment_txid: generate_txid(),
+                fulfillment_height: INITIAL_BLOCK_HEIGHT,
+                cooperative_payout_deadline: INITIAL_BLOCK_HEIGHT + stored_timeout,
+            };
+            let mut sm = create_sm(state.clone());
+            sm.cfg = test_deposit_sm_cfg_with_timeout(stored_timeout);
+
+            let output = sm
+                .process_event(live_timeout, DepositEvent::RetryTick(RetryTickEvent))
+                .expect("retry tick must be accepted");
+
+            assert_eq!(sm.state(), &state);
+            assert_eq!(sm.cfg().cooperative_payout_timeout_blocks(), stored_timeout);
+            assert_eq!(
+                matches!(
+                    output.duties.as_slice(),
+                    [DepositDuty::RequestPayoutNonces { .. }]
+                ),
+                request_nonces
+            );
+        }
+    }
+
+    #[test]
+    fn test_live_zero_timeout_suppresses_payout_descriptor_retry() {
+        let state = DepositState::PayoutDescriptorReceived {
+            last_block_height: INITIAL_BLOCK_HEIGHT,
+            assignee: TEST_POV_IDX,
+            fulfillment_txid: generate_txid(),
+            cooperative_payout_tx: test_cooperative_payout_txn(random_p2tr_desc()),
+            cooperative_payment_deadline: LATER_BLOCK_HEIGHT,
+            payout_nonces: BTreeMap::new(),
+        };
+        let mut sm = create_sm(state.clone());
+
+        let output = sm
+            .process_event(0, DepositEvent::RetryTick(RetryTickEvent))
+            .expect("retry tick must be accepted");
+
+        assert_eq!(sm.state(), &state);
+        assert!(output.duties.is_empty());
     }
 
     #[test]

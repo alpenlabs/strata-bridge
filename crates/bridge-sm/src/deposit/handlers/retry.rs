@@ -10,7 +10,11 @@ use crate::deposit::{
 
 impl DepositSM {
     /// Emits retriable duties for the current state.
-    pub(crate) fn process_retry_tick(&self, cfg: Arc<DepositSMCfg>) -> DSMResult<DSMOutput> {
+    pub(crate) fn process_retry_tick(
+        &self,
+        cfg: Arc<DepositSMCfg>,
+        live_payout_timeout: u64,
+    ) -> DSMResult<DSMOutput> {
         let operator_table_cardinality = self.context().operator_table().cardinality();
         let duties = match self.state() {
             DepositState::DepositPartialsCollected {
@@ -38,7 +42,7 @@ impl DepositSM {
             DepositState::Fulfilled { assignee, .. }
                 if self.context().operator_table().pov_idx() == *assignee
                     // A zero timeout disables the cooperative payout path.
-                    && cfg.cooperative_payout_timeout_blocks() > 0 =>
+                    && live_payout_timeout > 0 =>
             {
                 vec![DepositDuty::RequestPayoutNonces {
                     deposit_idx: self.context().deposit_idx(),
@@ -54,7 +58,8 @@ impl DepositSM {
                 cooperative_payout_tx,
                 assignee,
                 ..
-            } if payout_nonces.len() != operator_table_cardinality
+            } if live_payout_timeout > 0
+                && payout_nonces.len() != operator_table_cardinality
                 && self.context().operator_table().pov_idx() == *assignee =>
             {
                 vec![DepositDuty::RequestPayoutNonces {
