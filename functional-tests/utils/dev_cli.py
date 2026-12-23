@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import tempfile
@@ -374,25 +375,19 @@ class DevCli:
         txid = res.splitlines()[-1].split("=")[-1].strip()
         return txid
 
-    def send_unstaking_intent(
+    def _unstaking_intent_args(
         self,
         operator_idx: int,
         bridge_node_url: str,
         seed: str,
         covenant: RpcCovenantId | None = None,
-    ):
-        """Post `operator_idx`'s unstaking intent for its stake in `covenant`, by default the
-        bridge node's current covenant.
-
-        Returns the unstaking intent txid.
-        """
+    ) -> list[str]:
         rpc_port = self.bitcoind_props["rpc_port"]  # fail fast if missing
-        wallet = self.bitcoind_props.get("walletname", "testwallet")
 
         args = [
             "unstaking-intent",
             "--btc-url",
-            f"http://127.0.0.1:{rpc_port}/wallet/{wallet}",
+            f"http://127.0.0.1:{rpc_port}",
             "--btc-user",
             self.bitcoind_props.get("rpc_user", "user"),
             "--btc-pass",
@@ -405,6 +400,8 @@ class DevCli:
             bridge_node_url,
             "--seed",
             seed,
+            "--wallet-dir",
+            self.temp_dir,
         ]
         if covenant is not None:
             args += [
@@ -413,11 +410,36 @@ class DevCli:
                 "--covenant-activation-height",
                 str(covenant.activation_height),
             ]
+        return args
 
+    def send_unstaking_intent(
+        self,
+        operator_idx: int,
+        bridge_node_url: str,
+        seed: str,
+        covenant: RpcCovenantId | None = None,
+    ):
+        """Post `operator_idx`'s unstaking intent for its stake in `covenant`, by default the
+        bridge node's current covenant.
+
+        Returns the unstaking intent txid.
+        """
+        args = self._unstaking_intent_args(operator_idx, bridge_node_url, seed, covenant)
         res = self._run_command(args)
         # HACK: (@Rajil1213) parse raw stdout to extract txid
         txid = res.splitlines()[-1].split("=")[-1].strip()
         return txid
+
+    def dry_run_unstaking_intent(self, operator_idx: int, bridge_node_url: str, seed: str) -> str:
+        """Test `operator_idx`'s unstaking intent package for its stake in the bridge node's
+        current covenant without posting it.
+
+        Returns the signed unstaking intent as hex.
+        """
+        args = self._unstaking_intent_args(operator_idx, bridge_node_url, seed)
+        # The last line is the `submitpackage` argument: the intent, then its CPFP child.
+        intent, _child = json.loads(self._run_command([*args, "--dry-run"]).splitlines()[-1])
+        return intent
 
     def _wallet_birthday_args(
         self,

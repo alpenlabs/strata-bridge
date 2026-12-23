@@ -24,6 +24,7 @@ class UnstakingExitTest(StrataTestBase):
     withdrawals keep working afterwards.
 
     Verifies that:
+    - a dry run checks the intent without posting it,
     - the remaining members agree on a ready successor covenant that keeps the covenant's
       activation height under a new aggregate key,
     - the exit survives a restart on params that still list the exited operator,
@@ -52,11 +53,22 @@ class UnstakingExitTest(StrataTestBase):
         )
         wait_until_asm_deposit(asm_rpc, bitcoin_rpc, pre_exit_deposit_idx)
 
+        exiting_node_url = bridge_rpc_url(bridge_nodes[EXITING_OPERATOR])
+        exiting_seed = operator_keys[EXITING_OPERATOR].SEED
+        checked_intent = bitcoin_rpc.proxy.decoderawtransaction(
+            dev_cli.dry_run_unstaking_intent(EXITING_OPERATOR, exiting_node_url, exiting_seed)
+        )
+        assert checked_intent["txid"] not in bitcoin_rpc.proxy.getrawmempool(), (
+            "a dry run must not post the unstaking intent"
+        )
+
         self.logger.info(f"Operator {EXITING_OPERATOR} unstakes")
-        dev_cli.send_unstaking_intent(
-            EXITING_OPERATOR,
-            bridge_rpc_url(bridge_nodes[EXITING_OPERATOR]),
-            operator_keys[EXITING_OPERATOR].SEED,
+        intent_txid = dev_cli.send_unstaking_intent(
+            EXITING_OPERATOR, exiting_node_url, exiting_seed
+        )
+        assert intent_txid == checked_intent["txid"], (
+            f"the dry run must check the intent that is posted: {checked_intent['txid']} "
+            f"is not {intent_txid}"
         )
         survivors = [idx for idx in members if idx != EXITING_OPERATOR]
         survivor_rpcs = [bridge_rpcs[idx] for idx in survivors]
