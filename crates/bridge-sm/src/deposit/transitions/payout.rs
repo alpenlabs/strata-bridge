@@ -145,6 +145,7 @@ impl DepositSM {
     pub(crate) fn process_fulfillment(
         &mut self,
         cfg: Arc<DepositSMCfg>,
+        live_payout_timeout: u64,
         fulfillment: FulfillmentConfirmedEvent,
     ) -> DSMResult<DSMOutput> {
         match self.state() {
@@ -192,7 +193,7 @@ impl DepositSM {
                 // 2. The cooperative payout timeout is non-zero (otherwise skip the cooperative
                 //    path)
                 let pov_operator_idx = self.context.operator_table().pov_idx();
-                if pov_operator_idx == assignee && timeout > 0 {
+                if pov_operator_idx == assignee && live_payout_timeout > 0 {
                     Ok(DSMOutput::with_duties(vec![
                         DepositDuty::RequestPayoutNonces {
                             deposit_idx: self.context.deposit_idx(),

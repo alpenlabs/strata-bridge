@@ -241,10 +241,10 @@ mod tests {
             operator_idx: TEST_NON_ASSIGNEE_IDX,
         });
 
-        sequence.process((), event.clone());
+        sequence.process(TEST_COOPERATIVE_PAYOUT_TIMEOUT, event.clone());
         sequence.assert_no_errors();
         // Second submission with same signature - should fail with Duplicate
-        sequence.process((), event);
+        sequence.process(TEST_COOPERATIVE_PAYOUT_TIMEOUT, event);
 
         let errors = sequence.all_errors();
         assert_eq!(
@@ -285,10 +285,10 @@ mod tests {
             operator_idx: TEST_NON_ASSIGNEE_IDX,
         });
 
-        sequence.process((), first_event);
+        sequence.process(TEST_COOPERATIVE_PAYOUT_TIMEOUT, first_event);
         sequence.assert_no_errors();
         // Second submission with different signature but same operator - should fail with Duplicate
-        sequence.process((), duplicate_event);
+        sequence.process(TEST_COOPERATIVE_PAYOUT_TIMEOUT, duplicate_event);
 
         let errors = sequence.all_errors();
         assert_eq!(
@@ -318,7 +318,7 @@ mod tests {
             partial_signature: partial_sig,
             operator_idx: u32::MAX,
         });
-        seq.process((), event.clone());
+        seq.process(TEST_COOPERATIVE_PAYOUT_TIMEOUT, event.clone());
 
         // Verify rejection with test_invalid_transition
         test_deposit_invalid_transition(DepositInvalidTransition {

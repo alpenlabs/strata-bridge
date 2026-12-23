@@ -10,8 +10,8 @@ use strata_bridge_test_utils::bitcoin::generate_txid;
 use strata_bridge_tx_graph::transactions::prelude::DepositData;
 
 use super::{
-    INITIAL_BLOCK_HEIGHT, N_TEST_OPERATORS, TEST_DEPOSIT_IDX, create_sm, test_deposit_sm_cfg,
-    test_deposit_txn,
+    INITIAL_BLOCK_HEIGHT, N_TEST_OPERATORS, TEST_COOPERATIVE_PAYOUT_TIMEOUT, TEST_DEPOSIT_IDX,
+    create_sm, test_deposit_sm_cfg, test_deposit_txn,
 };
 use crate::{
     deposit::{
@@ -31,7 +31,7 @@ use crate::{
 /// Applies this node's participation decision through the state machine.
 fn decide(sm: &mut DepositSM, participate: bool) -> Result<(), DSMError> {
     sm.process_event(
-        (),
+        TEST_COOPERATIVE_PAYOUT_TIMEOUT,
         DepositEvent::ParticipationDecided(ParticipationDecidedEvent { participate }),
     )
     .map(|_| ())
@@ -54,7 +54,9 @@ fn registered_is_durable_tracks_blocks_and_emits_no_retry_duties() {
             block_height: INITIAL_BLOCK_HEIGHT + 1,
         }),
     ] {
-        let output = sm.process_event((), event).unwrap();
+        let output = sm
+            .process_event(TEST_COOPERATIVE_PAYOUT_TIMEOUT, event)
+            .unwrap();
         assert!(output.duties.is_empty());
         assert!(output.signals.is_empty());
     }
@@ -64,7 +66,7 @@ fn registered_is_durable_tracks_blocks_and_emits_no_retry_duties() {
     let context = recovered.context().clone();
     let output = recovered
         .process_event(
-            (),
+            TEST_COOPERATIVE_PAYOUT_TIMEOUT,
             DepositEvent::ParticipationDecided(ParticipationDecidedEvent { participate: true }),
         )
         .unwrap();
@@ -102,7 +104,9 @@ fn events_that_advance_the_deposit_are_rejected_while_registered() {
     ] {
         let mut sm = registered();
         let before = sm.state().clone();
-        let err = sm.process_event((), event).unwrap_err();
+        let err = sm
+            .process_event(TEST_COOPERATIVE_PAYOUT_TIMEOUT, event)
+            .unwrap_err();
         assert!(matches!(err, DSMError::Rejected { .. }), "{err:?}");
         assert_eq!(sm.state(), &before);
     }
@@ -117,7 +121,9 @@ fn takeback_and_safe_harbour_abort_cannot_be_revived_by_a_late_decision() {
         DepositEvent::SafeHarbourAbort(SafeHarbourAbortEvent),
     ] {
         let mut sm = registered();
-        let output = sm.process_event((), event).unwrap();
+        let output = sm
+            .process_event(TEST_COOPERATIVE_PAYOUT_TIMEOUT, event)
+            .unwrap();
         assert!(output.duties.is_empty());
         assert!(
             matches!(
@@ -142,7 +148,7 @@ fn declining_skips_for_failed_screening_and_cannot_be_reopened() {
     let context = sm.context().clone();
     let output = sm
         .process_event(
-            (),
+            TEST_COOPERATIVE_PAYOUT_TIMEOUT,
             DepositEvent::ParticipationDecided(ParticipationDecidedEvent { participate: false }),
         )
         .unwrap();
@@ -310,7 +316,9 @@ fn signing_payout_sweep_and_nag_events_are_rejected_while_registered() {
     ] {
         let mut sm = registered();
         let before = sm.state().clone();
-        let err = sm.process_event((), event.clone()).unwrap_err();
+        let err = sm
+            .process_event(TEST_COOPERATIVE_PAYOUT_TIMEOUT, event.clone())
+            .unwrap_err();
         assert!(matches!(err, DSMError::Rejected { .. }), "{event}: {err:?}");
         assert_eq!(sm.state(), &before, "{event}");
     }
@@ -337,7 +345,9 @@ fn peer_and_withdrawal_events_are_rejected_while_registered() {
     ] {
         let mut sm = registered();
         let before = sm.state().clone();
-        let err = sm.process_event((), event).unwrap_err();
+        let err = sm
+            .process_event(TEST_COOPERATIVE_PAYOUT_TIMEOUT, event)
+            .unwrap_err();
         assert!(matches!(err, DSMError::Rejected { .. }), "{err:?}");
         assert_eq!(sm.state(), &before);
     }

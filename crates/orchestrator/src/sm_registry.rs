@@ -47,7 +47,7 @@ use crate::{
 /// Configuration given to newly created state machines.
 #[derive(Debug, Clone)]
 pub struct SMConfig {
-    /// Configuration for new deposit state machines.
+    /// Configuration for new deposit state machines and the live cooperative payout timeout.
     pub deposit: Arc<DepositSMCfg>,
     /// Configuration for new graph state machines.
     pub graph: Arc<GraphSMCfg>,
@@ -640,6 +640,7 @@ impl SMRegistry {
         event: SMEvent,
     ) -> Result<ProcessOutcome, ProcessError> {
         let cross_sm_context = self.resolve_cross_sm_context(id);
+        let live_payout_timeout = self.cfg.deposit.cooperative_payout_timeout_blocks();
 
         match (id, event) {
             (SMId::OperatorSet, SMEvent::OperatorSet(event)) => {
@@ -667,11 +668,11 @@ impl SMRegistry {
                     .get_mut(idx)
                     .ok_or(ProcessError::SMNotFound(*id))?;
                 let event = SMEvent::Deposit(deposit_event.clone());
-                sm.process_event((), *deposit_event)
+                sm.process_event(live_payout_timeout, *deposit_event)
                     .map(|out| {
                         let mut out = out;
                         out.duties
-                            .extend(sm.run_post_stf_hook(&(), &cross_sm_context));
+                            .extend(sm.run_post_stf_hook(&live_payout_timeout, &cross_sm_context));
                         // Anyone holding the POV's unstaking preimage can burn the claim that
                         // would reimburse a fulfillment.
                         if cross_sm_context.unstaking_preimage().is_some() {
@@ -969,6 +970,45 @@ mod tests {
     // ===== Basic CRUD tests =====
 
     #[test]
+    fn deposit_events_use_the_live_payout_timeout_without_changing_stored_config() {
+        let original = test_populated_registry(1);
+        let mut deposit = original.get_deposit(&0).unwrap().clone();
+        let stored_timeout = deposit.cfg().cooperative_payout_timeout_blocks();
+        let stored_cfg = deposit.cfg().clone();
+        let fulfillment_height = INITIAL_BLOCK_HEIGHT;
+        deposit.state = DepositState::Fulfilled {
+            last_block_height: fulfillment_height,
+            assignee: TEST_POV_IDX,
+            fulfillment_txid: generate_txid(),
+            fulfillment_height,
+            cooperative_payout_deadline: fulfillment_height + stored_timeout,
+        };
+
+        for live_timeout in [stored_timeout - 10, stored_timeout + 10, 0] {
+            let mut cfg = original.cfg().clone();
+            Arc::make_mut(&mut cfg.deposit).cooperative_payout_timeout_blocks = live_timeout;
+            let mut registry = SMRegistry::new(cfg);
+            registry.insert_deposit(0, deposit.clone()).unwrap();
+
+            let block_height = fulfillment_height + live_timeout.max(1);
+            let outcome = registry
+                .process_event(
+                    &SMId::Deposit(0),
+                    DepositEvent::NewBlock(DepositNewBlock { block_height }).into(),
+                )
+                .unwrap();
+
+            assert!(matches!(outcome, ProcessOutcome::Applied(_)));
+            let recovered = registry.get_deposit(&0).unwrap();
+            assert_eq!(recovered.cfg(), &stored_cfg);
+            assert!(matches!(
+                recovered.state(),
+                DepositState::CooperativePathFailed { .. }
+            ));
+        }
+    }
+
+    #[test]
     fn fulfillment_assignment_and_retry_keep_the_deposits_fee_and_magic_bytes() {
         use strata_bridge_sm::{
             deposit::{
@@ -1033,7 +1073,11 @@ mod tests {
             .into_unsigned_tx();
             let sm = registry.get_deposit(&0).unwrap();
             assert!(matches!(
-                sm.classify_tx(&(), &tx, INITIAL_BLOCK_HEIGHT + 1),
+                sm.classify_tx(
+                    &stored.cooperative_payout_timeout_blocks(),
+                    &tx,
+                    INITIAL_BLOCK_HEIGHT + 1
+                ),
                 Some(DepositEvent::FulfillmentConfirmed(_))
             ));
             // Either startup value would make this fulfillment unrecognizable.

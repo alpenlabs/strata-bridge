@@ -14,13 +14,18 @@ use crate::{
 impl DepositSM {
     /// Processes information about new blocks and applies any updates related to block height
     /// timeouts
-    pub(crate) fn process_new_block(&mut self, new_block: NewBlockEvent) -> DSMResult<DSMOutput> {
+    pub(crate) fn process_new_block(
+        &mut self,
+        live_payout_timeout: u64,
+        new_block: NewBlockEvent,
+    ) -> DSMResult<DSMOutput> {
         let last_processed_block_height = self.state().last_processed_block_height();
         if last_processed_block_height.is_some_and(|height| *height >= new_block.block_height) {
             return Err(DSMError::duplicate(self.state().clone(), new_block.into()));
         }
 
         let operator_idxs = self.context().operator_table().operator_idxs();
+        let stored_payout_timeout = self.cfg.cooperative_payout_timeout_blocks();
         match self.state_mut() {
             DepositState::Registered {
                 last_block_height, ..
@@ -121,8 +126,12 @@ impl DepositSM {
                 // Check for `>=` instead of just `>` to allow disabling cooperative payout by
                 // setting this param to zero. This will come into effect after a 1-block delay
                 // (when the next block is observed).
-                let has_cooperative_payout_timed_out =
-                    new_block.block_height >= *cooperative_payment_deadline;
+                // The stored deadline was built from the stored timeout. Apply the current
+                // node setting when checking it, without changing the persisted deposit.
+                let effective_deadline = cooperative_payment_deadline
+                    .saturating_sub(stored_payout_timeout)
+                    .saturating_add(live_payout_timeout);
+                let has_cooperative_payout_timed_out = new_block.block_height >= effective_deadline;
 
                 if has_cooperative_payout_timed_out {
                     // Transition to CooperativePathFailed state

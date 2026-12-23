@@ -84,6 +84,8 @@ pub(crate) struct Config {
     /// If set to `0`, the bridge will not wait and will immediately start with the unilateral
     /// reimbursement process. The node will also not accept any requests for cooperative payouts
     /// from its peers in this case.
+    ///
+    /// A changed value applies after a restart to every deposit, pending payouts included.
     pub cooperative_payout_timeout: u16,
 
     /// Blocks the graph owner waits after the contest confirms before anchoring the bridge proof.

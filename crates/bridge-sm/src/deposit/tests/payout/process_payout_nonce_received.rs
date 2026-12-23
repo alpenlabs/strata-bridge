@@ -260,10 +260,10 @@ mod tests {
             operator_idx: TEST_ARBITRARY_OPERATOR_IDX,
         });
 
-        sequence.process((), nonce_event.clone());
+        sequence.process(TEST_COOPERATIVE_PAYOUT_TIMEOUT, nonce_event.clone());
         sequence.assert_no_errors();
         // Second submission with same nonce - should fail with Duplicate
-        sequence.process((), nonce_event);
+        sequence.process(TEST_COOPERATIVE_PAYOUT_TIMEOUT, nonce_event);
 
         let errors = sequence.all_errors();
         assert_eq!(
@@ -309,10 +309,10 @@ mod tests {
             operator_idx: TEST_POV_IDX,
         });
 
-        sequence.process((), first_event);
+        sequence.process(TEST_COOPERATIVE_PAYOUT_TIMEOUT, first_event);
         sequence.assert_no_errors();
         // Second submission with different nonce but same operator - should fail with Duplicate
-        sequence.process((), duplicate_event);
+        sequence.process(TEST_COOPERATIVE_PAYOUT_TIMEOUT, duplicate_event);
 
         let errors = sequence.all_errors();
         assert_eq!(
@@ -352,7 +352,7 @@ mod tests {
             payout_nonce: nonce,
             operator_idx: u32::MAX,
         });
-        seq.process((), event.clone());
+        seq.process(TEST_COOPERATIVE_PAYOUT_TIMEOUT, event.clone());
 
         // Verify rejection with test_invalid_transition
         test_deposit_invalid_transition(DepositInvalidTransition {

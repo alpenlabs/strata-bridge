@@ -35,7 +35,7 @@ mod tests {
             FULFILLMENT_HEIGHT + test_deposit_sm_cfg().cooperative_payout_timeout_blocks();
         for height in (FULFILLMENT_HEIGHT + 1)..=timeout_height {
             seq.process(
-                (),
+                TEST_COOPERATIVE_PAYOUT_TIMEOUT,
                 DepositEvent::NewBlock(NewBlockEvent {
                     block_height: height,
                 }),
@@ -71,15 +71,18 @@ mod tests {
         let mut seq = EventSequence::new(create_sm(initial_state), get_state);
 
         for partial in partials {
-            seq.process((), partial);
+            seq.process(TEST_COOPERATIVE_PAYOUT_TIMEOUT, partial);
         }
         seq.process(
-            (),
+            TEST_COOPERATIVE_PAYOUT_TIMEOUT,
             DepositEvent::NewBlock(NewBlockEvent {
                 block_height: LATER_BLOCK_HEIGHT,
             }),
         );
-        seq.process((), DepositEvent::RetryTick(RetryTickEvent));
+        seq.process(
+            TEST_COOPERATIVE_PAYOUT_TIMEOUT,
+            DepositEvent::RetryTick(RetryTickEvent),
+        );
 
         seq.assert_no_errors();
         assert!(matches!(
@@ -103,15 +106,18 @@ mod tests {
         let [first_partial, last_partial] = partials.try_into().expect("two non-assignees");
         let mut seq = EventSequence::new(create_sm(initial_state), get_state);
 
-        seq.process((), first_partial);
+        seq.process(TEST_COOPERATIVE_PAYOUT_TIMEOUT, first_partial);
         seq.process(
-            (),
+            TEST_COOPERATIVE_PAYOUT_TIMEOUT,
             DepositEvent::NewBlock(NewBlockEvent {
                 block_height: LATER_BLOCK_HEIGHT,
             }),
         );
-        seq.process((), last_partial);
-        seq.process((), DepositEvent::RetryTick(RetryTickEvent));
+        seq.process(TEST_COOPERATIVE_PAYOUT_TIMEOUT, last_partial);
+        seq.process(
+            TEST_COOPERATIVE_PAYOUT_TIMEOUT,
+            DepositEvent::RetryTick(RetryTickEvent),
+        );
 
         assert!(matches!(
             seq.state(),

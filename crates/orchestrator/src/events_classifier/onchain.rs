@@ -433,8 +433,12 @@ fn classify_deposit_graph_tx(
     registry
         .deposits()
         .filter_map(|(&deposit_idx, sm)| {
-            sm.classify_tx(&(), tx, height)
-                .map(|ev| (SMId::Deposit(deposit_idx), ev.into()))
+            sm.classify_tx(
+                &registry.cfg().deposit.cooperative_payout_timeout_blocks(),
+                tx,
+                height,
+            )
+            .map(|ev| (SMId::Deposit(deposit_idx), ev.into()))
         })
         .chain(registry.graphs().filter_map(|(&graph_idx, sm)| {
             sm.classify_tx(&(), tx, height)

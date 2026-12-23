@@ -14,6 +14,10 @@ mod tests {
         testing::fixtures::*,
     };
 
+    fn default_timeout() -> u64 {
+        test_deposit_sm_cfg().cooperative_payout_timeout_blocks()
+    }
+
     fn payout_nonces_collected_state(signers: &[OperatorIdx]) -> DepositState {
         DepositState::PayoutNoncesCollected {
             last_block_height: INITIAL_BLOCK_HEIGHT,
@@ -39,7 +43,7 @@ mod tests {
         let block_height = LATER_BLOCK_HEIGHT;
 
         let mut sm = create_sm(state);
-        let result = sm.process_new_block(NewBlockEvent { block_height });
+        let result = sm.process_new_block(default_timeout(), NewBlockEvent { block_height });
 
         assert!(result.is_ok());
         assert_eq!(
@@ -67,7 +71,7 @@ mod tests {
             FULFILLMENT_HEIGHT + test_deposit_sm_cfg().cooperative_payout_timeout_blocks();
 
         let mut sm = create_sm(state);
-        let result = sm.process_new_block(NewBlockEvent { block_height });
+        let result = sm.process_new_block(default_timeout(), NewBlockEvent { block_height });
 
         assert!(result.is_ok(), "Expected Ok result, got {:?}", result);
         assert_eq!(
@@ -94,9 +98,12 @@ mod tests {
         for signers in [&[0][..], &[0, TEST_ASSIGNEE]] {
             let mut sm = create_sm(payout_nonces_collected_state(signers));
             let output = sm
-                .process_new_block(NewBlockEvent {
-                    block_height: LATER_BLOCK_HEIGHT,
-                })
+                .process_new_block(
+                    default_timeout(),
+                    NewBlockEvent {
+                        block_height: LATER_BLOCK_HEIGHT,
+                    },
+                )
                 .expect("new block must be accepted");
 
             assert!(matches!(
@@ -121,7 +128,7 @@ mod tests {
         let mut sm = create_sm(payout_nonces_collected_state(&[0, 1]));
         let block_height = LATER_BLOCK_HEIGHT + 1;
         let output = sm
-            .process_new_block(NewBlockEvent { block_height })
+            .process_new_block(default_timeout(), NewBlockEvent { block_height })
             .expect("new block must be accepted");
 
         assert!(matches!(
@@ -148,9 +155,12 @@ mod tests {
         };
 
         let mut sm = create_sm(state);
-        let result = sm.process_new_block(NewBlockEvent {
-            block_height: block_height_after_deadline,
-        });
+        let result = sm.process_new_block(
+            default_timeout(),
+            NewBlockEvent {
+                block_height: block_height_after_deadline,
+            },
+        );
 
         assert!(result.is_ok(), "Expected Ok result, got {:?}", result);
         assert_eq!(
@@ -174,9 +184,12 @@ mod tests {
         };
 
         let mut sm = create_sm(state);
-        let result = sm.process_new_block(NewBlockEvent {
-            block_height: deadline,
-        });
+        let result = sm.process_new_block(
+            default_timeout(),
+            NewBlockEvent {
+                block_height: deadline,
+            },
+        );
 
         assert!(result.is_ok(), "Expected Ok result, got {:?}", result);
         assert_eq!(
@@ -202,9 +215,12 @@ mod tests {
         };
 
         let mut sm = create_sm(state);
-        let result = sm.process_new_block(NewBlockEvent {
-            block_height: block_height_before_deadline,
-        });
+        let result = sm.process_new_block(
+            default_timeout(),
+            NewBlockEvent {
+                block_height: block_height_before_deadline,
+            },
+        );
 
         assert!(result.is_ok(), "Expected Ok result, got {:?}", result);
         assert_eq!(
@@ -231,7 +247,7 @@ mod tests {
             DepositState::Skipped(SkipReason::CapReached),
         ] {
             let mut sm = create_sm(terminal_state.clone());
-            let result = sm.process_new_block(NewBlockEvent { block_height });
+            let result = sm.process_new_block(default_timeout(), NewBlockEvent { block_height });
 
             assert!(
                 matches!(result, Err(DSMError::Rejected { .. })),
@@ -239,5 +255,115 @@ mod tests {
                 terminal_state
             );
         }
+    }
+
+    fn fulfilled_state(fulfillment_height: u64) -> DepositState {
+        DepositState::Fulfilled {
+            last_block_height: fulfillment_height,
+            assignee: TEST_ASSIGNEE,
+            fulfillment_txid: generate_txid(),
+            fulfillment_height,
+            cooperative_payout_deadline: fulfillment_height
+                + test_deposit_sm_cfg().cooperative_payout_timeout_blocks(),
+        }
+    }
+
+    #[test]
+    fn test_live_timeout_changes_when_pending_payout_expires_without_rewriting_it() {
+        const FULFILLMENT_HEIGHT: u64 = INITIAL_BLOCK_HEIGHT;
+        let old_timeout = default_timeout();
+
+        for new_timeout in [old_timeout - 100, old_timeout, old_timeout + 100] {
+            let mut sm = create_sm(fulfilled_state(FULFILLMENT_HEIGHT));
+            let stored_state = sm.state().clone();
+            let block_height = FULFILLMENT_HEIGHT + new_timeout;
+            let output = sm
+                .process_new_block(new_timeout, NewBlockEvent { block_height })
+                .expect("new block must be accepted");
+
+            assert_eq!(sm.cfg(), &test_deposit_sm_cfg());
+            assert!(matches!(
+                sm.state(),
+                DepositState::CooperativePathFailed { .. }
+            ));
+            assert!(matches!(
+                output.signals.as_slice(),
+                [DepositSignal::ToGraph(
+                    DepositToGraph::CooperativePayoutFailed { .. }
+                )]
+            ));
+            assert!(matches!(
+                stored_state,
+                DepositState::Fulfilled { cooperative_payout_deadline, .. }
+                    if cooperative_payout_deadline == FULFILLMENT_HEIGHT + old_timeout
+            ));
+        }
+
+        let mut sm = create_sm(payout_nonces_collected_state(&[0]));
+        let output = sm
+            .process_new_block(
+                old_timeout + 100,
+                NewBlockEvent {
+                    block_height: LATER_BLOCK_HEIGHT + 99,
+                },
+            )
+            .expect("new block must be accepted");
+        assert!(output.signals.is_empty());
+        assert!(matches!(
+            sm.state(),
+            DepositState::PayoutNoncesCollected { cooperative_payment_deadline, .. }
+                if *cooperative_payment_deadline == LATER_BLOCK_HEIGHT
+        ));
+        sm.process_new_block(
+            old_timeout + 100,
+            NewBlockEvent {
+                block_height: LATER_BLOCK_HEIGHT + 100,
+            },
+        )
+        .expect("new block must be accepted");
+        assert!(matches!(
+            sm.state(),
+            DepositState::CooperativePathFailed { .. }
+        ));
+    }
+
+    #[test]
+    fn test_zero_timeout_fails_pending_cooperative_payout_on_next_block() {
+        const FULFILLMENT_HEIGHT: u64 = INITIAL_BLOCK_HEIGHT;
+        let mut sm = create_sm(fulfilled_state(FULFILLMENT_HEIGHT));
+        let block_height = FULFILLMENT_HEIGHT + 1;
+        let output = sm
+            .process_new_block(0, NewBlockEvent { block_height })
+            .expect("new block must be accepted");
+
+        assert!(matches!(
+            sm.state(),
+            DepositState::CooperativePathFailed { last_block_height, .. }
+                if *last_block_height == block_height
+        ));
+        assert!(matches!(
+            output.signals.as_slice(),
+            [DepositSignal::ToGraph(
+                DepositToGraph::CooperativePayoutFailed { .. }
+            )]
+        ));
+    }
+
+    #[test]
+    fn test_zero_timeout_keeps_cooperative_path_with_all_payout_partials() {
+        let mut sm = create_sm(payout_nonces_collected_state(&[0, 1]));
+
+        sm.process_new_block(
+            0,
+            NewBlockEvent {
+                block_height: LATER_BLOCK_HEIGHT + 1,
+            },
+        )
+        .expect("new block must be accepted");
+
+        assert!(matches!(
+            sm.state(),
+            DepositState::PayoutNoncesCollected { .. }
+        ));
     }
 }
