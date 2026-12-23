@@ -168,41 +168,26 @@ impl<P: WalletStore> TrackedWallet<P> {
         })
     }
 
-    /// Syncs against the node: takes its new blocks, persists the staged chain state, and then
-    /// takes its mempool.
-    ///
-    /// The mempool applies last, against the tip it was read at. A block that the node finds
-    /// during the read sends the sync back for that block and for another read.
-    pub(crate) async fn sync(&mut self) -> Result<(), SyncError> {
-        let snapshot = loop {
-            let tip = self.backend.tip_hash().await?;
-            self.sync_blocks().await?;
-            if let Some(snapshot) = self.backend.mempool_at(tip).await? {
-                break snapshot;
-            }
-        };
-        self.apply_mempool(snapshot);
-        Ok(())
-    }
-
     /// Takes the node's new blocks and persists the staged chain state. See
     /// [`Backend::sync_blocks`]. The mempool view counts as unfinished until
     /// [`Self::apply_mempool`] follows.
-    async fn sync_blocks(&mut self) -> Result<(), SyncError> {
+    pub(crate) async fn sync_blocks(&mut self) -> Result<(), SyncError> {
         self.mempool.synced = false;
         self.backend
             .sync_blocks(&mut self.wallet, &mut self.store, self.persist_every_blocks)
             .await
     }
 
-    /// Takes `snapshot` as the view of the node's mempool, which finishes a sync.
+    /// Takes `snapshot` as the view of the node's mempool, which finishes a sync. The snapshot
+    /// must be of the tip that [`Self::sync_blocks`] left this wallet at.
     ///
     /// The transactions go into memory only, and everything they stage is dropped: a persisted
     /// unconfirmed transaction could never be evicted, and the stream of them is unbounded.
-    fn apply_mempool(&mut self, snapshot: MempoolSnapshot) {
-        self.wallet.apply_unconfirmed_txs(snapshot.txs);
+    pub(crate) fn apply_mempool(&mut self, snapshot: &MempoolSnapshot) {
+        self.wallet
+            .apply_unconfirmed_txs(snapshot.txs.iter().cloned());
         let _ = self.wallet.take_staged();
-        self.mempool.txids = snapshot.txids;
+        self.mempool.txids.clone_from(&snapshot.txids);
         self.mempool.synced = true;
         self.mempool.ever_synced = true;
     }
@@ -907,6 +892,18 @@ mod tests {
         tx
     }
 
+    /// Syncs `wallet` alone against its node, as the operator wallet syncs its two wallets.
+    async fn sync(wallet: &mut TrackedWallet<MemoryStore>) {
+        let snapshot = loop {
+            let tip = wallet.backend.tip_hash().await.expect("the node's tip");
+            wallet.sync_blocks().await.expect("the node's blocks");
+            if let Some(snapshot) = wallet.backend.mempool_at(tip).await.expect("the mempool") {
+                break snapshot;
+            }
+        };
+        wallet.apply_mempool(&snapshot);
+    }
+
     /// The state of `coin` in `wallet`.
     fn spend_of(wallet: &TrackedWallet<MemoryStore>, coin: OutPoint) -> OutputSpend {
         wallet
@@ -946,7 +943,7 @@ mod tests {
             wallet.list_utxos().is_empty(),
             "nothing is spendable before the first sync"
         );
-        wallet.sync().await.expect("sync");
+        sync(&mut wallet).await;
         let rpc = rpc_client(&node);
         assert_eq!(
             u64::from(wallet.tip().height),
@@ -966,7 +963,7 @@ mod tests {
         node.client
             .send_raw_transaction(&first)
             .expect("broadcast the spend");
-        wallet.sync().await.expect("sync");
+        sync(&mut wallet).await;
         assert_eq!(
             spend_of(&wallet, coin.outpoint),
             OutputSpend::InMempool(vec![first.compute_txid()]),
@@ -984,7 +981,7 @@ mod tests {
             OutputSpend::Unspent,
             "the store keeps no mempool transaction, so before a sync the spend is unknown"
         );
-        wallet.sync().await.expect("sync");
+        sync(&mut wallet).await;
         assert_eq!(
             spend_of(&wallet, coin.outpoint),
             OutputSpend::InMempool(vec![first.compute_txid()]),
@@ -995,7 +992,7 @@ mod tests {
         node.client
             .send_raw_transaction(&replacement)
             .expect("broadcast the replacement");
-        wallet.sync().await.expect("sync");
+        sync(&mut wallet).await;
         assert_eq!(
             spend_of(&wallet, coin.outpoint),
             OutputSpend::InMempool(vec![replacement.compute_txid()]),
@@ -1003,7 +1000,7 @@ mod tests {
         );
 
         mine(&node, 1);
-        wallet.sync().await.expect("sync");
+        sync(&mut wallet).await;
         assert_eq!(
             spend_of(&wallet, coin.outpoint),
             OutputSpend::Confirmed { confirmations: 1 },
