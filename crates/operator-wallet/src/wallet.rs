@@ -578,6 +578,10 @@ impl<P: WalletStore> OperatorWallet<P> {
     /// Syncs both wallets against the node, persisting their staged chain state as it goes, and
     /// then drops the leases on outpoints with a buried spend.
     ///
+    /// The mempool part of the view holds the mempool transactions that spend an output of either
+    /// wallet. A payment that spends no output of the wallets is not among them: it enters the
+    /// view once a block holds it.
+    ///
     /// A failure leaves every lease in place. The blocks that the attempt applied stay in the
     /// view; the mempool part of the view stays at the last finished sync. The caller holds the
     /// exclusive guard for this call.
@@ -638,7 +642,7 @@ impl<P: WalletStore> OperatorWallet<P> {
     }
 
     /// One attempt of [`Self::sync`]: the new blocks of each wallet, then one read of the node's
-    /// mempool for both.
+    /// mempool for what the two wallets ask about.
     ///
     /// The read counts only for the tip that the node had before the wallets took their blocks. A
     /// block that the node finds after that sends the attempt back for the block and for another
@@ -663,9 +667,11 @@ impl<P: WalletStore> OperatorWallet<P> {
                 error!(?e, "error syncing wallet");
             }
             general_result.and(reserved_result)?;
+            let mut query = self.general.mempool_query();
+            query.merge(self.reserved.mempool_query());
             let snapshot = self
                 .sync_backend
-                .mempool_at(tip)
+                .mempool_at(tip, query)
                 .await
                 .map_err(Error::MempoolRead)?;
             if let Some(snapshot) = snapshot {
