@@ -34,7 +34,7 @@ use crate::{
     config::OperatorWalletConfig,
     persist::{ensure_backend_not_behind, load_or_create, InitError, PersistedWallet, WalletStore},
     plan::FundingInput,
-    sync::{Backend, SyncError},
+    sync::{Backend, MempoolSnapshot, SyncError},
 };
 
 /// One output of a wallet as of the last sync, spent or not.
@@ -168,17 +168,43 @@ impl<P: WalletStore> TrackedWallet<P> {
         })
     }
 
-    /// Syncs against the node and persists the staged chain state. See
-    /// [`Backend::sync_wallet`].
+    /// Syncs against the node: takes its new blocks, persists the staged chain state, and then
+    /// takes its mempool.
+    ///
+    /// The mempool applies last, against the tip it was read at. A block that the node finds
+    /// during the read sends the sync back for that block and for another read.
     pub(crate) async fn sync(&mut self) -> Result<(), SyncError> {
+        let snapshot = loop {
+            let tip = self.backend.tip_hash().await?;
+            self.sync_blocks().await?;
+            if let Some(snapshot) = self.backend.mempool_at(tip).await? {
+                break snapshot;
+            }
+        };
+        self.apply_mempool(snapshot);
+        Ok(())
+    }
+
+    /// Takes the node's new blocks and persists the staged chain state. See
+    /// [`Backend::sync_blocks`]. The mempool view counts as unfinished until
+    /// [`Self::apply_mempool`] follows.
+    async fn sync_blocks(&mut self) -> Result<(), SyncError> {
         self.mempool.synced = false;
-        self.mempool.txids = self
-            .backend
-            .sync_wallet(&mut self.wallet, &mut self.store, self.persist_every_blocks)
-            .await?;
+        self.backend
+            .sync_blocks(&mut self.wallet, &mut self.store, self.persist_every_blocks)
+            .await
+    }
+
+    /// Takes `snapshot` as the view of the node's mempool, which finishes a sync.
+    ///
+    /// The transactions go into memory only, and everything they stage is dropped: a persisted
+    /// unconfirmed transaction could never be evicted, and the stream of them is unbounded.
+    fn apply_mempool(&mut self, snapshot: MempoolSnapshot) {
+        self.wallet.apply_unconfirmed_txs(snapshot.txs);
+        let _ = self.wallet.take_staged();
+        self.mempool.txids = snapshot.txids;
         self.mempool.synced = true;
         self.mempool.ever_synced = true;
-        Ok(())
     }
 
     /// The script of this wallet.

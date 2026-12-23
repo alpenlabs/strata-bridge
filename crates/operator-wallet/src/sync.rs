@@ -12,7 +12,7 @@ use bdk_bitcoind_rpc::{
     BitcoindRpcErrorExt, BlockEvent, Emitter,
 };
 use bdk_wallet::{
-    bitcoin::{consensus::encode, Block, Transaction, Txid},
+    bitcoin::{consensus::encode, Block, BlockHash, Transaction, Txid},
     chain::CheckPoint,
 };
 use thiserror::Error;
@@ -21,24 +21,23 @@ use tracing::{debug, warn};
 
 use crate::persist::{PersistedWallet, WalletStore};
 
-/// A message sent from a sync task to the syncer
+/// The node's mempool as one read found it.
+///
+/// The whole mempool is in it, so a transaction that becomes relevant to a wallet after its first
+/// sighting is still picked up.
 #[derive(Debug)]
-pub enum WalletUpdate {
-    /// A newly emitted block from [`Emitter`].
-    NewBlock(BlockEvent<Block>),
-    /// The node's mempool.
-    Mempool {
-        /// Every transaction in the mempool.
-        txids: HashSet<Txid>,
-        /// Every transaction of `txids`, along with the unix time of this sighting. The time only
-        /// orders conflicting unconfirmed transactions, which one mempool never holds together, so
-        /// the time of the fetch serves.
-        txs: Vec<(Transaction, u64)>,
-    },
+pub(crate) struct MempoolSnapshot {
+    /// Every transaction in the mempool. A wallet keeps these to tell a live unconfirmed
+    /// transaction from one that left the mempool or was reorged out of the chain.
+    pub(crate) txids: HashSet<Txid>,
+    /// Every transaction of `txids`, along with the unix time of this sighting. The time only
+    /// orders conflicting unconfirmed transactions, which one mempool never holds together, so
+    /// the time of the read serves.
+    pub(crate) txs: Vec<(Arc<Transaction>, u64)>,
 }
 
-/// The sending half that a sync task reports through.
-pub type UpdateSender = UnboundedSender<WalletUpdate>;
+/// The sending half that a block emission reports through.
+type BlockSender = UnboundedSender<BlockEvent<Block>>;
 
 /// A sync backend because the internal trait isn't object safe
 #[derive(Debug, Clone)]
@@ -60,24 +59,28 @@ impl Backend {
         }
     }
 
-    /// Syncs a wallet using the configured backend.
+    /// The hash of the tip of the backend's best chain.
+    pub(crate) async fn tip_hash(&self) -> Result<BlockHash, SyncError> {
+        match self {
+            Backend::BitcoinCore(client) => {
+                with_bitcoin_core(client.clone(), |client| client.tip_hash())
+                    .await
+                    .map_err(|e| (Box::new(e) as BoxedErr).into())
+            }
+        }
+    }
+
+    /// Applies to `wallet` every block that the backend holds past the wallet's checkpoint.
     ///
-    /// Pulls new blocks + mempool state and applies them to the wallet's view. Block-derived
-    /// changes are persisted to `store` every `persist_every_blocks` blocks, each as a single
+    /// The changes are persisted to `store` every `persist_every_blocks` blocks, each as a single
     /// persist call, so a crash between two calls resumes from the last one. A failed persist
-    /// returns `Err` with the changes still staged for the next attempt. Mempool state is applied
-    /// in memory only; only confirmed transactions are persisted.
-    ///
-    /// Returns the transaction ids in the node's mempool, which the caller keeps to tell a live
-    /// unconfirmed transaction from one reorged out of the chain. The whole mempool is fetched and
-    /// applied on every sync, so a transaction that becomes relevant to the wallet after its first
-    /// sighting is still picked up.
-    pub async fn sync_wallet<P: WalletStore>(
+    /// returns `Err` with the changes still staged for the next attempt.
+    pub async fn sync_blocks<P: WalletStore>(
         &self,
         wallet: &mut PersistedWallet<P>,
         store: &mut P,
         persist_every_blocks: NonZeroU32,
-    ) -> Result<HashSet<Txid>, SyncError> {
+    ) -> Result<(), SyncError> {
         let last_cp = wallet.latest_checkpoint();
         debug!(
             tip_height = last_cp.height(),
@@ -88,36 +91,22 @@ impl Backend {
         let handle = match self {
             Backend::BitcoinCore(arc) => {
                 let client = arc.clone();
-                tokio::spawn(async move { sync_wallet_bitcoin_core(client, last_cp, tx).await })
+                tokio::spawn(async move { emit_bitcoin_core_blocks(client, last_cp, tx).await })
             }
         };
 
         let mut applied_since_persist = 0u32;
-        let mut mempool = HashSet::new();
-        while let Some(update) = rx.recv().await {
-            match update {
-                WalletUpdate::NewBlock(ev) => {
-                    let height = ev.block_height();
-                    let connected_to = ev.connected_to();
-                    wallet
-                        .apply_block_connected_to(&ev.block, height, connected_to)
-                        .expect("block to be added");
-                    stage_anchored_txs(wallet);
-                    applied_since_persist += 1;
-                    if applied_since_persist >= persist_every_blocks.get() {
-                        persist(wallet, store).await?;
-                        applied_since_persist = 0;
-                    }
-                }
-                WalletUpdate::Mempool { txids, txs } => {
-                    // Commit the blocks, then apply the mempool and drop everything it staged: a
-                    // persisted unconfirmed transaction could never be evicted, and the stream of
-                    // them is unbounded.
-                    persist(wallet, store).await?;
-                    mempool = txids;
-                    wallet.apply_unconfirmed_txs(txs);
-                    let _ = wallet.take_staged();
-                }
+        while let Some(ev) = rx.recv().await {
+            let height = ev.block_height();
+            let connected_to = ev.connected_to();
+            wallet
+                .apply_block_connected_to(&ev.block, height, connected_to)
+                .expect("block to be added");
+            stage_anchored_txs(wallet);
+            applied_since_persist += 1;
+            if applied_since_persist >= persist_every_blocks.get() {
+                persist(wallet, store).await?;
+                applied_since_persist = 0;
             }
         }
 
@@ -125,8 +114,25 @@ impl Backend {
         // failure, so a failed attempt never discards durable progress.
         persist(wallet, store).await?;
 
-        handle.await.expect("thread to be fine")?;
-        Ok(mempool)
+        handle.await.expect("thread to be fine")
+    }
+
+    /// Reads the backend's mempool for wallets whose view of the chain ends at `tip`.
+    ///
+    /// `None` when the backend's tip is not `tip` once the read is done. A block found during the
+    /// read takes transactions out of the mempool, and a reorg puts them back, so such a read
+    /// describes no tip that the wallets are at.
+    pub(crate) async fn mempool_at(
+        &self,
+        tip: BlockHash,
+    ) -> Result<Option<MempoolSnapshot>, SyncError> {
+        match self {
+            Backend::BitcoinCore(client) => with_bitcoin_core(client.clone(), move |client| {
+                mempool_at_tip(client, tip, unix_now())
+            })
+            .await
+            .map_err(|e| (Box::new(e) as BoxedErr).into()),
+        }
     }
 }
 
@@ -196,53 +202,32 @@ impl From<BoxedErr> for SyncError {
     }
 }
 
-async fn sync_wallet_bitcoin_core(
+/// Sends through `send_block` every block that the node holds past `last_cp`.
+async fn emit_bitcoin_core_blocks(
     client: Arc<bitcoincore_rpc::Client>,
     last_cp: CheckPoint,
-    send_update: UpdateSender,
+    send_block: BlockSender,
 ) -> Result<(), SyncError> {
-    {
-        let client = client.clone();
-        async move {
-            let start_height = scan_start_height(&last_cp);
-            with_bitcoin_core(client, move |client| -> Result<(), BitcoinCoreSyncError> {
-                let mut emitter = Emitter::new(client, last_cp, start_height);
-                if emit_blocks(&mut emitter, &send_update)? == Emitted::ReceiverGone {
-                    return Ok(());
-                }
-                // The snapshot is good only for the tip it was read at. A block found during the
-                // read takes transactions out of the snapshot, and a reorg puts them back into the
-                // node's mempool, so a repeat reads it again. The mempool then applies last, and
-                // no block follows it in this sync. `Emitter::mempool` cannot serve here: a second
-                // call of it suppresses the transactions it already emitted, and the txid set
-                // must be the whole mempool each time.
-                let Some(mempool) = mempool_at_tip(
-                    || fetch_mempool(client, unix_now()),
-                    || Ok(emit_blocks(&mut emitter, &send_update)?),
-                )?
-                else {
-                    return Ok(());
-                };
-                if send_update.send(mempool).is_err() {
-                    warn!("sync receiver dropped, discarding the mempool snapshot");
-                }
-                Ok(())
-            })
-            .await
-        }
-    }
+    let start_height = scan_start_height(&last_cp);
+    with_bitcoin_core(client, move |client| {
+        let mut emitter = Emitter::new(client, last_cp, start_height);
+        emit_blocks(&mut emitter, &send_block)
+    })
     .await
     .map_err(|e| (Box::new(e) as BoxedErr).into())
 }
 
 /// The node reads that a mempool snapshot takes.
 trait MempoolSource {
+    /// The hash of the tip of the node's best chain.
+    fn tip_hash(&self) -> Result<BlockHash, bitcoincore_rpc::Error>;
+
     /// The id of every transaction in the mempool.
     fn mempool_txids(&self) -> Result<Vec<Txid>, bitcoincore_rpc::Error>;
 
     /// The transaction of each of `txids`, in that order, or `None` where the node no longer has
     /// it. A node with `txindex` also returns a transaction that confirmed after the listing, and
-    /// the block that confirmed it makes the snapshot read the mempool again.
+    /// the block that confirmed it moves the tip that the snapshot is checked against.
     fn mempool_txs(
         &self,
         txids: &[Txid],
@@ -250,6 +235,10 @@ trait MempoolSource {
 }
 
 impl MempoolSource for bitcoincore_rpc::Client {
+    fn tip_hash(&self) -> Result<BlockHash, bitcoincore_rpc::Error> {
+        self.get_best_block_hash()
+    }
+
     fn mempool_txids(&self) -> Result<Vec<Txid>, bitcoincore_rpc::Error> {
         self.get_raw_mempool()
     }
@@ -352,7 +341,7 @@ pub fn bitcoin_core_client(
 fn fetch_mempool(
     source: &impl MempoolSource,
     now: u64,
-) -> Result<WalletUpdate, BitcoinCoreSyncError> {
+) -> Result<MempoolSnapshot, BitcoinCoreSyncError> {
     fetch_mempool_in_batches(source, now, MEMPOOL_FETCH_BATCH)
 }
 
@@ -363,7 +352,7 @@ fn fetch_mempool_in_batches(
     source: &impl MempoolSource,
     now: u64,
     batch: NonZeroUsize,
-) -> Result<WalletUpdate, BitcoinCoreSyncError> {
+) -> Result<MempoolSnapshot, BitcoinCoreSyncError> {
     let mut fetched = HashMap::new();
     for _ in 0..MAX_MEMPOOL_LISTINGS {
         let listing = source.mempool_txids()?;
@@ -394,10 +383,10 @@ fn fetch_mempool_in_batches(
             let txs = listing
                 .iter()
                 .filter_map(|txid| fetched.remove(txid))
-                .map(|tx| (tx, now))
+                .map(|tx| (Arc::new(tx), now))
                 .collect();
             let txids = listing.into_iter().collect();
-            return Ok(WalletUpdate::Mempool { txids, txs });
+            return Ok(MempoolSnapshot { txids, txs });
         }
     }
     Err(BitcoinCoreSyncError::MempoolUnsettled)
@@ -423,49 +412,31 @@ enum BitcoinCoreSyncError {
     },
 }
 
-/// Reads the mempool with `read_mempool` until `emit_blocks` finds no block after a read, and
-/// returns that last read. `None` when the receiver gave up on this attempt.
-fn mempool_at_tip<T, E>(
-    mut read_mempool: impl FnMut() -> Result<T, E>,
-    mut emit_blocks: impl FnMut() -> Result<Emitted, E>,
-) -> Result<Option<T>, E> {
-    loop {
-        let mempool = read_mempool()?;
-        match emit_blocks()? {
-            Emitted::NoBlocks => return Ok(Some(mempool)),
-            Emitted::Blocks => {}
-            Emitted::ReceiverGone => return Ok(None),
-        }
-    }
-}
-
-/// What one [`emit_blocks`] call did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Emitted {
-    /// The emitter had no block left.
-    NoBlocks,
-    /// The emitter sent at least one block.
-    Blocks,
-    /// The receiver gave up on this attempt (e.g. a persist failure).
-    ReceiverGone,
+/// The mempool of `source`, each transaction stamped `now`, or `None` when the tip of `source` is
+/// not `tip` once the read is done.
+fn mempool_at_tip(
+    source: &impl MempoolSource,
+    tip: BlockHash,
+    now: u64,
+) -> Result<Option<MempoolSnapshot>, BitcoinCoreSyncError> {
+    let snapshot = fetch_mempool(source, now)?;
+    Ok((source.tip_hash()? == tip).then_some(snapshot))
 }
 
 /// Sends every block that `emitter` has left. A dropped receiver stops the emission without a
 /// panic.
 fn emit_blocks(
     emitter: &mut Emitter<'_, bitcoincore_rpc::Client>,
-    send_update: &UpdateSender,
-) -> Result<Emitted, bitcoincore_rpc::Error> {
-    let mut emitted = Emitted::NoBlocks;
+    send_block: &BlockSender,
+) -> Result<(), bitcoincore_rpc::Error> {
     while let Some(ev) = emitter.next_block()? {
         let height = ev.block_height();
-        if send_update.send(WalletUpdate::NewBlock(ev)).is_err() {
+        if send_block.send(ev).is_err() {
             warn!(height, "sync receiver dropped, stopping block emission");
-            return Ok(Emitted::ReceiverGone);
+            break;
         }
-        emitted = Emitted::Blocks;
     }
-    Ok(emitted)
+    Ok(())
 }
 
 /// Height the emitter may skip forward to when its agreement point lies below it: the wallet's
@@ -500,7 +471,9 @@ mod tests {
         num::NonZeroUsize,
     };
 
-    use bdk_wallet::bitcoin::{absolute::LockTime, consensus::encode, transaction::Version};
+    use bdk_wallet::bitcoin::{
+        absolute::LockTime, consensus::encode, hashes::Hash, transaction::Version,
+    };
 
     use super::*;
 
@@ -514,11 +487,18 @@ mod tests {
         }
     }
 
+    /// A distinct block hash per `tag`.
+    fn block_hash(tag: u8) -> BlockHash {
+        BlockHash::from_byte_array([tag; 32])
+    }
+
     /// A node whose mempool listings play back in order. The last listing repeats, and a
     /// transaction absent from `txs` reads as gone. A transaction in `gone_on_first_fetch` reads
-    /// as gone once, then as present. Every batch asked of it is recorded in `batches`.
+    /// as gone once, then as present. Every batch asked of it is recorded in `batches`. Its tip is
+    /// the block that [`block_hash`] gives for `tip`.
     #[derive(Default)]
     struct ScriptedMempool {
+        tip: u8,
         listings: RefCell<VecDeque<Vec<Txid>>>,
         txs: HashMap<Txid, Transaction>,
         gone_on_first_fetch: RefCell<HashSet<Txid>>,
@@ -552,6 +532,10 @@ mod tests {
     }
 
     impl MempoolSource for ScriptedMempool {
+        fn tip_hash(&self) -> Result<BlockHash, bitcoincore_rpc::Error> {
+            Ok(block_hash(self.tip))
+        }
+
         fn mempool_txids(&self) -> Result<Vec<Txid>, bitcoincore_rpc::Error> {
             let mut listings = self.listings.borrow_mut();
             let listing = if listings.len() > 1 {
@@ -586,11 +570,13 @@ mod tests {
         }
     }
 
-    fn unpack(update: WalletUpdate) -> (HashSet<Txid>, Vec<(Transaction, u64)>) {
-        match update {
-            WalletUpdate::Mempool { txids, txs } => (txids, txs),
-            WalletUpdate::NewBlock(_) => panic!("a mempool read yields a mempool update"),
-        }
+    fn unpack(snapshot: MempoolSnapshot) -> (HashSet<Txid>, Vec<(Transaction, u64)>) {
+        let txs = snapshot
+            .txs
+            .into_iter()
+            .map(|(tx, seen_at)| (Arc::unwrap_or_clone(tx), seen_at))
+            .collect();
+        (snapshot.txids, txs)
     }
 
     /// A batch slot holding `hex` as its result.
@@ -985,38 +971,35 @@ mod tests {
         );
     }
 
-    /// Plays back `emissions` in order and counts the mempool reads.
-    fn read_at_tip(emissions: &[Emitted]) -> (Result<Option<usize>, ()>, usize) {
-        let mut reads = 0;
-        let mut emissions = emissions.iter().copied();
-        let result = mempool_at_tip(
-            || {
-                reads += 1;
-                Ok(reads)
-            },
-            || Ok(emissions.next().expect("an emission per read")),
+    #[test]
+    fn a_read_that_ends_at_the_tip_it_was_asked_for_stands() {
+        let a = tx(1);
+        let node = ScriptedMempool {
+            tip: 7,
+            ..ScriptedMempool::new(vec![vec![a.compute_txid()]], &[&a])
+        };
+        let snapshot = mempool_at_tip(&node, block_hash(7), 0)
+            .expect("read")
+            .expect("the tip did not move");
+        assert_eq!(
+            snapshot.txids,
+            HashSet::from([a.compute_txid()]),
+            "the snapshot is the mempool at that tip"
         );
-        (result, reads)
     }
 
     #[test]
-    fn a_quiet_tip_takes_the_first_read() {
-        let (result, reads) = read_at_tip(&[Emitted::NoBlocks]);
-        assert_eq!(result, Ok(Some(1)), "the first read stands");
-        assert_eq!(reads, 1, "no block, so no second read");
-    }
-
-    #[test]
-    fn a_block_during_the_read_reads_the_mempool_again() {
-        let (result, reads) = read_at_tip(&[Emitted::Blocks, Emitted::Blocks, Emitted::NoBlocks]);
-        assert_eq!(result, Ok(Some(3)), "the read after the last block stands");
-        assert_eq!(reads, 3, "each block forces a new read");
-    }
-
-    #[test]
-    fn a_dropped_receiver_ends_the_read_without_a_snapshot() {
-        let (result, reads) = read_at_tip(&[Emitted::Blocks, Emitted::ReceiverGone]);
-        assert_eq!(result, Ok(None), "nothing is left to receive a snapshot");
-        assert_eq!(reads, 2, "the read stops at the dropped receiver");
+    fn a_read_that_ends_at_another_tip_is_dropped() {
+        let a = tx(1);
+        let node = ScriptedMempool {
+            tip: 8,
+            ..ScriptedMempool::new(vec![vec![a.compute_txid()]], &[&a])
+        };
+        assert!(
+            mempool_at_tip(&node, block_hash(7), 0)
+                .expect("read")
+                .is_none(),
+            "a mempool read across a block describes neither tip"
+        );
     }
 }
