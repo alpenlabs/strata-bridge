@@ -42,7 +42,8 @@ const DEFAULT_WALLET_DIR: &str = ".dev-cli/wallets";
 /// Long enough for a sync of the general wallet, which reads the mempool in batches.
 const WALLET_RPC_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// Post an unstaking intent transaction for the given operator stake graph.
+/// Post an unstaking intent transaction for the given operator stake graph, or stop before the
+/// broadcast in a dry run.
 pub(crate) async fn handle_unstaking_intent(args: cli::UnstakingIntentArgs) -> Result<()> {
     let params = Params::from_path(&args.params)?;
     let selected_covenant = args.covenant();
@@ -213,6 +214,12 @@ pub(crate) async fn handle_unstaking_intent(args: cli::UnstakingIntentArgs) -> R
     )
     .await?;
     package.check(&btc_client)?;
+
+    if args.dry_run {
+        info!(%txid, "the unstaking intent can be posted; nothing was broadcast");
+        println!("{}", package.to_hex());
+        return Ok(());
+    }
 
     let broadcast_client = AsyncClient::new(
         args.btc_args.url.clone(),

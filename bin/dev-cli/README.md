@@ -85,7 +85,8 @@ dev-cli unstaking-intent \
   --params ./params.toml \
   --btc-url http://127.0.0.1:18443 \
   --btc-user user \
-  --btc-pass password
+  --btc-pass password \
+  --dry-run
 ```
 
 The command:
@@ -94,6 +95,8 @@ The command:
 2. Scans the general wallet derived from `--seed` and funds the child with its confirmed outputs, at the node's next-block fee estimate. The first scan starts at `genesis_height` of the params file, or at `--wallet-scan-height` if the funds arrived earlier. Later runs resume from the last scanned block, which `--wallet-dir` keeps (`~/.dev-cli/wallets` by default). It holds public keys and transactions, and no secret. Delete the directory of the wallet to scan it again, for example from another height or on a regtest chain that was reset.
 3. Runs `testmempoolaccept` on the package. The intent pays no fee, so the node always reports `min relay fee not met` for it; the command accepts that reason and fails on any other. The node judges neither the child nor the intent's scripts in this case. The command verifies the preimage and the aggregate signatures itself.
 4. Broadcasts the package, and returns once the intent is in the node's mempool. It does not bump the fee afterwards.
+
+`--dry-run` stops after step 3 and prints the package as a JSON array of hex strings, the intent first. The intent reveals the unstaking preimage: anyone who has it can broadcast the intent and block the operator's payouts.
 
 An operator whose general funds are in Fireblocks has nothing in the wallet derived from the seed. Fund `general_wallet_address` from `derive-keys` first.
 

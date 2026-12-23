@@ -280,7 +280,8 @@ pub(crate) struct BridgeProofArgs {
                   Prints the aggregate signatures of the unstaking intent and unstaking \
                   transactions, to back up outside the bridge node, and tests the package against \
                   the node's mempool before it is broadcast.\n\n\
-                  An unstaking intent removes its operator from the operator set for good.",
+                  An unstaking intent removes its operator from the operator set for good. \
+                  --dry-run stops before the broadcast.",
     version
 )]
 pub(crate) struct UnstakingIntentArgs {
@@ -309,6 +310,12 @@ pub(crate) struct UnstakingIntentArgs {
         help = "activation height of the stake's covenant; defaults to the bridge node's current covenant"
     )]
     pub(crate) covenant_activation_height: Option<BitcoinBlockHeight>,
+
+    #[arg(
+        long,
+        help = "test the package against the node's mempool and print it as hex instead of broadcasting it; the hex reveals the unstaking preimage, so keep it secret"
+    )]
+    pub(crate) dry_run: bool,
 
     #[arg(
         long,
@@ -468,6 +475,15 @@ mod tests {
             None,
             "without covenant arguments the bridge node's current covenant must be used"
         );
+    }
+
+    #[test]
+    fn unstaking_intent_broadcasts_unless_told_otherwise() {
+        let args = parse_unstaking_intent(&[]).expect("the dry run must be optional");
+        assert!(!args.dry_run, "the intent must be broadcast by default");
+
+        let args = parse_unstaking_intent(&["--dry-run"]).expect("the dry run must parse");
+        assert!(args.dry_run, "--dry-run must select the dry run");
     }
 
     #[test]
