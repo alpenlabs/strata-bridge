@@ -30,14 +30,17 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
+    fmt,
     num::NonZeroU32,
     path::Path,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
 use bdk_bitcoind_rpc::bitcoincore_rpc::{
-    json::CreateRawTransactionInput, jsonrpc::serde_json::Value, RpcApi,
+    json::CreateRawTransactionInput,
+    jsonrpc::{self, serde_json::Value, simple_http::SimpleHttpTransport},
+    Auth, Client, RpcApi,
 };
 use bdk_wallet::{
     bitcoin::{
@@ -103,6 +106,66 @@ fn sync_rpc_client(bitcoind: &Node) -> bdk_bitcoind_rpc::bitcoincore_rpc::Client
     let auth = bdk_bitcoind_rpc::bitcoincore_rpc::Auth::CookieFile(cookie_path);
     bdk_bitcoind_rpc::bitcoincore_rpc::Client::new(&bitcoind.rpc_url(), auth)
         .expect("sync rpc client")
+}
+
+/// The method of every call that a [`RecordingTransport`] carried, in order.
+type RecordedCalls = Arc<Mutex<Vec<String>>>;
+
+/// A transport to a node that records the method of every call it carries. A batch records one
+/// entry per call in it.
+struct RecordingTransport {
+    node: SimpleHttpTransport,
+    calls: RecordedCalls,
+}
+
+impl RecordingTransport {
+    fn record<'a>(&self, methods: impl IntoIterator<Item = &'a str>) {
+        self.calls
+            .lock()
+            .expect("the record is not poisoned")
+            .extend(methods.into_iter().map(str::to_owned));
+    }
+}
+
+impl jsonrpc::Transport for RecordingTransport {
+    fn send_request(
+        &self,
+        request: jsonrpc::Request<'_>,
+    ) -> Result<jsonrpc::Response, jsonrpc::Error> {
+        self.record([request.method]);
+        self.node.send_request(request)
+    }
+
+    fn send_batch(
+        &self,
+        requests: &[jsonrpc::Request<'_>],
+    ) -> Result<Vec<jsonrpc::Response>, jsonrpc::Error> {
+        self.record(requests.iter().map(|request| request.method));
+        self.node.send_batch(requests)
+    }
+
+    fn fmt_target(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.node.fmt_target(f)
+    }
+}
+
+/// A client of the running node, and the record of the calls it makes.
+fn recording_rpc_client(bitcoind: &Node) -> (Client, RecordedCalls) {
+    let (user, pass) = Auth::CookieFile(bitcoind.params.cookie_file.clone())
+        .get_user_pass()
+        .expect("the node wrote its cookie");
+    let node = SimpleHttpTransport::builder()
+        .url(&bitcoind.rpc_url())
+        .expect("the node's url")
+        .auth(user.expect("a cookie user"), pass)
+        .build();
+    let calls = RecordedCalls::default();
+    let transport = RecordingTransport {
+        node,
+        calls: calls.clone(),
+    };
+    let client = Client::from_jsonrpc(jsonrpc::Client::with_transport(transport));
+    (client, calls)
 }
 
 /// Constructs a deterministic keypair from `seed`.
@@ -1211,6 +1274,45 @@ async fn sync_commits_in_batches_bounded_by_the_cadence() {
         );
         assert_eq!(live_heights(&store.aggregate()).len(), all.len());
     }
+}
+
+/// The mempool is the node's, not a wallet's, so one sync of both wallets reads it once.
+#[tokio::test]
+#[serial]
+async fn one_sync_reads_the_mempool_once_for_both_wallets() {
+    let bitcoind = setup_bitcoind();
+    let (client, calls) = recording_rpc_client(&bitcoind);
+    let (_, general_pubkey) = keypair_from_seed(21);
+    let (_, reserved_pubkey) = keypair_from_seed(22);
+    let stores = Stores::default();
+    let mut wallet = OperatorWallet::load_or_create(
+        GeneralCustody::SecretService {
+            general_key: general_pubkey,
+            store: stores.general.clone(),
+        },
+        reserved_pubkey,
+        OperatorWalletConfig::new(0, Network::Regtest),
+        Backend::BitcoinCore(Arc::new(client)),
+        stores.reserved.clone(),
+        None,
+        BTreeSet::new(),
+    )
+    .await
+    .expect("wallet init");
+    calls.lock().expect("the record is not poisoned").clear();
+
+    wallet.sync().await.expect("sync");
+
+    let listings = calls
+        .lock()
+        .expect("the record is not poisoned")
+        .iter()
+        .filter(|method| *method == "getrawmempool")
+        .count();
+    assert_eq!(
+        listings, 1,
+        "the general and the reserved wallet share one listing of the mempool"
+    );
 }
 
 #[tokio::test]

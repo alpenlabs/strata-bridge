@@ -140,6 +140,9 @@ pub enum Error {
     /// The reserved wallet could not sync.
     #[error("reserved wallet sync: {0:?}")]
     ReservedSync(SyncError),
+    /// The node's mempool, or the tip it is read at, could not be read.
+    #[error("mempool read: {0:?}")]
+    MempoolRead(SyncError),
     /// The general wallet could not be loaded from or created in its store.
     #[error("general wallet init: {0}")]
     GeneralInit(Box<dyn std::error::Error + Send + Sync>),
