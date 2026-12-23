@@ -275,8 +275,27 @@ mod tests {
 
         for new_timeout in [old_timeout - 100, old_timeout, old_timeout + 100] {
             let mut sm = create_sm(fulfilled_state(FULFILLMENT_HEIGHT));
-            let stored_state = sm.state().clone();
             let block_height = FULFILLMENT_HEIGHT + new_timeout;
+            let before_deadline = block_height - 1;
+            let before_output = sm
+                .process_new_block(
+                    new_timeout,
+                    NewBlockEvent {
+                        block_height: before_deadline,
+                    },
+                )
+                .expect("block before deadline must be accepted");
+            assert!(before_output.signals.is_empty());
+            assert!(matches!(
+                sm.state(),
+                DepositState::Fulfilled {
+                    last_block_height,
+                    cooperative_payout_deadline,
+                    ..
+                } if *last_block_height == before_deadline
+                    && *cooperative_payout_deadline == FULFILLMENT_HEIGHT + old_timeout
+            ));
+
             let output = sm
                 .process_new_block(new_timeout, NewBlockEvent { block_height })
                 .expect("new block must be accepted");
@@ -291,11 +310,6 @@ mod tests {
                 [DepositSignal::ToGraph(
                     DepositToGraph::CooperativePayoutFailed { .. }
                 )]
-            ));
-            assert!(matches!(
-                stored_state,
-                DepositState::Fulfilled { cooperative_payout_deadline, .. }
-                    if cooperative_payout_deadline == FULFILLMENT_HEIGHT + old_timeout
             ));
         }
 
