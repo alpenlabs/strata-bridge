@@ -931,7 +931,9 @@ mod tests {
     use strata_bridge_primitives::types::{GraphIdx, P2POperatorPubKey};
     use strata_bridge_sm::{
         deposit::{
-            events::{DepositEvent, NagReceivedEvent, NewBlockEvent as DepositNewBlock},
+            events::{
+                DepositEvent, NagReceivedEvent, NewBlockEvent as DepositNewBlock, RetryTickEvent,
+            },
             state::SkipReason,
         },
         graph::{
@@ -1006,6 +1008,62 @@ mod tests {
                 DepositState::CooperativePathFailed { .. }
             ));
         }
+    }
+
+    #[test]
+    fn recovered_deposit_with_stored_zero_timeout_retries_when_live_timeout_is_positive() {
+        let original = test_populated_registry(1);
+        let mut deposit = original.get_deposit(&0).unwrap().clone();
+        Arc::make_mut(&mut deposit.cfg).cooperative_payout_timeout_blocks = 0;
+        deposit.state = DepositState::Fulfilled {
+            last_block_height: INITIAL_BLOCK_HEIGHT,
+            assignee: TEST_POV_IDX,
+            fulfillment_txid: generate_txid(),
+            fulfillment_height: INITIAL_BLOCK_HEIGHT,
+            cooperative_payout_deadline: INITIAL_BLOCK_HEIGHT,
+        };
+        let mut registry = SMRegistry::new(original.cfg().clone());
+        registry.insert_deposit(0, deposit).unwrap();
+
+        let outcome = registry
+            .process_event(
+                &SMId::Deposit(0),
+                DepositEvent::RetryTick(RetryTickEvent).into(),
+            )
+            .unwrap();
+
+        let ProcessOutcome::Applied(output) = outcome else {
+            panic!("retry tick must apply");
+        };
+        assert!(matches!(
+            output.duties.as_slice(),
+            [UnifiedDuty::Deposit(
+                DepositDuty::RequestPayoutNonces { .. }
+            )]
+        ));
+        assert_eq!(
+            registry
+                .get_deposit(&0)
+                .unwrap()
+                .cfg()
+                .cooperative_payout_timeout_blocks(),
+            0
+        );
+
+        let live_timeout = original.cfg().deposit.cooperative_payout_timeout_blocks();
+        registry
+            .process_event(
+                &SMId::Deposit(0),
+                DepositEvent::NewBlock(DepositNewBlock {
+                    block_height: INITIAL_BLOCK_HEIGHT + live_timeout,
+                })
+                .into(),
+            )
+            .unwrap();
+        assert!(matches!(
+            registry.get_deposit(&0).unwrap().state(),
+            DepositState::CooperativePathFailed { .. }
+        ));
     }
 
     #[test]

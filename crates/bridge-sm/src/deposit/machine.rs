@@ -132,7 +132,7 @@ impl StateMachine for DepositSM {
             DepositEvent::NewBlock(new_block) => {
                 self.process_new_block(live_payout_timeout, new_block)
             }
-            DepositEvent::RetryTick(_) => self.process_retry_tick(cfg),
+            DepositEvent::RetryTick(_) => self.process_retry_tick(cfg, live_payout_timeout),
             DepositEvent::NagTick(_) => self.process_nag_tick(cfg),
             DepositEvent::NagReceived(event) => {
                 let sm_event = DepositEvent::NagReceived(event.clone());
