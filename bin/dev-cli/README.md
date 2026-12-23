@@ -71,6 +71,31 @@ dev-cli contest \
   --btc-pass password
 ```
 
+### `unstaking-intent`
+
+Post the unstaking intent of an operator's stake, in a package with a CPFP child that the operator's general wallet funds. The stake is the one in the bridge node's current covenant, unless `--covenant-aggregate-pubkey` and `--covenant-activation-height` select another.
+
+> **Warning:** An unstaking intent removes its operator from the operator set for good.
+
+```bash
+dev-cli unstaking-intent \
+  --operator-idx 0 \
+  --bridge-node-url http://127.0.0.1:4781 \
+  --seed <HEX_ENCODED_SEED> \
+  --params ./params.toml \
+  --btc-url http://127.0.0.1:18443 \
+  --btc-user user \
+  --btc-pass password
+```
+
+The command:
+
+1. Scans the general wallet derived from `--seed` and funds the child with its confirmed outputs, at the node's next-block fee estimate. The first scan starts at `genesis_height` of the params file, or at `--wallet-scan-height` if the funds arrived earlier. Later runs resume from the last scanned block, which `--wallet-dir` keeps (`~/.dev-cli/wallets` by default). It holds public keys and transactions, and no secret. Delete the directory of the wallet to scan it again, for example from another height or on a regtest chain that was reset.
+2. Runs `testmempoolaccept` on the package. The intent pays no fee, so the node always reports `min relay fee not met` for it; the command accepts that reason and fails on any other. The node judges neither the child nor the intent's scripts in this case. The command verifies the preimage and the aggregate signature itself.
+3. Broadcasts the package, and returns once the intent is in the node's mempool. It does not bump the fee afterwards.
+
+An operator whose general funds are in Fireblocks has nothing in the wallet derived from the seed. Fund `general_wallet_address` from `derive-keys` first.
+
 ### `wallet-birthday`
 
 Compute the `[operator_wallet]` bootstrap checkpoint for a bridge node: the block holding the oldest output either operator wallet still has unspent, found with one `scantxoutset` over both addresses on your own node. The addresses are the `general_wallet_address` and `reserved_wallet_address` printed by `derive-keys`, or the `general wallet address:` / `reserved wallet address:` lines the node logs at startup.

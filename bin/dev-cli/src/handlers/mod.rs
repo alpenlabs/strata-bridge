@@ -7,6 +7,7 @@ pub(crate) mod contest;
 mod cpfp;
 pub(crate) mod derive_keys;
 mod graph;
+mod operator_package;
 mod rpc;
 pub(crate) mod unstaking_intent;
 mod wallet;
