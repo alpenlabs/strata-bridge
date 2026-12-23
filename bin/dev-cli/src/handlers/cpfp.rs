@@ -203,7 +203,7 @@ fn sign_child(
 }
 
 /// The fee that `tx` pays: the value of its prevouts less its outputs.
-fn fee_paid(client: &Client, tx: &Transaction) -> Result<Amount> {
+pub(crate) fn fee_paid(client: &Client, tx: &Transaction) -> Result<Amount> {
     let mut inputs = Amount::ZERO;
     for input in &tx.input {
         let prevout = input.previous_output;
@@ -228,7 +228,7 @@ fn fee_paid(client: &Client, tx: &Transaction) -> Result<Amount> {
 }
 
 /// The fee rate of a package: the mempool minimum of the node plus a margin.
-fn package_fee_rate(client: &Client) -> Result<FeeRate> {
+pub(crate) fn package_fee_rate(client: &Client) -> Result<FeeRate> {
     let minimum_per_kvb = client
         .get_mempool_info()
         .context("reading the mempool minimum fee")?

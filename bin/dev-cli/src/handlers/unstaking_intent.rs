@@ -1,31 +1,43 @@
-use anyhow::bail;
+use std::{env::home_dir, time::Duration};
+
+use anyhow::{bail, Context, Result};
 use bitcoin::hashes::{sha256, Hash};
 use bitcoincore_rpc::RpcApi;
+use bitcoind_async_client::{Auth, Client as AsyncClient};
+use secp256k1::{schnorr, XOnlyPublicKey, SECP256K1};
 use strata_bridge_common::params::Params;
-use strata_bridge_connectors::prelude::UnstakingIntentWitness;
-use strata_bridge_key_deriv::{Musig2Keys, PreimageIkm};
-use strata_bridge_primitives::covenant::StakeKey;
+use strata_bridge_connectors::{prelude::UnstakingIntentWitness, Connector, ParentTx};
+use strata_bridge_key_deriv::{Musig2Keys, PreimageIkm, WalletKeys};
+use strata_bridge_primitives::{covenant::StakeKey, cpfp::ChildSpend};
 use strata_bridge_rpc::traits::{
     StrataBridgeControlApiClient, StrataBridgeDaApiClient, StrataBridgeMonitoringApiClient,
 };
 use strata_bridge_tx_graph::{
     musig_functor::StakeFunctor,
     stake_graph::{StakeData, StakeGraph},
+    transactions::{prelude::UnstakingIntentTx, PresignedTx},
 };
 use tracing::info;
 
 use crate::{
     cli,
     handlers::{
-        cpfp::{publish_with_keyed_anchor_child, Anchor},
-        derive_keys, rpc,
+        derive_keys,
+        operator_package::{Package, WalletScan},
+        rpc,
     },
 };
 
 const STAKE_TX_INDEX: u32 = 0;
 
+/// Where the stores of the general wallet are by default, below the home directory.
+const DEFAULT_WALLET_DIR: &str = ".dev-cli/wallets";
+
+/// Long enough for a sync of the general wallet, which reads the mempool in batches.
+const WALLET_RPC_TIMEOUT: Duration = Duration::from_secs(120);
+
 /// Post an unstaking intent transaction for the given operator stake graph.
-pub(crate) async fn handle_unstaking_intent(args: cli::UnstakingIntentArgs) -> anyhow::Result<()> {
+pub(crate) async fn handle_unstaking_intent(args: cli::UnstakingIntentArgs) -> Result<()> {
     let params = Params::from_path(&args.params)?;
     let selected_covenant = args.covenant();
     let operator_keys = derive_keys::derive_operator_keys(&args.seed, params.network)?;
@@ -34,8 +46,18 @@ pub(crate) async fn handle_unstaking_intent(args: cli::UnstakingIntentArgs) -> a
     let musig2_keys = Musig2Keys::derive(operator_keys.base_xpriv())
         .map_err(|e| anyhow::anyhow!("failed to derive musig2 keys: {}", e))?;
 
-    let btc_client =
-        rpc::get_btc_client(&args.btc_args.url, args.btc_args.user, args.btc_args.pass)?;
+    let wallet_keys = WalletKeys::derive(operator_keys.base_xpriv())
+        .map_err(|e| anyhow::anyhow!("failed to derive wallet keys: {}", e))?;
+
+    let get_btc_client = || {
+        rpc::get_btc_client_with_timeout(
+            &args.btc_args.url,
+            args.btc_args.user.clone(),
+            args.btc_args.pass.clone(),
+            WALLET_RPC_TIMEOUT,
+        )
+    };
+    let btc_client = get_btc_client()?;
     let bridge_rpc_client = rpc::get_bridge_client(&args.bridge_node_url)?;
 
     if let Err(e) = btc_client.get_blockchain_info() {
@@ -67,7 +89,7 @@ pub(crate) async fn handle_unstaking_intent(args: cli::UnstakingIntentArgs) -> a
     };
     let stake_key = StakeKey::new(covenant, args.operator_idx);
 
-    info!(%stake_key, "posting unstaking intent");
+    info!(%stake_key, "preparing unstaking intent");
 
     let stake_data = bridge_rpc_client
         .get_stake_data(stake_key)
@@ -121,33 +143,80 @@ pub(crate) async fn handle_unstaking_intent(args: cli::UnstakingIntentArgs) -> a
     }
     info!(%stake_funds, %preimage_hash, "derived matching unstaking preimage");
 
+    let setup = stake_data.setup;
     let stake_graph = StakeGraph::new(StakeData {
         protocol: stake_data.protocol,
-        setup: stake_data.setup,
+        setup: setup.clone(),
     });
     let presigned = StakeFunctor::unpack(agg_sigs.signatures)
         .ok_or_else(|| anyhow::anyhow!("invalid aggregate signature count for stake graph"))?;
+    let n_of_n_signature = presigned.unstaking_intent[0];
+    verify_n_of_n_signature(
+        &stake_graph.unstaking_intent,
+        &n_of_n_signature,
+        &setup.n_of_n_pubkey,
+    )?;
     let witness = UnstakingIntentWitness {
-        n_of_n_signature: presigned.unstaking_intent[0],
+        n_of_n_signature,
         unstaking_preimage: preimage,
     };
-    let anchor = Anchor::of(&stake_graph.unstaking_intent);
-    let unstaking_intent_tx = stake_graph.unstaking_intent.finalize(&witness);
-    let expected_txid = unstaking_intent_tx.compute_txid();
 
-    let txid = publish_with_keyed_anchor_child(
-        &btc_client,
-        &unstaking_intent_tx,
-        &anchor,
+    let anchor_key = stake_graph.unstaking_intent.cpfp_connector().internal_key();
+    if anchor_key != musig2_keys.pubkey() {
+        bail!("the unstaking intent's anchor is keyed to {anchor_key}, not to the derived key");
+    }
+    let anchor = ChildSpend::keyed_anchor(stake_graph.unstaking_intent.cpfp_outpoint());
+    let unstaking_intent_tx = stake_graph.unstaking_intent.finalize(&witness);
+    let txid = unstaking_intent_tx.compute_txid();
+    let package = Package::fund(
+        get_btc_client()?,
+        unstaking_intent_tx,
+        anchor,
         &musig2_keys.keypair,
+        &wallet_keys,
+        WalletScan {
+            network: params.network,
+            wallet_dir: match args.wallet_dir {
+                Some(dir) => dir,
+                None => home_dir()
+                    .context("there is no home directory; set --wallet-dir")?
+                    .join(DEFAULT_WALLET_DIR),
+            },
+            from_height: args.wallet_scan_height.unwrap_or(params.genesis_height),
+            bury_depth: params.protocol.bury_depth,
+        },
     )
-    .map_err(|e| anyhow::anyhow!("failed to broadcast unstaking intent transaction: {}", e))?;
+    .await?;
+    package.check(&btc_client)?;
+
+    let broadcast_client = AsyncClient::new(
+        args.btc_args.url.clone(),
+        Auth::UserPass(args.btc_args.user.clone(), args.btc_args.pass.clone()),
+        None,
+        None,
+        None,
+    )
+    .map_err(|e| anyhow::anyhow!("failed to create the broadcast client: {}", e))?;
+    package
+        .broadcast(broadcast_client, params.protocol.bury_depth)
+        .await?;
     info!(
         operator_idx = args.operator_idx,
         %txid,
-        %expected_txid,
         "broadcast unstaking intent transaction"
     );
 
     Ok(())
+}
+
+/// Fails unless `signature` is a signature of `intent` by `n_of_n_pubkey`.
+fn verify_n_of_n_signature(
+    intent: &UnstakingIntentTx,
+    signature: &schnorr::Signature,
+    n_of_n_pubkey: &XOnlyPublicKey,
+) -> Result<()> {
+    let [signing_info] = intent.signing_info();
+    SECP256K1
+        .verify_schnorr(signature, &signing_info.sighash, n_of_n_pubkey)
+        .context("the aggregate signature does not sign the unstaking intent")
 }

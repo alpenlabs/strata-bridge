@@ -273,7 +273,14 @@ pub(crate) struct BridgeProofArgs {
 }
 
 #[derive(Parser, Debug, Clone)]
-#[command(about = "Post an unstaking intent transaction", version)]
+#[command(
+    about = "Post an unstaking intent transaction",
+    long_about = "Post an unstaking intent transaction, in a package with a CPFP child that the \
+                  operator's general wallet funds.\n\n\
+                  Tests the package against the node's mempool before it is broadcast.\n\n\
+                  An unstaking intent removes its operator from the operator set for good.",
+    version
+)]
 pub(crate) struct UnstakingIntentArgs {
     #[arg(long, help = "operator index of the stake graph")]
     pub(crate) operator_idx: u32,
@@ -300,6 +307,18 @@ pub(crate) struct UnstakingIntentArgs {
         help = "activation height of the stake's covenant; defaults to the bridge node's current covenant"
     )]
     pub(crate) covenant_activation_height: Option<BitcoinBlockHeight>,
+
+    #[arg(
+        long,
+        help = "directory that keeps the scanned state of the general wallet between runs; defaults to `~/.dev-cli/wallets`"
+    )]
+    pub(crate) wallet_dir: Option<PathBuf>,
+
+    #[arg(
+        long,
+        help = "first block to scan for funds of the general wallet when --wallet-dir has no state of it yet; defaults to `genesis_height` from the params file"
+    )]
+    pub(crate) wallet_scan_height: Option<BitcoinBlockHeight>,
 
     #[clap(flatten)]
     pub(crate) btc_args: BtcArgs,

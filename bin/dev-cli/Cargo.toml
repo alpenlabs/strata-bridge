@@ -12,7 +12,9 @@ path = "src/main.rs"
 
 [dependencies]
 algebra.workspace = true
+btc-tracker.workspace = true
 jsonrpsee = { workspace = true, features = ["http-client"] }
+operator-wallet.workspace = true
 strata-bridge-common.workspace = true
 strata-bridge-connectors.workspace = true
 strata-bridge-key-deriv.workspace = true
@@ -37,9 +39,11 @@ strata-test-utils-arb.workspace = true
 
 alloy.workspace = true
 anyhow.workspace = true
+async-trait.workspace = true
 bitcoin.workspace = true
 bitcoin-bosd = { workspace = true, features = ["address"] }
 bitcoincore-rpc.workspace = true
+bitcoind-async-client.workspace = true
 clap.workspace = true
 hex.workspace = true
 k256.workspace = true
