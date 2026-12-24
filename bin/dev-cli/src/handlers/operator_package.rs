@@ -3,6 +3,7 @@
 
 use std::{
     collections::{BTreeSet, VecDeque},
+    num::NonZeroU32,
     path::PathBuf,
     sync::{Arc, OnceLock},
     time::Duration,
@@ -49,6 +50,11 @@ const CONFIRMATION_TARGET_BLOCKS: u16 = 1;
 
 /// How often the [`TxDriver`] looks at an unconfirmed package.
 const BUMP_CHECK_INTERVAL: Duration = Duration::from_secs(30);
+
+/// The number of blocks between two saves of a wallet scan, which is the most that an interrupted
+/// scan repeats.
+const SCAN_SAVE_INTERVAL_BLOCKS: NonZeroU32 =
+    NonZeroU32::new(100).expect("the save interval must be non-zero");
 
 /// The reasons for which a node rejects a transaction whose only fault is its fee.
 const FEE_REJECT_REASONS: [&str; 2] = ["min relay fee not met", "mempool min fee not met"];
@@ -222,7 +228,8 @@ async fn open_wallet(
             store: SqliteStore::open_in_dir(&stores, WalletKind::General)?,
         },
         wallet_keys.reserved_pubkey(),
-        OperatorWalletConfig::new(bury_depth, scan.network),
+        OperatorWalletConfig::new(bury_depth, scan.network)
+            .with_persist_every_blocks(SCAN_SAVE_INTERVAL_BLOCKS),
         Backend::BitcoinCore(client),
         SqliteStore::open_in_dir(&stores, WalletKind::Reserved)?,
         checkpoint,
