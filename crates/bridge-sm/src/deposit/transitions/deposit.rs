@@ -88,18 +88,15 @@ impl DepositSM {
     /// [`DepositState::Skipped`]`(`[`SkipReason::ScreeningFailed`]`)`: the deposit index stays
     /// allocated, its graphs keep waiting, and nothing is ever signed for it.
     ///
-    /// The decision is rejected in any other state, so a late or repeated answer cannot revive a
-    /// deposit that was taken back, aborted or already decided.
+    /// In any other state the deposit is already decided, taken back or aborted, and a late or
+    /// repeated decision cannot revive it. It is reported as a duplicate, because the question can
+    /// be asked several times and every answer after the first is expected to change nothing.
     pub(crate) fn process_participation_decided(
         &mut self,
         decision: ParticipationDecidedEvent,
     ) -> DSMResult<DSMOutput> {
         if !matches!(self.state, DepositState::Registered { .. }) {
-            return Err(DSMError::rejected(
-                self.state.clone(),
-                decision.into(),
-                "no participation decision is pending",
-            ));
+            return Err(DSMError::duplicate(self.state.clone(), decision.into()));
         }
         // Move the registered fields out; the placeholder is overwritten below.
         let DepositState::Registered {
@@ -110,15 +107,17 @@ impl DepositSM {
         else {
             unreachable!("checked above that the deposit is registered");
         };
+        let deposit_idx = self.context().deposit_idx();
         if !decision.participate {
-            self.state = DepositState::Skipped(SkipReason::ScreeningFailed);
+            let reason = SkipReason::ScreeningFailed;
+            info!(%deposit_idx, %reason, "not taking part in the deposit");
+            self.state = DepositState::Skipped(reason);
             return Ok(DSMOutput::new());
         }
+        info!(%deposit_idx, "taking part in the deposit");
         self.state = DepositState::accepted(deposit_transaction, last_block_height);
         Ok(DSMOutput::with_signals(vec![DepositSignal::ToGraph(
-            DepositToGraph::ParticipationAccepted {
-                deposit_idx: self.context().deposit_idx(),
-            },
+            DepositToGraph::ParticipationAccepted { deposit_idx },
         )]))
     }
 

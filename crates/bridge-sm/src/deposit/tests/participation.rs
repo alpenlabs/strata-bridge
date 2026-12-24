@@ -37,6 +37,15 @@ fn decide(sm: &mut DepositSM, participate: bool) -> Result<(), DSMError> {
     .map(|_| ())
 }
 
+/// Applies a decision that comes too late, and checks that it changes nothing and is reported as a
+/// duplicate, which is not worth a warning.
+fn decide_late(sm: &mut DepositSM, participate: bool) {
+    let before = sm.state().clone();
+    let err = decide(sm, participate).unwrap_err();
+    assert!(matches!(err, DSMError::Duplicate { .. }), "{err:?}");
+    assert_eq!(sm.state(), &before);
+}
+
 fn registered() -> DepositSM {
     create_sm(DepositState::Registered {
         deposit_transaction: test_deposit_txn(),
@@ -84,10 +93,7 @@ fn registered_is_durable_tracks_blocks_and_emits_no_retry_duties() {
     assert!(
         matches!(recovered.state(), DepositState::Accepted { last_block_height, .. } if *last_block_height == INITIAL_BLOCK_HEIGHT + 1)
     );
-    assert!(
-        decide(&mut recovered, true).is_err(),
-        "a second decision is rejected"
-    );
+    decide_late(&mut recovered, true);
 }
 
 #[test]
@@ -136,9 +142,8 @@ fn takeback_and_safe_harbour_abort_cannot_be_revived_by_a_late_decision() {
             output.signals
         );
         assert_eq!(sm.state(), &DepositState::Aborted);
-        assert!(decide(&mut sm, true).is_err());
-        assert!(decide(&mut sm, false).is_err());
-        assert_eq!(sm.state(), &DepositState::Aborted);
+        decide_late(&mut sm, true);
+        decide_late(&mut sm, false);
     }
 }
 
@@ -159,11 +164,8 @@ fn declining_skips_for_failed_screening_and_cannot_be_reopened() {
         sm.state(),
         &DepositState::Skipped(SkipReason::ScreeningFailed)
     );
-    assert!(decide(&mut sm, true).is_err());
-    assert!(
-        decide(&mut sm, false).is_err(),
-        "declining twice changes nothing"
-    );
+    decide_late(&mut sm, true);
+    decide_late(&mut sm, false);
 }
 
 #[test]
@@ -179,10 +181,9 @@ fn a_decision_changes_no_state_but_registered() {
         DepositState::Skipped(SkipReason::CapReached),
         DepositState::Skipped(SkipReason::ScreeningFailed),
     ] {
-        let mut sm = create_sm(state.clone());
-        assert!(decide(&mut sm, true).is_err());
-        assert!(decide(&mut sm, false).is_err());
-        assert_eq!(sm.state(), &state);
+        let mut sm = create_sm(state);
+        decide_late(&mut sm, true);
+        decide_late(&mut sm, false);
     }
 }
 
