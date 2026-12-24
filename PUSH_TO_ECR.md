@@ -5,7 +5,7 @@ Builds trigger automatically on `v*` tag pushes and can also be dispatched manua
 
 ## Prerequisites
 
-- Repository variables:
+- Variables on the `AWS` GitHub environment:
   - `AWS_REGION`
   - `ECR_REGISTRY`
   - `ECR_REPOSITORY_PREFIX`
@@ -29,6 +29,10 @@ Builds trigger automatically on `v*` tag pushes and can also be dispatched manua
 2. Dependency images `bridge-base` and `bridge-rt` are built with `docker buildx` and pushed to private ECR.
 3. App images pull those dependency images back into the runner, build locally, run Trivy, then push to private and public ECR.
 4. The final report job downloads all Trivy artifacts and writes a rollup summary.
+
+## Re-running a Publish
+
+Image tags are commit SHAs and are written once. If an image is already published for the commit, the run reuses it instead of rebuilding, scans it again, and copies it to whichever registry is missing it. If both registries already have it, nothing is pushed. This makes it safe to re-run a failed publish, or to push a `v*` tag on a commit that was already published from `main`.
 
 ## Component Rules
 
