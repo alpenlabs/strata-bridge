@@ -1,0 +1,351 @@
+//! The sidecar hook: the bridge's question before this node's own actions.
+//!
+//! The hook is optional: the operator turns it on with a `[sidecar]` section, and without it the
+//! node acts as before. It asks before:
+//!
+//! - **Taking part in a deposit.** The deposit state machine emits a duty for a deposit waiting in
+//!   `Registered`. The executor of that duty asks [`SidecarHook::deposit_participation`], waits up
+//!   to [`ANSWER_WAIT`], and publishes the decision as a local event ([`ParticipationAnswer`]). The
+//!   state machine does not depend on who produced that event. Without an answer nothing is
+//!   published, and the state machine emits the duty again.
+
+use std::{
+    collections::BTreeSet,
+    fmt,
+    sync::{Mutex, PoisonError},
+    time::Duration,
+};
+
+use bitcoin::{Amount, OutPoint};
+use strata_bridge_primitives::{covenant::CovenantId, types::DepositIdx};
+use tokio::sync::mpsc;
+use tracing::{debug, info};
+
+/// A deposit request this node is asked to take part in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DepositParticipationRequest {
+    /// The deposit index allocated to the request.
+    pub deposit_idx: DepositIdx,
+    /// The covenant the deposit was registered under.
+    pub covenant: CovenantId,
+    /// The deposit request output.
+    pub deposit_request_outpoint: OutPoint,
+    /// The amount the deposit locks in the bridge.
+    pub amount: Amount,
+}
+
+/// A decision on taking part in a deposit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParticipationDecision {
+    /// Take part: build this deposit's graphs and sign.
+    Participate,
+    /// Do not take part: screening failed. The deposit becomes `Skipped(ScreeningFailed)`.
+    Decline,
+}
+
+/// A decision on one deposit, published as a local event. The deposit's state machine does not
+/// depend on who produced it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParticipationAnswer {
+    /// The deposit that was asked about.
+    pub deposit_idx: DepositIdx,
+    /// The decision on it.
+    pub decision: ParticipationDecision,
+}
+
+/// How often a hook asks the sidecar again while the sidecar or its screening provider is
+/// unreachable. The action stays held meanwhile.
+pub const SIDECAR_RETRY_INTERVAL: Duration = Duration::from_secs(2);
+
+/// How long one duty waits for the hook's answer before it gives up. It covers a sidecar that
+/// resolves the parties and screens them within its own time limits, plus a retry.
+pub const ANSWER_WAIT: Duration = Duration::from_secs(60);
+
+/// How often a waiting duty looks at the hook's answer again. Looking is a memory read; the hook
+/// decides when to call the sidecar.
+const ANSWER_POLL: Duration = Duration::from_millis(500);
+
+/// The bridge-defined question to an external service before this node's own actions.
+///
+/// It answers from memory and must not block; it returns `None` while there is no decision, and
+/// the action then waits. An implementation that needs I/O starts it in the background and
+/// returns `None` meanwhile. Asking again for a request it is already evaluating must not start
+/// a second evaluation. While the service is unreachable, it keeps returning `None` and asks
+/// again every [`SIDECAR_RETRY_INTERVAL`].
+///
+/// A deposit decision acts only on a deposit still in `Registered` and is persisted, so a late or
+/// repeated answer cannot revive a deposit that was taken back or already decided.
+pub trait SidecarHook: fmt::Debug + Send + Sync {
+    /// Returns the decision on taking part in `request`, or `None` if there is none yet.
+    fn deposit_participation(
+        &self,
+        request: &DepositParticipationRequest,
+    ) -> Option<ParticipationDecision>;
+}
+
+/// Calls `ask` until it returns an answer, for up to `wait`.
+///
+/// The first call lets the hook start an evaluation. It is always made, even if `wait` is zero.
+async fn wait_for_answer<T>(wait: Duration, ask: impl Fn() -> Option<T>) -> Option<T> {
+    let give_up = tokio::time::Instant::now() + wait;
+    loop {
+        if let Some(answer) = ask() {
+            return Some(answer);
+        }
+        if tokio::time::Instant::now() >= give_up {
+            return None;
+        }
+        tokio::time::sleep(ANSWER_POLL).await;
+    }
+}
+
+/// Asks about deposits and publishes each decision as a local event, which the event loop routes to
+/// the deposit's state machine.
+///
+/// The state machine emits the duty again while the deposit is still `Registered`, so requests for
+/// one deposit can overlap. Only the first one waits for the answer; the others return at once.
+#[derive(Debug)]
+pub struct ParticipationRequests {
+    answers: mpsc::UnboundedSender<ParticipationAnswer>,
+    /// The deposits a duty is waiting on right now.
+    waiting: Mutex<BTreeSet<DepositIdx>>,
+}
+
+impl ParticipationRequests {
+    /// Creates the request side and the channel that carries the decisions.
+    pub fn new() -> (Self, mpsc::UnboundedReceiver<ParticipationAnswer>) {
+        let (answers, answers_rx) = mpsc::unbounded_channel();
+        let requests = Self {
+            answers,
+            waiting: Mutex::new(BTreeSet::new()),
+        };
+        (requests, answers_rx)
+    }
+
+    /// Asks `hook` about `request`, waits up to `wait` for the decision, and publishes it.
+    ///
+    /// Without a hook this node takes part in every deposit, so the answer is
+    /// [`ParticipationDecision::Participate`]. Without a decision nothing is published.
+    pub async fn ask(
+        &self,
+        hook: Option<&dyn SidecarHook>,
+        request: &DepositParticipationRequest,
+        wait: Duration,
+    ) {
+        let deposit_idx = request.deposit_idx;
+        let decision = match hook {
+            None => Some(ParticipationDecision::Participate),
+            Some(hook) => {
+                let Some(_waiting) = self.start_waiting(deposit_idx) else {
+                    debug!(%deposit_idx, "already waiting for a decision on this deposit");
+                    return;
+                };
+                wait_for_answer(wait, || hook.deposit_participation(request)).await
+            }
+        };
+        let Some(decision) = decision else {
+            info!(
+                %deposit_idx,
+                ?wait,
+                "sidecar hook has not answered for this deposit; it stays registered"
+            );
+            return;
+        };
+        let answer = ParticipationAnswer {
+            deposit_idx,
+            decision,
+        };
+        if self.answers.send(answer).is_err() {
+            debug!(%deposit_idx, "the event loop has stopped; dropping the decision");
+            return;
+        }
+        info!(%deposit_idx, ?decision, "published participation decision");
+    }
+
+    /// Marks `deposit_idx` as waited on until the guard drops, or returns `None` if it already is.
+    fn start_waiting(&self, deposit_idx: DepositIdx) -> Option<WaitingGuard<'_>> {
+        let is_first = self
+            .waiting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(deposit_idx);
+        // Built only for the first request: dropping a guard ends the wait it stands for.
+        is_first.then(|| WaitingGuard {
+            waiting: &self.waiting,
+            deposit_idx,
+        })
+    }
+}
+
+/// Ends the wait on one deposit when dropped, so that a panicking duty does not block later ones.
+struct WaitingGuard<'a> {
+    waiting: &'a Mutex<BTreeSet<DepositIdx>>,
+    deposit_idx: DepositIdx,
+}
+
+impl Drop for WaitingGuard<'_> {
+    fn drop(&mut self) {
+        self.waiting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.deposit_idx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        panic::AssertUnwindSafe,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    use futures::FutureExt;
+    use strata_bridge_test_utils::bridge_fixtures::{TEST_POV_IDX, test_operator_table};
+
+    use super::*;
+
+    /// Answers deposits from the `answer_on`-th ask on, as a hook whose call finishes while the
+    /// duty waits. Panics on every ask if `answer` is `None`.
+    #[derive(Debug)]
+    struct LateHook {
+        answer_on: usize,
+        answer: Option<ParticipationDecision>,
+        asks: AtomicUsize,
+    }
+
+    impl LateHook {
+        fn new(answer_on: usize, answer: ParticipationDecision) -> Self {
+            Self {
+                answer_on,
+                answer: Some(answer),
+                asks: AtomicUsize::new(0),
+            }
+        }
+
+        fn asks(&self) -> usize {
+            self.asks.load(Ordering::SeqCst)
+        }
+    }
+
+    impl SidecarHook for LateHook {
+        fn deposit_participation(
+            &self,
+            _request: &DepositParticipationRequest,
+        ) -> Option<ParticipationDecision> {
+            let asks = self.asks.fetch_add(1, Ordering::SeqCst) + 1;
+            let answer = self.answer.expect("this hook panics");
+            (asks >= self.answer_on).then_some(answer)
+        }
+    }
+
+    fn request(deposit_idx: DepositIdx) -> DepositParticipationRequest {
+        let table = test_operator_table(3, TEST_POV_IDX);
+        DepositParticipationRequest {
+            deposit_idx,
+            covenant: CovenantId::from_operator_table(&table, 100).unwrap(),
+            deposit_request_outpoint: OutPoint::default(),
+            amount: Amount::from_sat(1_000_000),
+        }
+    }
+
+    #[tokio::test]
+    async fn without_a_hook_this_node_takes_part_at_once() {
+        let (requests, mut answers) = ParticipationRequests::new();
+        requests.ask(None, &request(7), Duration::ZERO).await;
+        assert_eq!(
+            answers.try_recv(),
+            Ok(ParticipationAnswer {
+                deposit_idx: 7,
+                decision: ParticipationDecision::Participate,
+            })
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_decision_is_sent_once_it_arrives() {
+        for decision in [
+            ParticipationDecision::Participate,
+            ParticipationDecision::Decline,
+        ] {
+            let hook = LateHook::new(4, decision);
+            let (requests, mut answers) = ParticipationRequests::new();
+            requests.ask(Some(&hook), &request(7), ANSWER_WAIT).await;
+            assert_eq!(
+                answers.try_recv(),
+                Ok(ParticipationAnswer {
+                    deposit_idx: 7,
+                    decision,
+                })
+            );
+            assert_eq!(hook.asks(), 4, "the answer ends the wait");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_answer_sends_nothing_and_a_later_duty_asks_again() {
+        let hook = LateHook::new(usize::MAX, ParticipationDecision::Participate);
+        let (requests, mut answers) = ParticipationRequests::new();
+        let started = tokio::time::Instant::now();
+        requests.ask(Some(&hook), &request(7), ANSWER_WAIT).await;
+        assert!(started.elapsed() >= ANSWER_WAIT);
+        assert!(answers.try_recv().is_err());
+
+        let asks = hook.asks();
+        requests.ask(Some(&hook), &request(7), Duration::ZERO).await;
+        assert_eq!(hook.asks(), asks + 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn overlapping_requests_for_one_deposit_wait_and_answer_once() {
+        let hook = LateHook::new(4, ParticipationDecision::Participate);
+        let (requests, mut answers) = ParticipationRequests::new();
+        let deposit = request(7);
+        tokio::join!(
+            requests.ask(Some(&hook), &deposit, ANSWER_WAIT),
+            requests.ask(Some(&hook), &deposit, ANSWER_WAIT),
+            requests.ask(Some(&hook), &deposit, ANSWER_WAIT),
+        );
+        assert_eq!(hook.asks(), 4, "only the first request asks the hook");
+        assert!(answers.try_recv().is_ok());
+        assert!(answers.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn deposits_do_not_wait_for_each_other() {
+        let hook = LateHook::new(1, ParticipationDecision::Participate);
+        let silent = LateHook::new(usize::MAX, ParticipationDecision::Participate);
+        let (requests, mut answers) = ParticipationRequests::new();
+        let (held, other) = (request(7), request(8));
+        tokio::join!(
+            requests.ask(Some(&silent), &held, ANSWER_WAIT),
+            requests.ask(Some(&hook), &other, ANSWER_WAIT),
+        );
+        assert_eq!(answers.try_recv().map(|answer| answer.deposit_idx), Ok(8));
+        assert!(answers.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_panicking_hook_does_not_block_the_next_request() {
+        let panicking = LateHook {
+            answer: None,
+            ..LateHook::new(1, ParticipationDecision::Participate)
+        };
+        let (requests, mut answers) = ParticipationRequests::new();
+        let deposit = request(7);
+        let outcome = AssertUnwindSafe(requests.ask(Some(&panicking), &deposit, Duration::ZERO))
+            .catch_unwind()
+            .await;
+        assert!(outcome.is_err());
+
+        let hook = LateHook::new(1, ParticipationDecision::Participate);
+        requests.ask(Some(&hook), &deposit, Duration::ZERO).await;
+        assert!(answers.try_recv().is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_stopped_event_loop_is_not_an_error() {
+        let (requests, answers) = ParticipationRequests::new();
+        drop(answers);
+        requests.ask(None, &request(7), Duration::ZERO).await;
+    }
+}
