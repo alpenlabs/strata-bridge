@@ -56,6 +56,14 @@ const BUMP_CHECK_INTERVAL: Duration = Duration::from_secs(30);
 const SCAN_SAVE_INTERVAL_BLOCKS: NonZeroU32 =
     NonZeroU32::new(100).expect("the save interval must be non-zero");
 
+/// How many times a wallet scan is retried after an error. With [`SCAN_RETRY_DELAY`] before each
+/// retry, a scan waits about five minutes for a node that is out of reach.
+const SCAN_RETRIES: u32 = 150;
+
+/// The wait before each retry of a wallet scan. It does not grow, so a scan resumes as soon as the
+/// node is back.
+const SCAN_RETRY_DELAY: Duration = Duration::from_secs(2);
+
 /// The reasons for which a node rejects a transaction whose only fault is its fee.
 const FEE_REJECT_REASONS: [&str; 2] = ["min relay fee not met", "mempool min fee not met"];
 
@@ -229,7 +237,8 @@ async fn open_wallet(
         },
         wallet_keys.reserved_pubkey(),
         OperatorWalletConfig::new(bury_depth, scan.network)
-            .with_persist_every_blocks(SCAN_SAVE_INTERVAL_BLOCKS),
+            .with_persist_every_blocks(SCAN_SAVE_INTERVAL_BLOCKS)
+            .with_sync_policy(SCAN_RETRIES, 1, SCAN_RETRY_DELAY),
         Backend::BitcoinCore(client),
         SqliteStore::open_in_dir(&stores, WalletKind::Reserved)?,
         checkpoint,
