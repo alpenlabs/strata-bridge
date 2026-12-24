@@ -114,7 +114,7 @@ impl DepositSM {
             self.state = DepositState::Skipped(SkipReason::ScreeningFailed);
             return Ok(DSMOutput::new());
         }
-        self.state = DepositState::new(deposit_transaction, last_block_height);
+        self.state = DepositState::accepted(deposit_transaction, last_block_height);
         Ok(DSMOutput::with_signals(vec![DepositSignal::ToGraph(
             DepositToGraph::ParticipationAccepted {
                 deposit_idx: self.context().deposit_idx(),

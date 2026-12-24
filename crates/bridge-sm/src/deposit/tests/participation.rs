@@ -187,7 +187,7 @@ fn a_decision_changes_no_state_but_registered() {
 }
 
 #[test]
-fn new_registered_builds_the_same_deposit_as_new_but_waits_in_registered() {
+fn a_new_deposit_starts_registered_and_is_accepted_with_the_same_transaction() {
     let cfg = test_deposit_sm_cfg();
     let operator_table = test_operator_table(N_TEST_OPERATORS, TEST_POV_IDX);
     let covenant = CovenantId::from_operator_table(&operator_table, INITIAL_BLOCK_HEIGHT).unwrap();
@@ -198,17 +198,7 @@ fn new_registered_builds_the_same_deposit_as_new_but_waits_in_registered() {
         magic_bytes: cfg.magic_bytes(),
     };
     let drt_output_amount = cfg.deposit_amount() + Amount::from_sat(10_000);
-
-    let accepted = DepositSM::new(
-        cfg.clone(),
-        covenant,
-        operator_table.clone(),
-        deposit_data.clone(),
-        depositor_pubkey,
-        drt_output_amount,
-        INITIAL_BLOCK_HEIGHT,
-    );
-    let registered = DepositSM::new_registered(
+    let registered = DepositSM::new(
         cfg,
         covenant,
         operator_table,
@@ -217,25 +207,47 @@ fn new_registered_builds_the_same_deposit_as_new_but_waits_in_registered() {
         drt_output_amount,
         INITIAL_BLOCK_HEIGHT,
     );
-
-    let DepositState::Accepted {
+    let DepositState::Registered {
         deposit_transaction,
-        ..
-    } = accepted.state()
+        last_block_height: INITIAL_BLOCK_HEIGHT,
+    } = registered.state().clone()
     else {
-        panic!(
-            "DepositSM::new starts in Accepted, got {}",
-            accepted.state()
-        );
+        panic!("expected a registered deposit, got {}", registered.state());
     };
-    assert_eq!(registered.context(), accepted.context());
+
+    let (accepted, duty) = registered.clone().into_admitted(false);
+    assert_eq!(duty, None);
+    assert_eq!(accepted.context(), registered.context());
     assert_eq!(
-        registered.state(),
-        &DepositState::Registered {
-            deposit_transaction: deposit_transaction.clone(),
+        accepted.state(),
+        &DepositState::Accepted {
+            deposit_transaction,
             last_block_height: INITIAL_BLOCK_HEIGHT,
+            claim_txids: BTreeMap::new(),
         }
     );
+
+    let (waiting, _duty) = registered.clone().into_admitted(true);
+    assert_eq!(
+        waiting, registered,
+        "a deposit that awaits a decision stays registered"
+    );
+}
+
+/// Admitting moves only a registered deposit: a decided one cannot be reopened.
+#[test]
+fn admitting_changes_no_state_but_registered() {
+    for state in [
+        DepositState::Aborted,
+        DepositState::Skipped(SkipReason::CapReached),
+        DepositState::Skipped(SkipReason::ScreeningFailed),
+    ] {
+        for awaiting_participation in [true, false] {
+            let (sm, duty) = create_sm(state.clone()).into_admitted(awaiting_participation);
+            assert_eq!(sm.state(), &state);
+            assert_eq!(duty, None);
+        }
+    }
 }
 
 #[test]

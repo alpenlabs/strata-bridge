@@ -577,6 +577,8 @@ mod tests {
             drt_amount,
             INITIAL_BLOCK_HEIGHT,
         )
+        .into_admitted(false)
+        .0
     }
 
     fn test_graph_sm(graph_idx: GraphIdx) -> GraphSM {
@@ -1053,7 +1055,9 @@ mod tests {
             table.pov_btc_key().x_only_public_key().0,
             deposit_cfg.deposit_amount() + Amount::from_sat(10_000),
             INITIAL_BLOCK_HEIGHT,
-        );
+        )
+        .into_admitted(false)
+        .0;
         let deposit_outpoint = deposit.context().deposit_outpoint();
         registry.insert_deposit(deposit_idx, deposit).unwrap();
 

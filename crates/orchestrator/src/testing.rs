@@ -196,7 +196,7 @@ pub(crate) fn insert_deposit_activated_at(
 
     // Use the public DepositSM::new constructor
     let deposit_request_amount = cfg.deposit_amount() + Amount::from_sat(10_000); // ensure drt output amount is greater than deposit amount
-    let dsm = DepositSM::new(
+    let (dsm, _duty) = DepositSM::new(
         cfg,
         covenant,
         operator_table,
@@ -204,7 +204,8 @@ pub(crate) fn insert_deposit_activated_at(
         depositor_pubkey,
         deposit_request_amount,
         INITIAL_BLOCK_HEIGHT,
-    );
+    )
+    .into_admitted(false);
 
     registry
         .insert_deposit(deposit_idx, dsm)
