@@ -30,6 +30,7 @@ use strata_bridge_exec::{
     fees::{FeeQuoteMemo, FeeTargetPolicy},
     output_handles::OutputHandles,
     retry::ProofRetryConfig,
+    sidecar_hook::ParticipationRequests,
 };
 use strata_bridge_orchestrator::{
     duty_dispatcher::DutyDispatcher, events_mux::EventsMux, persister::Persister,
@@ -168,6 +169,7 @@ where
     );
 
     let mosaic_event_sub = mosaic_client.as_ref().subscribe_events().await;
+    let (participation_requests, participation_rx) = ParticipationRequests::new();
 
     let nag_tick = tokio::time::interval_at(tokio::time::Instant::now(), config.nag_interval);
     let retry_tick = tokio::time::interval_at(tokio::time::Instant::now(), config.retry_interval);
@@ -180,6 +182,7 @@ where
         block_sub: orchestrator_block_sub,
         asm_state_sub,
         mosaic_event_sub,
+        participation_rx,
         gossip_handle,
         req_resp_handle,
         nag_tick,
@@ -262,6 +265,7 @@ where
         mosaic_client,
         bridge_proof_host,
         counterproof_host,
+        participation_requests,
         operator_musig2_pubkey,
         network: params.network,
         general_script_pubkey,

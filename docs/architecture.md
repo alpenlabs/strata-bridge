@@ -112,12 +112,14 @@ allocation.
 
 Every input to the node is read by one multiplexer and handled by one single-threaded loop.
 The multiplexer reads its sources in a fixed priority order, and the order is a design
-decision. Three rules explain it.
+decision. Four rules explain it.
 
 - The node's own published messages come first. What the node has told its peers is applied to
   its own state before anything else.
 - Shutdown is observed only between events, so an event in progress always completes.
 - Chain facts come before anything derived from them.
+- A participation decision only gates the node's own actions, so it comes after every
+  observation. A takeback or a safe-harbour activation that is already queued lands first.
 
 | Priority | Source | Event |
 | --- | --- | --- |
@@ -127,8 +129,9 @@ decision. Three rules explain it.
 | 4 | ASM snapshot | `SafeHarbour`, then `Assignment` |
 | 5 | Gossip from peers, after signature verification | `GossipMessage` |
 | 6 | Mosaic adaptor verification | `MosaicEvent` |
-| 7 | Nag timer | `NagTick` |
-| 8 | Retry timer | `RetryTick` |
+| 7 | This node's participation decisions, from a local channel | `ParticipationDecided` |
+| 8 | Nag timer | `NagTick` |
+| 9 | Retry timer | `RetryTick` |
 
 Each event then goes through the same stages.
 

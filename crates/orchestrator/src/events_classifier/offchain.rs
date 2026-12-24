@@ -4,6 +4,7 @@
 use bitcoin_bosd::Descriptor;
 use musig2::{PartialSignature, PubNonce};
 use strata_asm_proto_bridge::AssignmentEntry;
+use strata_bridge_exec::sidecar_hook::{ParticipationAnswer, ParticipationDecision};
 use strata_bridge_p2p_types::{
     MuSig2Nonce, MuSig2Partial, NagRequestPayload, UnsignedGossipsubMsg,
 };
@@ -68,6 +69,8 @@ pub(crate) fn classify(
             classify_mosaic_event(sm_id, sm_registry)
         }
 
+        UnifiedEvent::ParticipationDecided(answer) => classify_participation_decided(sm_id, answer),
+
         // Safe harbour is not deposit-scoped; it is handled by the pipeline/registry directly and
         // never routed to an SM, so there is nothing to classify.
         UnifiedEvent::Block(_) | UnifiedEvent::Shutdown | UnifiedEvent::SafeHarbour(_) => None,
@@ -75,6 +78,20 @@ pub(crate) fn classify(
         UnifiedEvent::NagTick => classify_nag_tick(sm_id, sm_registry),
         UnifiedEvent::RetryTick => classify_retry_tick(sm_id, sm_registry),
     }
+}
+
+/// Classifies this node's participation decision for the deposit it was asked about.
+fn classify_participation_decided(sm_id: &SMId, answer: &ParticipationAnswer) -> Option<SMEvent> {
+    if *sm_id != SMId::Deposit(answer.deposit_idx) {
+        return None;
+    }
+    let event = DepositEvents::ParticipationDecidedEvent {
+        participate: match answer.decision {
+            ParticipationDecision::Participate => true,
+            ParticipationDecision::Decline => false,
+        },
+    };
+    Some(DepositEvent::ParticipationDecided(event).into())
 }
 
 /// Classifies a routed event while preserving intentional recipient filtering as a separate
@@ -814,6 +831,29 @@ mod tests {
             deposit_idx,
             operator_idx,
             operator_desc: PayoutDescriptor::from(random_p2tr_desc()),
+        }
+    }
+
+    #[test]
+    fn classify_participation_decided_carries_the_decision_to_its_deposit() {
+        let registry = test_populated_registry(2);
+        for (decision, expected) in [
+            (ParticipationDecision::Participate, true),
+            (ParticipationDecision::Decline, false),
+        ] {
+            let event = UnifiedEvent::ParticipationDecided(ParticipationAnswer {
+                deposit_idx: 0,
+                decision,
+            });
+            let Some(SMEvent::Deposit(classified)) = classify(&SMId::Deposit(0), &event, &registry)
+            else {
+                panic!("expected a deposit event");
+            };
+            assert!(matches!(
+                *classified,
+                DepositEvent::ParticipationDecided(ref decided) if decided.participate == expected
+            ));
+            assert!(classify(&SMId::Deposit(1), &event, &registry).is_none());
         }
     }
 

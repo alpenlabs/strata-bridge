@@ -233,6 +233,7 @@ pub(crate) const fn unified_event_kind(event: &UnifiedEvent) -> &'static str {
         UnifiedEvent::Assignment(_) => "assignment",
         UnifiedEvent::GossipMessage(_) => "gossip_message",
         UnifiedEvent::MosaicEvent(_) => "mosaic_event",
+        UnifiedEvent::ParticipationDecided(_) => "participation_decided",
         UnifiedEvent::NagTick => "nag_tick",
         UnifiedEvent::RetryTick => "retry_tick",
         UnifiedEvent::SafeHarbour(_) => "safe_harbour",

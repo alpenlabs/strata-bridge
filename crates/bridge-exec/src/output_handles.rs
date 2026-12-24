@@ -15,6 +15,8 @@ use strata_bridge_proof::BridgeProofHost;
 use strata_mosaic_client_api::MosaicClientApi;
 use tokio::sync::{Mutex, RwLock};
 
+use crate::sidecar_hook::ParticipationRequests;
+
 /// The handles for external services that need to be accessed by the executors.
 ///
 /// If this needs to be shared across multiple executors, it should be wrapped in an
@@ -71,6 +73,10 @@ pub struct OutputHandles {
     /// Host used to generate bridge counterproofs.
     pub counterproof_host: BridgeCounterproofHost,
 
+    /// Asks whether this node takes part in a deposit, and publishes the decision as a local
+    /// event.
+    pub participation_requests: ParticipationRequests,
+
     /// X-only key of this operator's musig2 signer: its btc key in the operator table.
     pub operator_musig2_pubkey: XOnlyPublicKey,
 
@@ -94,6 +100,7 @@ impl fmt::Debug for OutputHandles {
             .field("mosaic_client", &"<dyn MosaicClientApi>")
             .field("bridge_proof_host", &"<BridgeProofHost>")
             .field("counterproof_host", &"<BridgeCounterproofHost>")
+            .field("participation_requests", &self.participation_requests)
             .finish()
     }
 }
