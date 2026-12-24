@@ -44,8 +44,8 @@ impl Display for SkipReason {
 /// stored format and needs a schema version bump.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DepositState {
-    /// The first state of a deposit request whose participation is not decided yet: a valid
-    /// deposit request in a buried block, with its deposit index allocated and nothing signed.
+    /// The first state of every deposit request: a valid deposit request in a buried block, with
+    /// its deposit index allocated and nothing signed.
     ///
     /// The deposit waits here for this node's participation decision, and its graphs wait in
     /// [`GraphState::Created`](crate::graph::state::GraphState::Created). Taking part moves it to
@@ -62,8 +62,8 @@ pub enum DepositState {
         /// Latest observed Bitcoin height; observation continues while no decision is available.
         last_block_height: BitcoinBlockHeight,
     },
-    /// This node takes part in the deposit and generates and links graphs: the deposit starts here
-    /// when this node takes part in every deposit, or comes from [`DepositState::Registered`].
+    /// This node takes part in the deposit and generates and links graphs. The deposit comes from
+    /// [`DepositState::Registered`], at once if this node takes part in every deposit.
     ///
     /// This lasts until all operators have generated and linked their graphs for this deposit.
     Accepted {
@@ -289,27 +289,24 @@ impl Display for DepositState {
 }
 
 impl DepositState {
-    /// Constructs a new [`DepositState`] in the [`DepositState::Accepted`] variant.
-    ///
-    /// Initializes the required connectors and builds the deposit transaction from the provided
-    /// deposit parameters, recording the current `block_height`.
-    pub const fn new(deposit_transaction: DepositTx, block_height: BitcoinBlockHeight) -> Self {
-        DepositState::Accepted {
-            deposit_transaction,
-            last_block_height: block_height,
-            claim_txids: BTreeMap::new(),
-        }
-    }
-
     /// Constructs a new [`DepositState`] in the [`DepositState::Registered`] variant, recording
     /// the deposit transaction and the current `block_height`.
-    pub const fn new_registered(
-        deposit_transaction: DepositTx,
-        block_height: BitcoinBlockHeight,
-    ) -> Self {
+    pub const fn new(deposit_transaction: DepositTx, block_height: BitcoinBlockHeight) -> Self {
         DepositState::Registered {
             deposit_transaction,
             last_block_height: block_height,
+        }
+    }
+
+    /// The [`DepositState::Accepted`] that a registered deposit moves to: no graph is linked yet.
+    pub(crate) const fn accepted(
+        deposit_transaction: DepositTx,
+        last_block_height: BitcoinBlockHeight,
+    ) -> Self {
+        DepositState::Accepted {
+            deposit_transaction,
+            last_block_height,
+            claim_txids: BTreeMap::new(),
         }
     }
 

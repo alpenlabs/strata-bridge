@@ -166,11 +166,11 @@ pub(crate) fn has_all_payout_partials(
 }
 
 impl DepositSM {
-    /// Creates a new [`DepositSM`] using the provided configuration and deposit data.
+    /// Creates a new [`DepositSM`] in [`DepositState::Registered`] using the provided configuration
+    /// and deposit data. `operator_table` must be the membership of `covenant`.
     ///
-    /// The state machine starts in [`DepositState::Accepted`] by constructing an initial
-    /// [`DepositState`] via [`DepositState::new`]. `operator_table` must be the membership of
-    /// `covenant`.
+    /// A node under its deposit cap then calls [`DepositSM::into_admitted`], and a node at its cap
+    /// [`DepositSM::into_skipped`].
     pub fn new(
         bridge_cfg: Arc<DepositSMCfg>,
         covenant: CovenantId,
@@ -180,60 +180,6 @@ impl DepositSM {
         drt_output_amount: Amount,
         block_height: BitcoinBlockHeight,
     ) -> Self {
-        let (context, deposit_tx) = Self::context_and_deposit_tx(
-            &bridge_cfg,
-            covenant,
-            operator_table,
-            deposit_data,
-            depositor_pubkey,
-            drt_output_amount,
-        );
-        DepositSM {
-            context,
-            cfg: bridge_cfg,
-            state: DepositState::new(deposit_tx, block_height),
-        }
-    }
-
-    /// Creates a new [`DepositSM`] in [`DepositState::Registered`], for a node that decides
-    /// whether to take part in each deposit.
-    ///
-    /// Takes the same inputs as [`DepositSM::new`] and builds the same context and deposit
-    /// transaction. The deposit then waits for a [`DepositEvent::ParticipationDecided`]; nothing is
-    /// signed or emitted for it meanwhile.
-    pub fn new_registered(
-        bridge_cfg: Arc<DepositSMCfg>,
-        covenant: CovenantId,
-        operator_table: OperatorTable,
-        deposit_data: DepositData,
-        depositor_pubkey: XOnlyPublicKey,
-        drt_output_amount: Amount,
-        block_height: BitcoinBlockHeight,
-    ) -> Self {
-        let (context, deposit_tx) = Self::context_and_deposit_tx(
-            &bridge_cfg,
-            covenant,
-            operator_table,
-            deposit_data,
-            depositor_pubkey,
-            drt_output_amount,
-        );
-        DepositSM {
-            context,
-            cfg: bridge_cfg,
-            state: DepositState::new_registered(deposit_tx, block_height),
-        }
-    }
-
-    /// Builds the context and the unsigned deposit transaction shared by both constructors.
-    fn context_and_deposit_tx(
-        bridge_cfg: &DepositSMCfg,
-        covenant: CovenantId,
-        operator_table: OperatorTable,
-        deposit_data: DepositData,
-        depositor_pubkey: XOnlyPublicKey,
-        drt_output_amount: Amount,
-    ) -> (DepositSMCtx, DepositTx) {
         let network = bridge_cfg.network();
         let deposit_amount = bridge_cfg.deposit_amount();
         let deposit_time_lock = relative::Height::from_height(bridge_cfg.recovery_delay);
@@ -262,7 +208,33 @@ impl DepositSM {
             operator_table,
         };
 
-        (context, deposit_tx)
+        DepositSM {
+            context,
+            cfg: bridge_cfg,
+            state: DepositState::new(deposit_tx, block_height),
+        }
+    }
+
+    /// Admits this deposit request, which is under the node's deposit cap, and returns its initial
+    /// duty, if any.
+    ///
+    /// If `awaiting_participation` is set, the deposit stays in [`DepositState::Registered`] until
+    /// a [`DepositEvent::ParticipationDecided`] arrives. Otherwise this node takes part in every
+    /// deposit, and the deposit moves to [`DepositState::Accepted`] at once.
+    ///
+    /// Meant for a machine fresh out of [`DepositSM::new`]. A machine in any state other than
+    /// [`DepositState::Registered`] is returned unchanged.
+    pub fn into_admitted(self, awaiting_participation: bool) -> (Self, Option<DepositDuty>) {
+        let state = match self.state {
+            DepositState::Registered {
+                deposit_transaction,
+                last_block_height,
+            } if !awaiting_participation => {
+                DepositState::accepted(deposit_transaction, last_block_height)
+            }
+            state => state,
+        };
+        (DepositSM { state, ..self }, None)
     }
 
     /// Skips this deposit request because the node's deposit cap is reached.
@@ -273,7 +245,7 @@ impl DepositSM {
     /// emitted for it.
     pub fn into_skipped(self) -> Self {
         debug_assert!(
-            matches!(self.state, DepositState::Accepted { .. }),
+            matches!(self.state, DepositState::Registered { .. }),
             "only a freshly created deposit request can be skipped"
         );
         DepositSM {

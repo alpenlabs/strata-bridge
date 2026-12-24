@@ -251,7 +251,7 @@ pub(crate) fn process_deposit_graph_pass(
 ///
 /// `block_covenant` must be the covenant finalized for the block containing `tx`.
 ///
-/// Returns initial duties emitted by [`GraphSM`] constructors (e.g., `GenerateGraphData`).
+/// Returns the initial duties emitted by the new state machines (e.g., `GenerateGraphData`).
 /// Returns `Ok(Vec::new())` unless `local_operator` belongs to the covenant and every member has
 /// an available stake, or if the transaction is already registered or fails DRT validation.
 /// Returns `Ok(Vec::new())` if the deposit cap is reached; the deposit is registered as skipped
@@ -362,8 +362,8 @@ fn try_register_deposit(
     );
 
     // Apply the deposit cap. A request over the cap still gets its index, so indices stay in
-    // step with the other operators, and starts in `Skipped(CapReached)`: this node never acts
-    // on it.
+    // step with the other operators, and is registered as `Skipped(CapReached)`: this node never
+    // acts on it.
     if applicator.registry().deposit_cap_reached() {
         warn!(
             %drt_txid,
@@ -374,6 +374,9 @@ fn try_register_deposit(
         applicator.insert_deposit(deposit_idx, dsm.into_skipped())?;
         return Ok(Vec::new());
     }
+
+    // This node takes part in every deposit under the cap.
+    let (dsm, deposit_duty) = dsm.into_admitted(false);
 
     let span = tracing::span!(Level::INFO, "registering new deposit", drt_txid=%drt_txid);
     let _entered = span.entered();
@@ -388,7 +391,7 @@ fn try_register_deposit(
 
     // Register one GraphSM per covenant member, collecting initial duties.
     let graph_cfg = applicator.registry().cfg().graph.clone();
-    let mut duties = Vec::new();
+    let mut duties: Vec<UnifiedDuty> = deposit_duty.into_iter().map(Into::into).collect();
     for (&op_idx, binding) in &stakes {
         let graph_idx = GraphIdx {
             deposit: deposit_idx,
