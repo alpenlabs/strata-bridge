@@ -9,6 +9,7 @@ use rkyv::rancor;
 use strata_asm_bridge_types::SafeHarborAddress;
 use strata_asm_proto_bridge::AssignmentEntry;
 use strata_bridge_asm_events::event::AsmState;
+use strata_bridge_exec::sidecar_hook::ParticipationAnswer;
 use strata_bridge_p2p_service::message_handler::OuroborosMessage;
 use strata_bridge_p2p_types::GossipsubMsg;
 use strata_bridge_primitives::subscription::Subscription;
@@ -40,6 +41,8 @@ pub enum UnifiedEvent {
     GossipMessage(GossipsubMsg),
     /// Priority 4b: Adaptor verified event from mosaic.
     MosaicEvent(MosaicEvent),
+    /// Priority 4c: A decision on whether this node takes part in a deposit.
+    ParticipationDecided(ParticipationAnswer),
     /// Priority 5a: Periodic tick for nagging peers for missing messages.
     NagTick,
     /// Priority 5b: Periodic tick for retrying failed duties.
@@ -83,6 +86,9 @@ pub struct EventsMux {
 
     /// Mosaic event stream.
     pub mosaic_event_sub: Subscription<MosaicEvent>,
+
+    /// Decisions on whether this node takes part in a deposit, published as local events.
+    pub participation_rx: tokio::sync::mpsc::UnboundedReceiver<ParticipationAnswer>,
 
     /// Timer for nagging peers about missing messages.
     pub nag_tick: tokio::time::Interval,
@@ -170,6 +176,11 @@ impl EventsMux {
 
                 Some(evt) = self.mosaic_event_sub.next() => return UnifiedEvent::MosaicEvent(evt),
 
+                // Next, this node's participation decisions. They only gate its own actions, so
+                // they follow every observation: a takeback or safe-harbour update already queued
+                // lands first. They precede the periodic ticks, which can be an hour apart.
+                Some(answer) = self.participation_rx.recv() => return UnifiedEvent::ParticipationDecided(answer),
+
                 // Then, we handle the periodic nag tick for nagging peers about missing messages.
                 // We do this toward the last because it's less urgent and prevents flooding the network
                 // with requests that might be fulfilled by simply waiting some more.
@@ -222,15 +233,108 @@ fn decode_gossip_message(raw_msg: &[u8]) -> Option<GossipsubMsg> {
 
 #[cfg(test)]
 mod tests {
+    use std::{collections::BTreeMap, time::Duration};
+
     use bitcoin::hashes::Hash;
     use libp2p_identity::ed25519::Keypair;
     use rkyv::{rancor::Error, to_bytes};
     use strata_asm_bridge_types::{SafeHarbor, SafeHarborAddress};
+    use strata_bridge_exec::sidecar_hook::ParticipationDecision;
+    use strata_bridge_p2p_service::{Configuration, bootstrap};
     use strata_bridge_p2p_types::{PayoutDescriptor, UnsignedGossipsubMsg};
-
-    use super::{
-        AsmState, SafeHarbourEvent, UnifiedEvent, asm_state_events, decode_gossip_message,
+    use strata_bridge_test_utils::bitcoin::generate_block_with_height;
+    use tokio::{
+        sync::mpsc,
+        time::{Instant, interval_at},
     };
+
+    use super::*;
+
+    /// A participation decision only gates this node's own action. A takeback in a queued block or
+    /// a queued safe-harbour activation is therefore handled first, and a due tick last.
+    #[tokio::test]
+    async fn a_participation_decision_follows_queued_observations_and_precedes_the_ticks() {
+        let p2p = bootstrap(&Configuration {
+            keypair: Keypair::generate(),
+            idle_connection_timeout: None,
+            listening_addr: "/ip4/127.0.0.1/tcp/0".parse().expect("valid address"),
+            allowlist: Vec::new(),
+            peer_addresses: BTreeMap::new(),
+            signers_allowlist: Vec::new(),
+            num_threads: None,
+            dial_timeout: None,
+            general_timeout: None,
+            connection_check_interval: None,
+            gossipsub_mesh_n: None,
+            gossipsub_mesh_n_low: None,
+            gossipsub_mesh_n_high: None,
+            gossipsub_scoring_preset: None,
+            gossipsub_heartbeat_initial_delay: None,
+            gossipsub_publish_queue_duration: None,
+            gossipsub_forward_queue_duration: None,
+            peer_reconnect_interval: None,
+            rate_limit_message_cost: None,
+            rate_limit_mute_threshold: None,
+            rate_limit_recovery_per_sec: None,
+            rate_limit_mute_duration: None,
+            gossip_event_buffer_size: None,
+            gossip_command_buffer_size: None,
+        })
+        .await
+        .expect("a node without peers starts");
+        let (_ouroboros_tx, ouroboros_msg_rx) = mpsc::unbounded_channel();
+        let (block_tx, block_rx) = mpsc::unbounded_channel();
+        let (asm_tx, asm_rx) = mpsc::unbounded_channel();
+        let (_mosaic_tx, mosaic_rx) = mpsc::unbounded_channel();
+        let (participation_tx, participation_rx) = mpsc::unbounded_channel();
+        let hour = Duration::from_secs(3600);
+        let mut mux = EventsMux {
+            ouroboros_msg_rx,
+            shutdown_rx: None,
+            block_sub: Subscription::from_receiver(block_rx),
+            asm_state_sub: Subscription::from_receiver(asm_rx),
+            gossip_handle: p2p.gossip_handle,
+            req_resp_handle: p2p.req_resp_handle,
+            mosaic_event_sub: Subscription::from_receiver(mosaic_rx),
+            participation_rx,
+            nag_tick: interval_at(Instant::now(), hour),
+            retry_tick: interval_at(Instant::now(), hour),
+            pending_asm_events: VecDeque::new(),
+        };
+
+        let answer = ParticipationAnswer {
+            deposit_idx: 0,
+            decision: ParticipationDecision::Participate,
+        };
+        participation_tx.send(answer).unwrap();
+        let mut safe_harbour = SafeHarbor::new(safe_harbour_address());
+        safe_harbour.set_activated(true);
+        asm_tx
+            .send(AsmState {
+                block_hash: bitcoin::BlockHash::all_zeros(),
+                assignments: Vec::new(),
+                safe_harbour: Some(safe_harbour),
+            })
+            .unwrap();
+        block_tx
+            .send(BlockEvent {
+                block: generate_block_with_height(100),
+                status: BlockStatus::Buried,
+            })
+            .unwrap();
+
+        assert!(matches!(mux.next().await, UnifiedEvent::Block(_)));
+        assert!(matches!(mux.next().await, UnifiedEvent::SafeHarbour(_)));
+        assert!(matches!(mux.next().await, UnifiedEvent::Assignment(_)));
+        assert!(matches!(
+            mux.next().await,
+            UnifiedEvent::ParticipationDecided(decided) if decided == answer
+        ));
+        assert!(matches!(mux.next().await, UnifiedEvent::NagTick));
+        assert!(matches!(mux.next().await, UnifiedEvent::RetryTick));
+
+        p2p.cancel.cancel();
+    }
 
     #[test]
     fn decode_gossip_message_rejects_invalid_inner_signature() {

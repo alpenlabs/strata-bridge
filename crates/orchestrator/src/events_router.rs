@@ -54,6 +54,16 @@ pub fn route(event: &UnifiedEvent, registry: &SMRegistry) -> Vec<SMId> {
 
         UnifiedEvent::MosaicEvent(evt) => route_mosaic_event(registry, evt),
 
+        // The deposit's own state machine decides whether it still waits for the decision.
+        UnifiedEvent::ParticipationDecided(answer) => {
+            let sm_id = SMId::Deposit(answer.deposit_idx);
+            if registry.contains_id(&sm_id) {
+                vec![sm_id]
+            } else {
+                Vec::new()
+            }
+        }
+
         UnifiedEvent::OuroborosMessage(msg) => route_gossipsub_msg(registry, &msg.publish),
         UnifiedEvent::GossipMessage(gossipsub_msg) => {
             route_gossipsub_msg(registry, &gossipsub_msg.unsigned)
@@ -147,6 +157,7 @@ fn route_mosaic_event(registry: &SMRegistry, evt: &MosaicEvent) -> Vec<SMId> {
 #[cfg(test)]
 mod tests {
     use strata_asm_proto_bridge::AssignmentEntry;
+    use strata_bridge_exec::sidecar_hook::{ParticipationAnswer, ParticipationDecision};
     use strata_bridge_p2p_types::{
         NagRequest, NagRequestPayload, PartialSignature, PayoutDescriptor, PubNonce,
     };
@@ -246,6 +257,20 @@ mod tests {
 
         let routed = route(&UnifiedEvent::NagTick, &registry);
         assert!(routed.is_empty());
+    }
+
+    #[test]
+    fn route_participation_decided_reaches_only_its_deposit() {
+        let registry = test_populated_registry(2);
+        let decided = |deposit_idx| {
+            UnifiedEvent::ParticipationDecided(ParticipationAnswer {
+                deposit_idx,
+                decision: ParticipationDecision::Participate,
+            })
+        };
+
+        assert_eq!(route(&decided(1), &registry), vec![SMId::Deposit(1)]);
+        assert!(route(&decided(99), &registry).is_empty());
     }
 
     // ===== route_gossipsub_msg() tests =====
