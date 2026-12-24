@@ -39,8 +39,9 @@ const STAKE_TX_INDEX: u32 = 0;
 /// Where the stores of the general wallet are by default, below the home directory.
 const DEFAULT_WALLET_DIR: &str = ".dev-cli/wallets";
 
-/// Long enough for a sync of the general wallet, which reads the mempool in batches.
-const WALLET_RPC_TIMEOUT: Duration = Duration::from_secs(120);
+/// Bounds one request to the bitcoin node. The largest replies are a full block and a batch of
+/// mempool transactions.
+const WALLET_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Post an unstaking intent transaction for the given operator stake graph, or stop before the
 /// broadcast in a dry run.
