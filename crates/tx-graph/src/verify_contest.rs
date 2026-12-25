@@ -117,7 +117,9 @@ pub fn matches_game(params: &VerifyParams, tx: &Transaction, game: GameId) -> bo
         return false;
     };
 
-    let expected = ContestProofConnector::new(
+    // The connector rejects an operator key that is the negation of the game index tweak point.
+    // Such a key cannot have produced this connector, so the candidate does not match.
+    let Ok(expected) = ContestProofConnector::new(
         params.network,
         params.n_of_n_pubkey,
         operator_pubkey,
@@ -125,10 +127,11 @@ pub fn matches_game(params: &VerifyParams, tx: &Transaction, game: GameId) -> bo
         params.proof_timelock,
         // The surcharge contributes to the connector's value, never to its script pubkey.
         Amount::ZERO,
-    )
-    .script_pubkey();
+    ) else {
+        return false;
+    };
 
-    out.script_pubkey == expected
+    out.script_pubkey == expected.script_pubkey()
 }
 
 /// Checks that `tx`'s input reveals the claim contest connector's tap leaf under the configured

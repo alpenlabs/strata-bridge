@@ -112,8 +112,8 @@ pub enum AckError {
 /// Assumes `tx` was reached by following that connector, and answers the only question that
 /// remains: which of the connector's three possible spenders this is. The bridge proof timeout
 /// is ruled out because it also spends the proof connector; the contested payout is ruled out
-/// on input count, since it additionally spends the deposit, the claim payout connector and the
-/// contest slash connector.
+/// on input count, since it additionally spends the deposit, both claim payout connectors and
+/// the contest slash connector.
 ///
 /// The shape checks alone authenticate nothing, so one more is applied: an ack's other input
 /// spends the counterproof connector through its timeout leaf, which reveals
