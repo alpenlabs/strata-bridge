@@ -203,6 +203,9 @@ foundationdb = { git = "https://github.com/foundationdb-rs/foundationdb-rs", rev
 ] }
 futures = "0.3.32"
 hex = { version = "0.4.3", features = ["serde"] }
+# Minimum 0.26.4 fixes macOS startup failures when a scoped IPv6 nameserver
+# (e.g. `fe80::1%en0`) is configured in System Configuration (`#1092`).
+hickory-resolver = { version = "0.26.4", default-features = false, features = ["system-config"] }
 hkdf = "0.12.4"
 indexmap = "2.13.0"
 jsonrpsee = "0.26.0"

@@ -2,4 +2,5 @@
 
 mod allowlist;
 mod common;
+mod dns;
 mod gossipsub;

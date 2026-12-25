@@ -30,4 +30,5 @@ strata-bridge-test-utils.workspace = true
 
 bitcoin.workspace = true
 futures.workspace = true
+hickory-resolver.workspace = true
 secp256k1.workspace = true
