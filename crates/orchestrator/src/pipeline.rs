@@ -1,7 +1,10 @@
 //! The main event loop that wires all pipeline stages together:
 //! `EventsMux` → classify → `Applicator::apply_batch` → persist → dispatch.
 
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use bitcoind_async_client::Client as BitcoinClient;
 use btc_tracker::event::BlockEvent;
@@ -11,6 +14,7 @@ use strata_bridge_primitives::{
     operator_table::OperatorTable,
     types::{BitcoinBlockHeight, OperatorIdx},
 };
+use strata_bridge_sm::deposit::state::DepositState;
 use tracing::{Instrument, Span, debug, debug_span, error, info, info_span, trace, warn};
 
 use crate::{
@@ -24,6 +28,7 @@ use crate::{
     observability,
     persister::Persister,
     safe_harbour_scan::safe_harbour_scan,
+    sidecar_hook::{self, ParticipationDecision, SidecarHook},
     sm_registry::SMRegistry,
     sm_types::UnifiedDuty,
     stake_publication::StakePublicationGate,
@@ -43,6 +48,10 @@ pub struct Pipeline {
     dispatcher: DutyDispatcher,
     nag_dedup: NagDedup,
     stake_publication: StakePublicationGate,
+    sidecar_hook: Option<Arc<dyn SidecarHook>>,
+    /// Whether the hook had a decision ready after the last committed batch. The mux then yields a
+    /// [`UnifiedEvent::SidecarHookDecision`] once every queued observation is handled.
+    sidecar_poll_due: bool,
 }
 
 impl Pipeline {
@@ -75,7 +84,29 @@ impl Pipeline {
             dispatcher,
             nag_dedup: NagDedup::new(nag_dedup_window, nag_dedup_in_flight_timeout),
             stake_publication,
+            sidecar_hook: None,
+            sidecar_poll_due: false,
         }
+    }
+
+    /// Attaches a sidecar hook that decides whether this node takes part in each new deposit.
+    ///
+    /// From then on, every deposit request under the cap starts in `Registered`, with its graphs
+    /// waiting, and stays there until `hook` decides, including one recovered in `Registered`.
+    /// The pipeline asks `hook` after every batch it commits. `decision_rx` is the channel on
+    /// which the hook signals that a decision is ready.
+    ///
+    /// Without a hook (`[sidecar]` not in the config), a new deposit starts in `Accepted` as
+    /// before, and [`Self::run`] accepts any deposit recovered in `Registered` without screening.
+    pub fn with_sidecar_hook(
+        mut self,
+        hook: Arc<dyn SidecarHook>,
+        decision_rx: tokio::sync::mpsc::Receiver<()>,
+    ) -> Self {
+        self.registry.hold_new_deposits();
+        self.event_mux.sidecar_hook_decision_rx = Some(decision_rx);
+        self.sidecar_hook = Some(hook);
+        self
     }
 
     /// Runs the main event loop until shutdown.
@@ -137,9 +168,32 @@ impl Pipeline {
             self.commit_batch(batch, None).await?;
         }
 
+        // Without a sidecar hook nothing screens deposits: a deposit recovered in `Registered`,
+        // for example after `[sidecar]` was removed from the config, is accepted without
+        // screening. Under safe harbour the scan above has aborted every registered deposit.
+        if self.sidecar_hook.is_none() && !self.registry.safe_harbour_active() {
+            let mut applicator =
+                Applicator::new(&mut self.registry, Some(initial_operator_table.pov_idx()));
+            if accept_registered_deposits(&mut applicator)? > 0 {
+                let batch = applicator.finish();
+                self.commit_batch(batch, None).await?;
+            }
+        }
+
+        // With a hook, ask about every deposit recovered in `Registered` now: the next batch may
+        // be a long way off.
+        self.ask_sidecar_hook();
+
         loop {
             // Stage 1: Multiplex event streams
-            let event = self.event_mux.next().await;
+            let event = self
+                .event_mux
+                .next_with_sidecar_poll(self.sidecar_poll_due)
+                .await;
+            if matches!(event, UnifiedEvent::SidecarHookDecision) {
+                // The decisions are applied below, and the hook is asked again after the commit.
+                self.sidecar_poll_due = false;
+            }
 
             // Handle non-routable events (consume `event` on early exit, rebind otherwise)
             let event = match event {
@@ -197,6 +251,9 @@ impl Pipeline {
                     // On first latch: sweep and abort immediately rather than waiting for the next
                     // buried block.
                     UnifiedEvent::SafeHarbour(_) => apply_safe_harbour_scan(&mut applicator)?,
+
+                    // The selected wakeup is handled after routing, before persistence.
+                    UnifiedEvent::SidecarHookDecision => {}
 
                     _ => {
                         trace!(
@@ -264,6 +321,15 @@ impl Pipeline {
                     }
                 }
 
+                if let Some(hook) = &self.sidecar_hook {
+                    for (idx, decision) in sidecar_hook::participation_decisions_for_event(
+                        &event,
+                        applicator.registry(),
+                        hook.as_ref(),
+                    ) {
+                        applicator.apply_participation_decision(idx, decision)?;
+                    }
+                }
                 let batch = applicator.finish();
                 self.commit_batch(batch, nag_reply.as_ref()).await?;
 
@@ -336,7 +402,7 @@ impl Pipeline {
     /// Persists all causal groups before dispatching any duties.
     /// If persistence fails, no duties are dispatched.
     async fn commit_batch(
-        &self,
+        &mut self,
         batch: BatchOutput,
         nag_reply: Option<&NagRequestPayload>,
     ) -> Result<(), PipelineError> {
@@ -344,7 +410,21 @@ impl Pipeline {
             .persist_batches(batch.tracker, &self.registry)
             .await?;
         self.dispatch_duties(batch.duties, nag_reply);
+        self.ask_sidecar_hook();
         Ok(())
+    }
+
+    /// Asks the sidecar hook about every deposit in `Registered`, as after every committed batch.
+    ///
+    /// Asking lets the hook start an evaluation it has not started yet. A decision that is
+    /// already ready is applied on the next [`UnifiedEvent::SidecarHookDecision`], so a takeback
+    /// or safe-harbour observation already queued lands first.
+    fn ask_sidecar_hook(&mut self) {
+        if let Some(hook) = &self.sidecar_hook
+            && !sidecar_hook::participation_decisions(&self.registry, hook.as_ref()).is_empty()
+        {
+            self.sidecar_poll_due = true;
+        }
     }
 
     /// Dispatches duties, dropping the suppressed ones while safe harbour is active. Duties that
@@ -447,6 +527,25 @@ pub(super) async fn process_block(
     Ok(applicator.finish())
 }
 
+/// Accepts every deposit in `Registered` without screening, as when no sidecar hook is attached.
+/// Returns how many it accepted.
+fn accept_registered_deposits(applicator: &mut Applicator<'_>) -> Result<usize, PipelineError> {
+    let registered: Vec<_> = applicator
+        .registry()
+        .deposits()
+        .filter(|(_, sm)| matches!(sm.state(), DepositState::Registered { .. }))
+        .map(|(&deposit_idx, _)| deposit_idx)
+        .collect();
+    for &deposit_idx in &registered {
+        info!(
+            %deposit_idx,
+            "no sidecar hook is attached; accepting a registered deposit without screening"
+        );
+        applicator.apply_participation_decision(deposit_idx, ParticipationDecision::Participate)?;
+    }
+    Ok(registered.len())
+}
+
 /// Seeds the safe-harbour sweep/abort scan through the applicator; a no-op while the latch is
 /// unset.
 fn apply_safe_harbour_scan(applicator: &mut Applicator<'_>) -> Result<(), PipelineError> {
@@ -520,10 +619,13 @@ mod tests {
     use strata_bridge_p2p_types::{
         GossipsubMsg, NagRequest, NagRequestPayload, UnsignedGossipsubMsg,
     };
-    use strata_bridge_sm::deposit::state::DepositState;
+    use strata_bridge_sm::{deposit::state::DepositState, graph::state::GraphState};
 
     use super::*;
-    use crate::testing::{test_populated_registry, test_safe_harbour_address};
+    use crate::testing::{
+        as_registered, as_waiting, test_empty_registry, test_populated_registry,
+        test_safe_harbour_address,
+    };
 
     fn nag_request() -> UnsignedGossipsubMsg {
         UnsignedGossipsubMsg::NagRequestExchange(NagRequest {
@@ -542,6 +644,64 @@ mod tests {
         let BatchOutput { duties, tracker } = applicator.finish();
         assert!(duties.is_empty());
         assert!(tracker.into_batches().is_empty());
+    }
+
+    /// Without a sidecar hook, a deposit recovered in `Registered` (for example after
+    /// `[sidecar]` was removed from the config) moves to `Accepted` and releases its waiting
+    /// graphs, in one causal group.
+    #[test]
+    fn without_a_hook_a_registered_deposit_is_accepted_without_screening() {
+        let populated = test_populated_registry(1);
+        let waiting: Vec<_> = populated
+            .graphs()
+            .filter(|(graph_idx, _)| graph_idx.deposit == 0)
+            .map(|(_, graph)| as_waiting(graph))
+            .collect();
+        assert!(!waiting.is_empty());
+        let mut registry = test_empty_registry();
+        registry
+            .insert_deposit(0, as_registered(populated.get_deposit(&0).unwrap()))
+            .unwrap();
+        for graph in &waiting {
+            registry
+                .insert_graph(graph.context().graph_idx(), graph.clone())
+                .unwrap();
+        }
+
+        let mut applicator = Applicator::new(&mut registry, None);
+        assert_eq!(accept_registered_deposits(&mut applicator).unwrap(), 1);
+        let BatchOutput { tracker, .. } = applicator.finish();
+
+        assert!(matches!(
+            registry.get_deposit(&0).unwrap().state(),
+            DepositState::Accepted { .. }
+        ));
+        for graph in &waiting {
+            assert!(matches!(
+                registry
+                    .get_graph(&graph.context().graph_idx())
+                    .unwrap()
+                    .state(),
+                GraphState::Created {
+                    awaiting_participation: false,
+                    ..
+                }
+            ));
+        }
+        let groups = tracker.into_batches();
+        assert_eq!(
+            groups.len(),
+            1,
+            "the deposit and its graphs persist together"
+        );
+        assert_eq!(groups[0].len(), 1 + waiting.len());
+
+        let mut applicator = Applicator::new(&mut registry, None);
+        assert_eq!(
+            accept_registered_deposits(&mut applicator).unwrap(),
+            0,
+            "an accepted deposit is not accepted again"
+        );
     }
 
     #[test]
