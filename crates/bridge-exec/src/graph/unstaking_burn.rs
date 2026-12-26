@@ -177,6 +177,7 @@ mod tests {
     };
     use corepc_node::{Conf, Node};
     use operator_wallet::{GeneralCustody, OperatorWalletConfig, WalletKind, sync::Backend};
+    use serde_json::{Value, json};
     use strata_bridge_connectors::prelude::ClaimUnstakingPayoutConnector;
     use strata_bridge_tx_graph::transactions::prelude::UnstakingBlockPayoutData;
     use tempfile::TempDir;
@@ -258,29 +259,39 @@ mod tests {
             .expect("general wallet funding should confirm");
     }
 
-    /// Funds the general wallet with a single unconfirmed credit: mature coinbases, then send
-    /// without mining, so the wallet's synced view holds one zero-confirmation UTXO.
-    fn fund_general_wallet_unconfirmed(
+    /// Leaves the general wallet with a single unconfirmed credit, so the wallet's synced view
+    /// holds one zero-confirmation UTXO. The wallet reads no payment from outside while it is
+    /// unconfirmed, so a block holds the credit first, and a reorg returns it to the mempool.
+    async fn fund_general_wallet_unconfirmed(
         bitcoind: &Node,
-        wallet: &OperatorWallet<SqliteStore>,
+        wallet: &mut OperatorWallet<SqliteStore>,
         amount: Amount,
     ) {
+        fund_general_wallet(bitcoind, wallet, amount);
+        wallet
+            .sync()
+            .await
+            .expect("wallet should sync the confirmed credit");
+
+        let tip: String = bitcoind
+            .client
+            .call("getbestblockhash", &[])
+            .expect("node should report its tip");
+        bitcoind
+            .client
+            .call::<Value>("invalidateblock", &[tip.into()])
+            .expect("the block of the credit should be reorged out");
         let mining_address = bitcoind
             .client
             .new_address()
             .expect("mining address should be generated");
         bitcoind
             .client
-            .generate_to_address(101, &mining_address)
-            .expect("coinbase outputs should mature");
-
-        let general_address =
-            Address::from_script(&wallet.general().script_pubkey(), Network::Regtest)
-                .expect("general wallet script should be addressable");
-        bitcoind
-            .client
-            .send_to_address(&general_address, amount)
-            .expect("general wallet should receive an unconfirmed credit");
+            .call::<Value>(
+                "generateblock",
+                &[mining_address.to_string().into(), json!([])],
+            )
+            .expect("an empty block should take its place");
     }
 
     fn unstaking_burn_tx(unstaking_preimage: [u8; 32]) -> UnstakingBlockPayoutTx {
@@ -383,7 +394,7 @@ mod tests {
     async fn select_funding_rejects_unconfirmed_wallet_utxo() {
         let bitcoind = setup_bitcoind();
         let (mut wallet, _data_dir) = wallet(&bitcoind).await;
-        fund_general_wallet_unconfirmed(&bitcoind, &wallet, Amount::from_sat(25_000));
+        fund_general_wallet_unconfirmed(&bitcoind, &mut wallet, Amount::from_sat(25_000)).await;
 
         // The pin is only strong if the wallet actually sees the zero-confirmation UTXO:
         // a wallet view that never surfaces mempool credits would pass this test with the

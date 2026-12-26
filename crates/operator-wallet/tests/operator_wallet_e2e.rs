@@ -30,14 +30,17 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
+    fmt,
     num::NonZeroU32,
     path::Path,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::Duration,
 };
 
 use bdk_bitcoind_rpc::bitcoincore_rpc::{
-    json::CreateRawTransactionInput, jsonrpc::serde_json::Value, RpcApi,
+    json::CreateRawTransactionInput,
+    jsonrpc::{self, serde_json::Value, simple_http::SimpleHttpTransport},
+    Auth, Client, RpcApi,
 };
 use bdk_wallet::{
     bitcoin::{
@@ -60,7 +63,7 @@ use operator_wallet::{
     load_or_create,
     sync::Backend,
     test_utils::{MemoryStore, MemoryStoreError},
-    Error as OperatorWalletError, GeneralCustody, GeneralUtxoPolicy, InitError, LeaseOwner,
+    Error as OperatorWalletError, GeneralCustody, GeneralUtxoPolicy, InitError, Lease, LeaseOwner,
     OperatorWallet, OperatorWalletConfig, PriorChild, ReplacedChild, SqliteStore, WalletKind,
     DEFAULT_PERSIST_EVERY_BLOCKS,
 };
@@ -103,6 +106,66 @@ fn sync_rpc_client(bitcoind: &Node) -> bdk_bitcoind_rpc::bitcoincore_rpc::Client
     let auth = bdk_bitcoind_rpc::bitcoincore_rpc::Auth::CookieFile(cookie_path);
     bdk_bitcoind_rpc::bitcoincore_rpc::Client::new(&bitcoind.rpc_url(), auth)
         .expect("sync rpc client")
+}
+
+/// The method of every call that a [`RecordingTransport`] carried, in order.
+type RecordedCalls = Arc<Mutex<Vec<String>>>;
+
+/// A transport to a node that records the method of every call it carries. A batch records one
+/// entry per call in it.
+struct RecordingTransport {
+    node: SimpleHttpTransport,
+    calls: RecordedCalls,
+}
+
+impl RecordingTransport {
+    fn record<'a>(&self, methods: impl IntoIterator<Item = &'a str>) {
+        self.calls
+            .lock()
+            .expect("the record is not poisoned")
+            .extend(methods.into_iter().map(str::to_owned));
+    }
+}
+
+impl jsonrpc::Transport for RecordingTransport {
+    fn send_request(
+        &self,
+        request: jsonrpc::Request<'_>,
+    ) -> Result<jsonrpc::Response, jsonrpc::Error> {
+        self.record([request.method]);
+        self.node.send_request(request)
+    }
+
+    fn send_batch(
+        &self,
+        requests: &[jsonrpc::Request<'_>],
+    ) -> Result<Vec<jsonrpc::Response>, jsonrpc::Error> {
+        self.record(requests.iter().map(|request| request.method));
+        self.node.send_batch(requests)
+    }
+
+    fn fmt_target(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.node.fmt_target(f)
+    }
+}
+
+/// A client of the running node, and the record of the calls it makes.
+fn recording_rpc_client(bitcoind: &Node) -> (Client, RecordedCalls) {
+    let (user, pass) = Auth::CookieFile(bitcoind.params.cookie_file.clone())
+        .get_user_pass()
+        .expect("the node wrote its cookie");
+    let node = SimpleHttpTransport::builder()
+        .url(&bitcoind.rpc_url())
+        .expect("the node's url")
+        .auth(user.expect("a cookie user"), pass)
+        .build();
+    let calls = RecordedCalls::default();
+    let transport = RecordingTransport {
+        node,
+        calls: calls.clone(),
+    };
+    let client = Client::from_jsonrpc(jsonrpc::Client::with_transport(transport));
+    (client, calls)
 }
 
 /// Constructs a deterministic keypair from `seed`.
@@ -249,6 +312,32 @@ fn sign_and_finalize_with(mut psbt: Psbt, keys: &[Keypair]) -> Transaction {
     psbt.extract_tx().expect("extract")
 }
 
+/// Funds one reserved output of `value` from confirmed general funds and broadcasts the funding
+/// transaction, which stays in the mempool. Returns its txid and the lease on its inputs.
+fn broadcast_refill(
+    bitcoind: &Node,
+    wallet: &mut OperatorWallet<MemoryStore>,
+    general_kp: Keypair,
+    value: Amount,
+) -> (Txid, Lease) {
+    let funded = wallet
+        .create_reserved_utxos(
+            FeeRate::from_sat_per_vb(5).unwrap(),
+            value,
+            1,
+            GeneralUtxoPolicy::ConfirmedOnly,
+            LeaseOwner::ClaimFundingRefill,
+        )
+        .expect("refill");
+    let (psbt, lease) = funded.into_parts();
+    let signed = sign_and_finalize(psbt, general_kp);
+    bitcoind
+        .client
+        .send_raw_transaction(&signed)
+        .expect("broadcast the refill");
+    (signed.compute_txid(), lease)
+}
+
 /// The payout descriptor and the wallet's own receive script must be the SAME script:
 /// payouts then arrive as ordinary wallet UTXOs (BDK tracks them) and are spent — including
 /// CPFP force-spends of the unconfirmed payout — with the same tap-tweaking signer as any
@@ -271,8 +360,9 @@ async fn payout_descriptor_is_the_wallet_receive_script() {
 }
 
 /// The watch-only view of a Fireblocks vault reads everything from the node. A payment shows up
-/// unconfirmed from the mempool and confirmed from a block, a child of the vault spends P2WPKH
-/// inputs at the planned rate, and a sync keeps the lease on the input that the mempool spends.
+/// confirmed from a block, a child of the vault spends P2WPKH inputs at the planned rate and its
+/// change shows up unconfirmed from the mempool, and a sync keeps the lease on the input that the
+/// mempool spends.
 #[cfg(feature = "fireblocks")]
 #[tokio::test]
 #[serial]
@@ -329,8 +419,6 @@ async fn a_vault_view_tracks_its_script_on_the_node() {
         .client
         .send_to_address(&vault_address, Amount::from_btc(0.5).unwrap())
         .expect("fund the vault");
-    wallet.sync().await.expect("sync the mempool");
-    assert_eq!(wallet.general().list_utxos()[0].confirmations, 0);
 
     let miner = bitcoind.client.new_address().expect("miner");
     bitcoind
@@ -498,28 +586,27 @@ async fn a_named_input_outside_the_general_wallet_is_an_unknown_input() {
 #[serial]
 async fn create_reserved_utxos_reports_only_unconfirmed_general_utxos() {
     let bitcoind = setup_bitcoind();
-    let (mut wallet, _, general_pubkey) =
-        build_operator_wallet(&bitcoind, 13, 14, 0, Amount::ZERO).await;
+    let (mut wallet, general_kp, _) =
+        build_operator_wallet(&bitcoind, 13, 14, 1, Amount::from_btc(1.0).unwrap()).await;
 
-    let unconfirmed_amount = Amount::from_btc(1.0).unwrap();
-    let general_address = Address::p2tr(&Secp256k1::new(), general_pubkey, None, Network::Regtest);
-    bitcoind
-        .client
-        .send_to_address(&general_address, unconfirmed_amount)
-        .expect("send unconfirmed funds");
-    wallet.sync().await.expect("sync unconfirmed deposit");
+    // A refill spends the only confirmed coin, which leaves the general wallet its unconfirmed
+    // change.
+    let value = Amount::from_btc(0.01).unwrap();
+    let (_, _refill_lease) = broadcast_refill(&bitcoind, &mut wallet, general_kp, value);
+    wallet.sync().await.expect("sync unconfirmed change");
 
     let general_utxos = wallet.general().list_utxos();
     assert_eq!(general_utxos.len(), 1, "one general-wallet UTXO");
     assert_eq!(
         general_utxos[0].confirmations, 0,
-        "deposit must be unconfirmed"
+        "the change must be unconfirmed"
     );
+    let unconfirmed_amount = general_utxos[0].amount;
 
     let err = wallet
         .create_reserved_utxos(
             FeeRate::from_sat_per_vb(5).unwrap(),
-            Amount::from_btc(0.01).unwrap(),
+            value,
             1,
             GeneralUtxoPolicy::ConfirmedOnly,
             LeaseOwner::ClaimFundingRefill,
@@ -537,8 +624,43 @@ async fn create_reserved_utxos_reports_only_unconfirmed_general_utxos() {
         "expected the unconfirmed-only error, got {err:?}"
     );
     assert!(
-        wallet.leased_outpoints().is_empty(),
+        !wallet
+            .leased_outpoints()
+            .contains(&general_utxos[0].outpoint),
         "failed refill must not lease the unconfirmed UTXO"
+    );
+}
+
+/// A payment that spends no output of the wallets is not read from the mempool. The wallet sees it
+/// once a block holds it.
+#[tokio::test]
+#[serial]
+async fn an_outside_payment_appears_once_it_confirms() {
+    let bitcoind = setup_bitcoind();
+    let (mut wallet, _, general_pubkey) =
+        build_operator_wallet(&bitcoind, 15, 16, 0, Amount::ZERO).await;
+
+    let general_address = Address::p2tr(&Secp256k1::new(), general_pubkey, None, Network::Regtest);
+    bitcoind
+        .client
+        .send_to_address(&general_address, Amount::from_btc(1.0).unwrap())
+        .expect("send funds");
+    wallet.sync().await.expect("sync with the payment pending");
+    assert!(
+        wallet.general().list_utxos().is_empty(),
+        "a payment from outside is not seen while it is unconfirmed"
+    );
+
+    mine(&bitcoind, 1);
+    wallet
+        .sync()
+        .await
+        .expect("sync with the payment confirmed");
+    let general_utxos = wallet.general().list_utxos();
+    assert_eq!(general_utxos.len(), 1, "the confirmed payment is seen");
+    assert_eq!(
+        general_utxos[0].confirmations, 1,
+        "the payment has the confirmation of its block"
     );
 }
 
@@ -546,28 +668,29 @@ async fn create_reserved_utxos_reports_only_unconfirmed_general_utxos() {
 #[serial]
 async fn create_reserved_utxos_excludes_unconfirmed_when_confirmed_funds_are_available() {
     let bitcoind = setup_bitcoind();
-    let (mut wallet, _, general_pubkey) =
-        build_operator_wallet(&bitcoind, 17, 18, 1, Amount::from_btc(1.0).unwrap()).await;
+    let (mut wallet, general_kp, _) =
+        build_operator_wallet(&bitcoind, 17, 18, 2, Amount::from_btc(1.0).unwrap()).await;
 
-    let confirmed_outpoint = wallet.general().list_utxos()[0].outpoint;
-    let general_address = Address::p2tr(&Secp256k1::new(), general_pubkey, None, Network::Regtest);
-    bitcoind
-        .client
-        .send_to_address(&general_address, Amount::from_btc(0.5).unwrap())
-        .expect("send unconfirmed funds");
+    // A refill spends one of the two confirmed coins and leaves its change unconfirmed.
+    let value = Amount::from_btc(0.01).unwrap();
+    let (_, _refill_lease) = broadcast_refill(&bitcoind, &mut wallet, general_kp, value);
     wallet.sync().await.expect("sync mixed funds");
 
-    let unconfirmed_outpoint = wallet
-        .general()
-        .list_utxos()
-        .into_iter()
+    let general_utxos = wallet.general().list_utxos();
+    let confirmed_outpoint = general_utxos
+        .iter()
+        .find(|utxo| utxo.confirmations > 0)
+        .expect("confirmed UTXO")
+        .outpoint;
+    let unconfirmed_outpoint = general_utxos
+        .iter()
         .find(|utxo| utxo.confirmations == 0)
         .expect("unconfirmed UTXO")
         .outpoint;
     let funded = wallet
         .create_reserved_utxos(
             FeeRate::from_sat_per_vb(5).unwrap(),
-            Amount::from_btc(0.01).unwrap(),
+            value,
             1,
             GeneralUtxoPolicy::ConfirmedOnly,
             LeaseOwner::ClaimFundingRefill,
@@ -702,21 +825,35 @@ async fn settled_accepts_unconfirmed_outputs_only_from_own_refills() {
     let utxo_value = Amount::from_btc(0.01).unwrap();
     let bury_depth = 2;
 
+    // The block that confirms the external payment below is the last of the burial.
     let miner_addr = bitcoind.client.new_address().expect("miner");
     bitcoind
         .client
-        .generate_to_address(bury_depth as usize, &miner_addr)
+        .generate_to_address(bury_depth as usize - 1, &miner_addr)
         .expect("bury inputs");
-    wallet.sync().await.expect("sync buried inputs");
 
     // Two pool-sized outputs, both unconfirmed: one paid in by bitcoind's wallet, one from our
-    // own refill.
+    // own refill. The wallet sees the outside payment unconfirmed because a block held it first:
+    // a reorg returns it to the mempool, and the wallet follows a transaction that it holds.
     let reserved_address = Address::from_script(&wallet.reserved_script_pubkey(), Network::Regtest)
         .expect("reserved address");
-    bitcoind
+    let rpc = sync_rpc_client(&bitcoind);
+    let external_txid = bitcoind
         .client
         .send_to_address(&reserved_address, utxo_value)
-        .expect("send external output");
+        .expect("send external output")
+        .txid()
+        .expect("a txid");
+    mine(&bitcoind, 1);
+    wallet.sync().await.expect("sync buried inputs");
+    let height = rpc.get_block_count().expect("height");
+    rpc.invalidate_block(&rpc.get_block_hash(height).expect("block hash"))
+        .expect("invalidate");
+    mine_block_with(&bitcoind, &[]);
+    assert!(
+        rpc.get_mempool_entry(&external_txid).is_ok(),
+        "the reorg returned the external payment to the mempool"
+    );
     let funded = wallet
         .create_reserved_utxos(
             FeeRate::from_sat_per_vb(5).unwrap(),
@@ -1213,6 +1350,72 @@ async fn sync_commits_in_batches_bounded_by_the_cadence() {
     }
 }
 
+/// A sync asks the node about the wallets' own outpoints, so what it costs does not follow the size
+/// of the node's mempool. The mempool is the node's, not a wallet's, so both wallets share one
+/// lookup.
+#[tokio::test]
+#[serial]
+async fn a_sync_costs_the_same_whatever_the_mempool_holds() {
+    let bitcoind = setup_bitcoind();
+    let (client, calls) = recording_rpc_client(&bitcoind);
+    let (_, general_pubkey) = keypair_from_seed(21);
+    let (_, reserved_pubkey) = keypair_from_seed(22);
+    let stores = Stores::default();
+    let mut wallet = OperatorWallet::load_or_create(
+        GeneralCustody::SecretService {
+            general_key: general_pubkey,
+            store: stores.general.clone(),
+        },
+        reserved_pubkey,
+        OperatorWalletConfig::new(0, Network::Regtest),
+        Backend::BitcoinCore(Arc::new(client)),
+        stores.reserved.clone(),
+        None,
+        BTreeSet::new(),
+    )
+    .await
+    .expect("wallet init");
+    let general_address = Address::p2tr(&Secp256k1::new(), general_pubkey, None, Network::Regtest);
+    bitcoind
+        .client
+        .send_to_address(&general_address, Amount::from_btc(0.5).unwrap())
+        .expect("fund the general wallet");
+    mine(&bitcoind, 1);
+    wallet.sync().await.expect("initial sync");
+
+    calls.lock().expect("the record is not poisoned").clear();
+    wallet.sync().await.expect("sync with an empty mempool");
+    let quiet = std::mem::take(&mut *calls.lock().expect("the record is not poisoned"));
+
+    // Payments inside the node's own wallet, which concern neither wallet under test.
+    let sink = bitcoind.client.new_address().expect("sink address");
+    for _ in 0..25 {
+        bitcoind
+            .client
+            .send_to_address(&sink, Amount::from_btc(0.001).unwrap())
+            .expect("fill the mempool");
+    }
+    wallet.sync().await.expect("sync with a busy mempool");
+    let busy = std::mem::take(&mut *calls.lock().expect("the record is not poisoned"));
+
+    assert_eq!(
+        busy, quiet,
+        "a sync makes the same calls whatever the mempool holds"
+    );
+    assert_eq!(
+        quiet
+            .iter()
+            .filter(|method| *method == "gettxspendingprevout")
+            .count(),
+        1,
+        "the general and the reserved wallet share one lookup of their outpoints"
+    );
+    assert!(
+        !quiet.iter().any(|method| method == "getrawmempool"),
+        "a sync does not list the mempool"
+    );
+}
+
 #[tokio::test]
 #[serial]
 async fn failed_commit_aborts_the_attempt_and_the_retry_leaves_no_gaps() {
@@ -1231,7 +1434,7 @@ async fn failed_commit_aborts_the_attempt_and_the_retry_leaves_no_gaps() {
     let backend = Backend::BitcoinCore(Arc::new(sync_rpc_client(&bitcoind)));
 
     backend
-        .sync_wallet(&mut wallet, &mut store, cadence)
+        .sync_blocks(&mut wallet, &mut store, cadence)
         .await
         .expect_err("injected persist failure must abort the attempt");
     assert_eq!(
@@ -1244,7 +1447,7 @@ async fn failed_commit_aborts_the_attempt_and_the_retry_leaves_no_gaps() {
     assert_eq!(persisted_tip, 25, "only the successful batch is durable");
 
     backend
-        .sync_wallet(&mut wallet, &mut store, cadence)
+        .sync_blocks(&mut wallet, &mut store, cadence)
         .await
         .expect("retry succeeds");
     assert!(
@@ -1342,59 +1545,49 @@ async fn reorg_rolls_back_the_persisted_chain_and_reanchors_reserved_utxos() {
     assert_eq!(wallet.reserved_utxos_with_value(value).len(), 1);
 }
 
+/// The store keeps no mempool transaction, so a restart forgets an unconfirmed refill, and the
+/// first sync reads it from the node again.
 #[tokio::test]
 #[serial]
-async fn an_unconfirmed_payment_is_not_spendable_after_a_restart() {
+async fn an_unconfirmed_refill_is_spendable_after_a_restart_once_a_sync_finds_it() {
     let bitcoind = setup_bitcoind();
     let stores = Stores::default();
-    let mut wallet = open_wallet(
-        &bitcoind,
-        33,
-        34,
-        &stores,
-        None,
-        DEFAULT_PERSIST_EVERY_BLOCKS,
-    )
-    .await;
-    wallet.sync().await.expect("initial sync");
+    let (mut wallet, general_kp, _) = wallet_with_one_buried_coin(&bitcoind, &stores, 33, 0).await;
 
-    // A payment to the reserved script that later leaves the mempool cannot be evicted from the
-    // wallet with this BDK version, so its mempool timestamp is kept in memory only.
+    // A transaction that later leaves the mempool cannot be evicted from the wallet with this BDK
+    // version, so its mempool timestamp is kept in memory only.
     let value = Amount::from_btc(0.01).unwrap();
-    let reserved_addr = Address::from_script(&wallet.reserved_script_pubkey(), Network::Regtest)
-        .expect("reserved address");
-    bitcoind
-        .client
-        .send_to_address(&reserved_addr, value)
-        .expect("send to reserved script");
+    let (txid, _refill_lease) = broadcast_refill(&bitcoind, &mut wallet, general_kp, value);
     wallet
         .sync()
         .await
-        .expect("sync with the payment in the mempool");
+        .expect("sync with the refill in the mempool");
 
     let pool = wallet.reserved_utxos_with_value(value);
-    assert_eq!(pool.len(), 1, "unconfirmed payment visible in memory");
-    assert_eq!(pool[0].confirmations, 0);
-    let txid = pool[0].outpoint.txid;
+    assert_eq!(pool.len(), 1, "unconfirmed refill visible in memory");
+    assert_eq!(pool[0].confirmations, 0, "the refill is unconfirmed");
+    assert_eq!(pool[0].outpoint.txid, txid, "the pool member is the refill");
 
-    // Nothing about it reaches the store, so repeated payments that never confirm cannot grow it.
-    let aggregate = stores.reserved.aggregate();
-    assert!(
-        !aggregate
-            .tx_graph
-            .txs
-            .iter()
-            .any(|tx| tx.compute_txid() == txid),
-        "an unconfirmed transaction must not be persisted"
-    );
-    assert!(
-        aggregate.tx_graph.last_seen.is_empty(),
-        "mempool timestamps must not be persisted"
-    );
+    // Nothing about it reaches a store, so repeated refills that never confirm cannot grow it.
+    for store in [&stores.general, &stores.reserved] {
+        let aggregate = store.aggregate();
+        assert!(
+            !aggregate
+                .tx_graph
+                .txs
+                .iter()
+                .any(|tx| tx.compute_txid() == txid),
+            "an unconfirmed transaction must not be persisted"
+        );
+        assert!(
+            aggregate.tx_graph.last_seen.is_empty(),
+            "mempool timestamps must not be persisted"
+        );
+    }
 
-    // So a restart cannot hand the payment out as a pool member.
+    // So a restart cannot hand the refill out as a pool member.
     drop(wallet);
-    let wallet = open_wallet(
+    let mut wallet = open_wallet(
         &bitcoind,
         33,
         34,
@@ -1405,52 +1598,45 @@ async fn an_unconfirmed_payment_is_not_spendable_after_a_restart() {
     .await;
     assert!(
         wallet.reserved_utxos_with_value(value).is_empty(),
-        "an unconfirmed payment must not be spendable after a restart"
+        "an unconfirmed refill must not be spendable after a restart"
     );
     assert!(
         stores.reserved.aggregate().tx_graph.txs.is_empty(),
         "the store holds no unanchored transactions"
     );
+
+    // The general coin that the refill spends is in the store, and the node names its spender.
+    wallet.sync().await.expect("sync after the restart");
+    let pool = wallet.reserved_utxos_with_value(value);
+    assert_eq!(
+        pool.len(),
+        1,
+        "the first sync after a restart reads the refill from the node"
+    );
+    assert_eq!(pool[0].outpoint.txid, txid, "the pool member is the refill");
 }
 
 #[tokio::test]
 #[serial]
-async fn a_payment_seen_in_the_mempool_survives_confirmation_and_restart() {
+async fn a_refill_seen_in_the_mempool_survives_confirmation_and_restart() {
     let bitcoind = setup_bitcoind();
     let stores = Stores::default();
-    let mut wallet = open_wallet(
-        &bitcoind,
-        35,
-        36,
-        &stores,
-        None,
-        DEFAULT_PERSIST_EVERY_BLOCKS,
-    )
-    .await;
-    wallet.sync().await.expect("initial sync");
+    let (mut wallet, general_kp, _) = wallet_with_one_buried_coin(&bitcoind, &stores, 35, 0).await;
 
     let value = Amount::from_btc(0.02).unwrap();
-    let reserved_addr = Address::from_script(&wallet.reserved_script_pubkey(), Network::Regtest)
-        .expect("reserved address");
-    bitcoind
-        .client
-        .send_to_address(&reserved_addr, value)
-        .expect("send to reserved script");
+    let (_, _refill_lease) = broadcast_refill(&bitcoind, &mut wallet, general_kp, value);
 
     // Seen unconfirmed first, then confirmed: applying the block stages only the anchor, because
     // the transaction is already in the wallet's graph.
     wallet
         .sync()
         .await
-        .expect("sync with the payment in the mempool");
+        .expect("sync with the refill in the mempool");
     mine(&bitcoind, 1);
-    wallet
-        .sync()
-        .await
-        .expect("sync with the payment confirmed");
+    wallet.sync().await.expect("sync with the refill confirmed");
     let pool = wallet.reserved_utxos_with_value(value);
-    assert_eq!(pool.len(), 1);
-    assert_eq!(pool[0].confirmations, 1);
+    assert_eq!(pool.len(), 1, "the confirmed refill is in the pool");
+    assert_eq!(pool[0].confirmations, 1, "the refill has one confirmation");
 
     drop(wallet);
     let mut wallet = open_wallet(
@@ -1467,9 +1653,12 @@ async fn a_payment_seen_in_the_mempool_survives_confirmation_and_restart() {
     assert_eq!(
         pool.len(),
         1,
-        "a confirmed payment first seen in the mempool must survive a restart"
+        "a confirmed refill first seen in the mempool must survive a restart"
     );
-    assert!(pool[0].confirmations >= 1);
+    assert!(
+        pool[0].confirmations >= 1,
+        "the refill is still confirmed after the restart"
+    );
 }
 
 /// Spends `txid`'s first input again, paying the node's own wallet a much higher fee, so `txid` is
@@ -1635,33 +1824,32 @@ async fn a_store_ahead_of_the_node_is_refused() {
 async fn a_lease_survives_its_funding_leaving_the_mempool() {
     let bitcoind = setup_bitcoind();
     let stores = Stores::default();
-    let mut wallet = open_wallet(
-        &bitcoind,
-        43,
-        44,
-        &stores,
-        None,
-        DEFAULT_PERSIST_EVERY_BLOCKS,
-    )
-    .await;
+    let (mut wallet, general_kp, coin) =
+        wallet_with_one_buried_coin(&bitcoind, &stores, 43, 0).await;
     let rpc = sync_rpc_client(&bitcoind);
-    wallet.sync().await.expect("initial sync");
 
-    // An unconfirmed payment to the reserved script, leased as the claim-funding path would.
+    // An unconfirmed refill output, leased as the claim-funding path would.
     let value = Amount::from_btc(0.04).unwrap();
-    let reserved_addr = Address::from_script(&wallet.reserved_script_pubkey(), Network::Regtest)
-        .expect("reserved address");
-    bitcoind
-        .client
-        .send_to_address(&reserved_addr, value)
-        .expect("send to reserved script");
-    wallet.sync().await.expect("sync with the payment pending");
+    let (_, refill_lease) = broadcast_refill(&bitcoind, &mut wallet, general_kp, value);
+    wallet.sync().await.expect("sync with the refill pending");
     let leased = wallet.reserved_utxos_with_value(value)[0].outpoint;
     wallet.lease_committed(vec![leased], LeaseOwner::ClaimFunding);
 
-    // The payment leaves the mempool, so it is no longer spendable, but nothing has spent it.
-    replace(&bitcoind, &rpc, leased.txid);
-    wallet.sync().await.expect("sync with the payment gone");
+    // A spend of the same general coin at a higher fee replaces the refill, so its output is no
+    // longer spendable, but nothing has spent it.
+    drop(refill_lease);
+    let sink = bitcoind
+        .client
+        .new_address()
+        .expect("sink address")
+        .script_pubkey();
+    rpc.send_raw_transaction(&spend_of(&coin, &general_kp, &[], sink))
+        .expect("replace the refill");
+    assert!(
+        rpc.get_mempool_entry(&leased.txid).is_err(),
+        "the refill is gone from the mempool"
+    );
+    wallet.sync().await.expect("sync with the refill gone");
     assert!(
         wallet.reserved_utxos_with_value(value).is_empty(),
         "gone from the mempool, so not offered for spending"

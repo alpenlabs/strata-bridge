@@ -481,6 +481,7 @@ mod tests {
         GeneralCustody, OperatorWallet, OperatorWalletConfig, SqliteStore, WalletKind,
         sync::Backend,
     };
+    use serde_json::{Value, json};
     use strata_bridge_db::types::StakeFundingReservation;
 
     use super::{created_reservation_fee, select_stake_funding};
@@ -531,7 +532,37 @@ mod tests {
             .client
             .send_to_address(&general_address, Amount::from_sat(100_000))
             .expect("fund the general wallet");
+
+        // The wallet reads no payment from outside while it is unconfirmed. A block holds the
+        // credit first, and a reorg returns it to the mempool.
+        bitcoind
+            .client
+            .generate_to_address(1, &miner)
+            .expect("confirm the credit");
+        wallet.sync().await.expect("sync sees the credit confirmed");
+        let tip: String = bitcoind
+            .client
+            .call("getbestblockhash", &[])
+            .expect("the tip");
+        bitcoind
+            .client
+            .call::<Value>("invalidateblock", &[tip.into()])
+            .expect("reorg the credit out");
+        bitcoind
+            .client
+            .call::<Value>("generateblock", &[miner.to_string().into(), json!([])])
+            .expect("mine an empty block");
         wallet.sync().await.expect("sync sees the mempool credit");
+        assert_eq!(
+            wallet
+                .general()
+                .list_utxos()
+                .iter()
+                .map(|utxo| utxo.confirmations)
+                .collect::<Vec<_>>(),
+            [0],
+            "the credit is a zero-confirmation general output"
+        );
 
         let fee_rate = FeeRate::from_sat_per_vb(2).expect("valid rate");
         let amount = Amount::from_sat(50_000);

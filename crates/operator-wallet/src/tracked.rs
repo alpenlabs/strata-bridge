@@ -13,6 +13,13 @@
 //! canonical after it leaves the mempool, so its own spent marker is not a fact about the chain.
 //! The classifier asks the node instead: a spender counts only while a block or the mempool holds
 //! it.
+//!
+//! # What the wallet knows of the mempool
+//!
+//! A sync reads the mempool by outpoint, not as a whole (see [`mempool_query`]). The wallet
+//! therefore sees every mempool transaction that spends one of its outputs, and what such a
+//! transaction pays back. A payment from outside spends none of its outputs, and is an output of
+//! the wallet only once a block holds it.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -34,7 +41,7 @@ use crate::{
     config::OperatorWalletConfig,
     persist::{ensure_backend_not_behind, load_or_create, InitError, PersistedWallet, WalletStore},
     plan::FundingInput,
-    sync::{Backend, SyncError},
+    sync::{Backend, MempoolQuery, MempoolSnapshot, SyncError},
 };
 
 /// One output of a wallet as of the last sync, spent or not.
@@ -102,9 +109,10 @@ impl From<&UtxoInfo> for TxOut {
 /// An output of the wallet, as the chain and the wallet graph place it.
 type Output = FullTxOut<ConfirmationBlockTime>;
 
-/// The node's mempool as of the last successful sync.
+/// What the node's mempool held for the wallets as of the last successful sync.
 #[derive(Debug, Default)]
 struct MempoolView {
+    /// The mempool transactions that the sync read. See [`MempoolSnapshot::txids`].
     txids: HashSet<Txid>,
     /// Whether the last sync attempt finished. A failed sync can apply blocks and transactions
     /// that `txids` does not reflect, so a spender absent from `txids` proves nothing until a sync
@@ -168,17 +176,34 @@ impl<P: WalletStore> TrackedWallet<P> {
         })
     }
 
-    /// Syncs against the node and persists the staged chain state. See
-    /// [`Backend::sync_wallet`].
-    pub(crate) async fn sync(&mut self) -> Result<(), SyncError> {
+    /// Takes the node's new blocks and persists the staged chain state. See
+    /// [`Backend::sync_blocks`]. The mempool view counts as unfinished until
+    /// [`Self::apply_mempool`] follows.
+    pub(crate) async fn sync_blocks(&mut self) -> Result<(), SyncError> {
         self.mempool.synced = false;
-        self.mempool.txids = self
-            .backend
-            .sync_wallet(&mut self.wallet, &mut self.store, self.persist_every_blocks)
-            .await?;
+        self.backend
+            .sync_blocks(&mut self.wallet, &mut self.store, self.persist_every_blocks)
+            .await
+    }
+
+    /// What a read of the node's mempool asks about for this wallet. See [`mempool_query`].
+    pub(crate) fn mempool_query(&self) -> MempoolQuery {
+        mempool_query(&self.wallet, &self.script_pubkey)
+    }
+
+    /// Takes `snapshot` as the view of the node's mempool, which finishes a sync. The snapshot
+    /// must answer [`Self::mempool_query`] at the tip that [`Self::sync_blocks`] left this wallet
+    /// at.
+    ///
+    /// The transactions go into memory only, and everything they stage is dropped: a persisted
+    /// unconfirmed transaction could never be evicted, and the stream of them is unbounded.
+    pub(crate) fn apply_mempool(&mut self, snapshot: &MempoolSnapshot) {
+        self.wallet
+            .apply_unconfirmed_txs(snapshot.txs.iter().cloned());
+        let _ = self.wallet.take_staged();
+        self.mempool.txids.clone_from(&snapshot.txids);
         self.mempool.synced = true;
         self.mempool.ever_synced = true;
-        Ok(())
     }
 
     /// The script of this wallet.
@@ -245,6 +270,29 @@ fn outputs_at<'a>(
             outpoints.into_iter().map(|outpoint| ((), outpoint)),
         )
         .map(|(_, output)| output)
+}
+
+/// What a read of the node's mempool asks about for `wallet`, which owns `script`.
+///
+/// The spenders of two kinds of outpoint cover every mempool transaction that the wallet acts on.
+/// An output of the wallet that no block spends is one that a mempool transaction can spend. An
+/// outpoint that an unconfirmed transaction of the wallet spends is one whose spender says whether
+/// that transaction is still in the mempool, or what replaced it.
+fn mempool_query(wallet: &Wallet, script: &ScriptBuf) -> MempoolQuery {
+    let unspent_in_chain = all_outputs(wallet)
+        .filter(|output| !matches!(output.spent_by, Some((ChainPosition::Confirmed { .. }, _))))
+        .map(|output| output.outpoint);
+    let spent_unconfirmed = wallet
+        .transactions()
+        .filter(|tx| !tx.chain_position.is_confirmed() && !tx.tx_node.is_coinbase())
+        .flat_map(|tx| {
+            let spent = tx.tx_node.input.iter().map(|input| input.previous_output);
+            spent.collect::<Vec<_>>()
+        });
+    MempoolQuery {
+        scripts: vec![script.clone()],
+        outpoints: unspent_in_chain.chain(spent_unconfirmed).collect(),
+    }
 }
 
 /// The states of those of `outpoints` that pay `wallet`. A wallet transaction also carries
@@ -491,6 +539,77 @@ mod tests {
             h1,
             OutPoint::new(payment.compute_txid(), 0),
         )
+    }
+
+    /// The outpoints that the mempool query of `wallet` asks about.
+    fn asked(wallet: &Wallet, script: &ScriptBuf) -> BTreeSet<OutPoint> {
+        mempool_query(wallet, script)
+            .outpoints
+            .into_iter()
+            .collect()
+    }
+
+    #[test]
+    fn the_mempool_query_asks_about_every_output_that_no_block_spends() {
+        let (mut wallet, script) = wallet(9);
+        let genesis = wallet.latest_checkpoint().block_id();
+        let h1 = block(1, 1);
+        let foreign = ScriptBuf::new_op_return([]);
+        let (unspent, pending, spent) = (
+            pay(source(1), &script, 100_000),
+            pay(source(2), &script, 100_000),
+            pay(source(3), &script, 100_000),
+        );
+        let output = |tx: &Transaction| OutPoint::new(tx.compute_txid(), 0);
+        let mempool_spend = pay(output(&pending), &foreign, 90_000);
+        let block_spend = pay(output(&spent), &foreign, 90_000);
+        apply(
+            &mut wallet,
+            &[genesis, h1],
+            &[
+                (&unspent, Some(h1)),
+                (&pending, Some(h1)),
+                (&spent, Some(h1)),
+                (&mempool_spend, None),
+                (&block_spend, Some(h1)),
+            ],
+        );
+
+        assert_eq!(
+            asked(&wallet, &script),
+            BTreeSet::from([output(&unspent), output(&pending)]),
+            "an output is asked about until a block spends it, whatever the mempool does"
+        );
+        assert_eq!(
+            mempool_query(&wallet, &script).scripts,
+            [script],
+            "the query names the script of the wallet"
+        );
+    }
+
+    /// A payment from outside spends no output of the wallet. The outpoint that it spends is the
+    /// only way to ask the node whether the payment is back in the mempool after a reorg.
+    #[test]
+    fn the_mempool_query_asks_about_the_inputs_of_an_unconfirmed_transaction() {
+        let (mut wallet, script) = wallet(9);
+        let genesis = wallet.latest_checkpoint().block_id();
+        let h1 = block(1, 1);
+        let payment = pay(source(1), &script, 100_000);
+        let output = OutPoint::new(payment.compute_txid(), 0);
+
+        apply(&mut wallet, &[genesis, h1], &[(&payment, Some(h1))]);
+        assert_eq!(
+            asked(&wallet, &script),
+            BTreeSet::from([output]),
+            "nothing in the mempool can replace a payment that a block holds"
+        );
+
+        apply(&mut wallet, &[genesis, block(1, 11)], &[]);
+        assert_eq!(
+            asked(&wallet, &script),
+            BTreeSet::from([output, source(1)]),
+            "the spender of its input says whether a reorged-out payment is in the mempool"
+        );
     }
 
     /// A payment seen in the mempool, confirmed, then reorged out and gone from the mempool. BDK
@@ -881,6 +1000,19 @@ mod tests {
         tx
     }
 
+    /// Syncs `wallet` alone against its node, as the operator wallet syncs its two wallets.
+    async fn sync(wallet: &mut TrackedWallet<MemoryStore>) {
+        let snapshot = loop {
+            let tip = wallet.backend.tip_hash().await.expect("the node's tip");
+            wallet.sync_blocks().await.expect("the node's blocks");
+            let read = wallet.backend.mempool_at(tip, wallet.mempool_query()).await;
+            if let Some(snapshot) = read.expect("the mempool") {
+                break snapshot;
+            }
+        };
+        wallet.apply_mempool(&snapshot);
+    }
+
     /// The state of `coin` in `wallet`.
     fn spend_of(wallet: &TrackedWallet<MemoryStore>, coin: OutPoint) -> OutputSpend {
         wallet
@@ -920,7 +1052,7 @@ mod tests {
             wallet.list_utxos().is_empty(),
             "nothing is spendable before the first sync"
         );
-        wallet.sync().await.expect("sync");
+        sync(&mut wallet).await;
         let rpc = rpc_client(&node);
         assert_eq!(
             u64::from(wallet.tip().height),
@@ -940,7 +1072,7 @@ mod tests {
         node.client
             .send_raw_transaction(&first)
             .expect("broadcast the spend");
-        wallet.sync().await.expect("sync");
+        sync(&mut wallet).await;
         assert_eq!(
             spend_of(&wallet, coin.outpoint),
             OutputSpend::InMempool(vec![first.compute_txid()]),
@@ -958,7 +1090,7 @@ mod tests {
             OutputSpend::Unspent,
             "the store keeps no mempool transaction, so before a sync the spend is unknown"
         );
-        wallet.sync().await.expect("sync");
+        sync(&mut wallet).await;
         assert_eq!(
             spend_of(&wallet, coin.outpoint),
             OutputSpend::InMempool(vec![first.compute_txid()]),
@@ -969,7 +1101,7 @@ mod tests {
         node.client
             .send_raw_transaction(&replacement)
             .expect("broadcast the replacement");
-        wallet.sync().await.expect("sync");
+        sync(&mut wallet).await;
         assert_eq!(
             spend_of(&wallet, coin.outpoint),
             OutputSpend::InMempool(vec![replacement.compute_txid()]),
@@ -977,7 +1109,7 @@ mod tests {
         );
 
         mine(&node, 1);
-        wallet.sync().await.expect("sync");
+        sync(&mut wallet).await;
         assert_eq!(
             spend_of(&wallet, coin.outpoint),
             OutputSpend::Confirmed { confirmations: 1 },
