@@ -89,15 +89,20 @@ impl Pipeline {
         }
     }
 
-    /// Attaches a sidecar hook that decides whether this node takes part in each new deposit.
+    /// Attaches a sidecar hook that decides whether this node takes part in each new deposit and
+    /// whether it pays each withdrawal assigned to it.
     ///
     /// From then on, every deposit request under the cap starts in `Registered`, with its graphs
     /// waiting, and stays there until `hook` decides, including one recovered in `Registered`.
     /// The pipeline asks `hook` after every batch it commits. `decision_rx` is the channel on
     /// which the hook signals that a decision is ready.
     ///
+    /// The fulfillment executor checks `hook` before it pays a withdrawal, next to its deadline
+    /// check; see [`strata_bridge_exec::sidecar_hook`]. The pipeline holds no withdrawal duty.
+    ///
     /// Without a hook (`[sidecar]` not in the config), a new deposit starts in `Accepted` as
-    /// before, and [`Self::run`] accepts any deposit recovered in `Registered` without screening.
+    /// before, [`Self::run`] accepts any deposit recovered in `Registered` without screening, and
+    /// withdrawals are paid as before.
     pub fn with_sidecar_hook(
         mut self,
         hook: Arc<dyn SidecarHook>,
@@ -105,6 +110,7 @@ impl Pipeline {
     ) -> Self {
         self.registry.hold_new_deposits();
         self.event_mux.sidecar_hook_decision_rx = Some(decision_rx);
+        self.dispatcher.set_sidecar_hook(hook.clone());
         self.sidecar_hook = Some(hook);
         self
     }

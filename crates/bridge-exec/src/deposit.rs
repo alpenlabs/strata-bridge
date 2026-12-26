@@ -19,7 +19,6 @@ use strata_bridge_connectors::{ParentTx, SigningInfo};
 use strata_bridge_db::{traits::BridgeDb, types::FundingAssignment};
 use strata_bridge_p2p_types::{NagRequest, NagRequestPayload, PayoutDescriptor};
 use strata_bridge_primitives::{
-    covenant::CovenantId,
     key_agg::create_agg_ctx,
     scripts::taproot::TaprootTweak,
     types::{BitcoinBlockHeight, DepositIdx, GraphIdx, OperatorIdx},
@@ -41,12 +40,17 @@ use crate::{
     fees::funding_fee_rate,
     mosaic_setup::ensure_evaluator_setups,
     output_handles::OutputHandles,
+    sidecar_hook::{self, SidecarHook, WithdrawalFulfillmentRequest},
 };
 
 /// Executes the given deposit duty.
+///
+/// `sidecar_hook` is the hook that decides whether this node pays a withdrawal, if `[sidecar]` is
+/// set in the config; see [`sidecar_hook`].
 pub async fn execute_deposit_duty(
     cfg: Arc<ExecutionConfig>,
     output_handles: Arc<OutputHandles>,
+    sidecar_hook: Option<&dyn SidecarHook>,
     duty: &DepositDuty,
 ) -> Result<(), ExecutorError> {
     match duty {
@@ -100,15 +104,20 @@ pub async fn execute_deposit_duty(
             recipient_desc,
             cfg: deposit_cfg,
         } => {
-            fulfill_withdrawal(
-                &cfg,
-                &output_handles,
+            let request = WithdrawalFulfillmentRequest::new(
                 *deposit_idx,
                 *covenant,
                 *assignee,
-                watchtowers,
                 *deadline,
                 recipient_desc.clone(),
+                deposit_cfg,
+            );
+            fulfill_withdrawal(
+                &cfg,
+                &output_handles,
+                sidecar_hook,
+                request,
+                watchtowers,
                 deposit_cfg,
             )
             .await
@@ -480,22 +489,22 @@ async fn publish_deposit(
 /// Only the assignee executes this duty, and only once its evaluator setup with each of
 /// `watchtowers` has completed, so that it can defend the claim that reimburses it, and only while
 /// the claim-funding output of the assignee's graph is unspent, since that claim cannot be
-/// published without it.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the duty's fields are passed through individually"
-)]
+/// published without it. With a sidecar hook, a duty that no longer matches its deposit's
+/// assignment is dropped, and an attempt that would build a payment pays only on the hook's
+/// approval of exactly `request`; see [`sidecar_hook`].
 async fn fulfill_withdrawal(
     cfg: &ExecutionConfig,
     output_handles: &OutputHandles,
-    deposit_idx: DepositIdx,
-    covenant: CovenantId,
-    assignee: OperatorIdx,
+    sidecar_hook: Option<&dyn SidecarHook>,
+    request: WithdrawalFulfillmentRequest,
     watchtowers: &BTreeSet<OperatorIdx>,
-    deadline: BitcoinBlockHeight,
-    recipient_desc: Descriptor,
     deposit_cfg: &DepositSMCfg,
 ) -> Result<(), ExecutorError> {
+    let deposit_idx = request.deposit_idx;
+    let covenant = request.covenant;
+    let assignee = request.assignee;
+    let deadline = request.deadline;
+    let recipient_desc = request.destination.clone();
     info!(%deposit_idx, %deadline, dest=%recipient_desc, "checking withdrawal fulfillment conditions");
 
     // Calculate the amount to send to user (deposit_amount - operator_fee)
@@ -520,13 +529,14 @@ async fn fulfill_withdrawal(
     // least of all near the deadline. A row whose inputs a block
     // spends builds nothing below either; the state machine ends the duty once it sees that
     // fulfillment.
-    if let Some(outpoints) = output_handles
+    let recorded_funding = output_handles
         .db
         .get_withdrawal_funding_outpoints(deposit_idx)
-        .await?
+        .await?;
+    if let Some(outpoints) = &recorded_funding
         && let Some(live) = chain::mempool_spender_paying(
             &output_handles.bitcoind_rpc_client,
-            &outpoints,
+            outpoints,
             &unfunded_tx.output,
         )
         .await?
@@ -546,6 +556,36 @@ async fn fulfill_withdrawal(
 
     if fulfillment_window_closed_at_tip(cfg, output_handles, deposit_idx, deadline).await? {
         return Ok(());
+    }
+
+    // With `[sidecar]` set, the duty must still match the deposit's assignment as last persisted
+    // (this node, the same deadline and destination); a stale duty is dropped. Then any attempt
+    // not re-driven above pays only on the hook's `Fulfill` for this exact assignment; it waits
+    // briefly for the answer so a fresh approval is used before it expires. Otherwise it is
+    // skipped; the state machine emits the duty again on the next buried block or retry tick, and
+    // these checks run again.
+    if sidecar_hook.is_some() && !duty_matches_assignment(output_handles, &request).await? {
+        info!(%deposit_idx, %deadline, "withdrawal duty no longer matches its assignment; dropping it");
+        return Ok(());
+    }
+    // A payment already live in the mempool was re-driven above without asking. A funding row
+    // alone does not skip the hook: it is keyed by deposit index only and outlives the payment
+    // it was made for, so a rebuilt payment, or one for a later assignment back to this node,
+    // needs an approval of its own.
+    if !sidecar_hook::may_pay(sidecar_hook, &request, sidecar_hook::ANSWER_WAIT).await {
+        return Ok(());
+    }
+    // The answer can take up to ANSWER_WAIT to arrive. A block found meanwhile can close the
+    // fulfillment window or move the deposit on (safe harbour sweeps an assigned deposit), and a
+    // duty dispatched before that keeps running: check both again before funding.
+    if sidecar_hook.is_some() {
+        if fulfillment_window_closed_at_tip(cfg, output_handles, deposit_idx, deadline).await? {
+            return Ok(());
+        }
+        if !duty_matches_assignment(output_handles, &request).await? {
+            info!(%deposit_idx, %deadline, "withdrawal duty stopped matching its assignment while waiting for the hook; dropping it");
+            return Ok(());
+        }
     }
 
     ensure_evaluator_setups(output_handles.mosaic_client.as_ref(), watchtowers)
@@ -751,6 +791,27 @@ async fn fulfill_withdrawal(
     info!(%deposit_idx, %txid, "withdrawal fulfillment confirmed");
 
     Ok(())
+}
+
+/// Whether the deposit's assignment, as last persisted, still matches `request`: assigned to this
+/// node under the same covenant, deadline and destination. A reassignment, or a deposit that moved
+/// on after the duty was emitted (safe harbour sweeps an assigned deposit), makes the duty stale.
+async fn duty_matches_assignment(
+    output_handles: &OutputHandles,
+    request: &WithdrawalFulfillmentRequest,
+) -> Result<bool, ExecutorError> {
+    let current = output_handles
+        .db
+        .get_deposit_state(request.deposit_idx)
+        .await?;
+    Ok(current.as_ref().is_some_and(|sm| {
+        sidecar_hook::assignment_matches(
+            sm.state(),
+            sm.context().covenant(),
+            sm.context().operator_table().pov_idx(),
+            request,
+        )
+    }))
 }
 
 /// Returns whether the chain tip leaves fewer than the configured fulfillment window of blocks
