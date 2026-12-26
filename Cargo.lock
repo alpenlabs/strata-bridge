@@ -12358,7 +12358,6 @@ dependencies = [
  "secp256k1 0.29.1",
  "ssz 0.19.0",
  "ssz_derive 0.19.0",
- "strata-asm-common",
  "strata-asm-proto-bridge",
  "strata-asm-proto-bridge-txs",
  "strata-bridge-connectors",
@@ -12610,8 +12609,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "cfg-if 1.0.4",
+ "hex",
  "moho-recursive-proof",
  "moho-types",
+ "serde",
  "serde_json",
  "ssz 0.19.0",
  "ssz_derive 0.19.0",
@@ -12625,6 +12626,7 @@ dependencies = [
  "strata-identifiers 0.6.0",
  "strata-merkle",
  "strata-predicate",
+ "tempfile",
  "zkaleido",
  "zkaleido-native-adapter",
 ]

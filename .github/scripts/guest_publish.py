@@ -10,7 +10,9 @@ Subcommands:
     fetch       Download the ASM guest (the selected network's, when the release
                 ships one per network) and the Moho guest, check each file against
                 the digest GitHub records for it, write asm-vk.json / moho-vk.json
-                from the published predicates, and fetch asm-params.json into $OUTPUT_DIR.
+                from the published predicates, and fetch asm-params.json (plus
+                moho-genesis.json, when anchoring at an existing Moho state) into
+                $OUTPUT_DIR.
                 The workflow checks both predicates against the ELFs before building.
     summarize   Verify built artifacts, write the bridge manifest, and append a
                 traceability block to $GITHUB_STEP_SUMMARY.
@@ -64,11 +66,20 @@ WHITESPACE_RE = re.compile(r"\s")
 # JSON-validation step doesn't fail later with a more confusing error.
 BLOB_URL_RE = re.compile(r"^https://github\.com/[^/]+/[^/]+/blob/")
 
-BLOB_HINT = (
-    "asm_params_url is a github.com /blob/ view URL (returns HTML). "
-    "Use the raw URL: replace 'github.com' with 'raw.githubusercontent.com' "
-    "and drop '/blob' (or click the 'Raw' button on GitHub)."
-)
+
+def validate_url(name: str, url: str) -> None:
+    if WHITESPACE_RE.search(url):
+        fail(f"{name} must not contain whitespace")
+    if not url.startswith("https://"):
+        fail(f"{name} must start with https://")
+    if len(url) > 2048:
+        fail(f"{name} exceeds 2048 chars")
+    if BLOB_URL_RE.match(url):
+        fail(
+            f"{name} is a github.com /blob/ view URL (returns HTML). "
+            "Use the raw URL: replace 'github.com' with 'raw.githubusercontent.com' "
+            "and drop '/blob' (or click the 'Raw' button on GitHub)."
+        )
 
 
 def validate_spec_id(spec_id: str) -> int:
@@ -87,17 +98,32 @@ def validate_asm_network(network: str) -> str:
     return network
 
 
+def validate_genesis_source(asm_genesis_spec_id: str, moho_genesis_url: str) -> None:
+    if bool(asm_genesis_spec_id) == bool(moho_genesis_url):
+        fail(
+            "set exactly one of asm_genesis_spec_id (anchor at ASM genesis) and "
+            "moho_genesis_url (anchor at an existing Moho state)"
+        )
+    if asm_genesis_spec_id:
+        validate_spec_id(asm_genesis_spec_id)
+    else:
+        validate_url("moho_genesis_url", moho_genesis_url)
+
+
 def cmd_validate() -> None:
     """Env: INPUT_ENV, INPUT_ASM_TAG, INPUT_MOHO_TAG, INPUT_ASM_PARAMS_URL,
-    INPUT_ASM_GENESIS_SPEC_ID, INPUT_ASM_NETWORK, INPUT_REF (optional)."""
+    INPUT_ASM_NETWORK, INPUT_REF (optional), and exactly one of
+    INPUT_ASM_GENESIS_SPEC_ID and INPUT_MOHO_GENESIS_URL."""
     env = os.environ["INPUT_ENV"]
     asm_params_url = os.environ["INPUT_ASM_PARAMS_URL"]
-    asm_genesis_spec_id = os.environ["INPUT_ASM_GENESIS_SPEC_ID"]
     ref = os.environ.get("INPUT_REF", "")
 
     validate_env(env)
     validate_asm_network(os.environ["INPUT_ASM_NETWORK"])
-    validate_spec_id(asm_genesis_spec_id)
+    validate_genesis_source(
+        os.environ.get("INPUT_ASM_GENESIS_SPEC_ID", ""),
+        os.environ.get("INPUT_MOHO_GENESIS_URL", ""),
+    )
 
     for name in ("asm_tag", "moho_tag"):
         tag = os.environ[f"INPUT_{name.upper()}"]
@@ -106,14 +132,7 @@ def cmd_validate() -> None:
         if not TAG_RE.fullmatch(tag):
             fail(f"{name} contains unsupported characters (allowed: [A-Za-z0-9._-])")
 
-    if WHITESPACE_RE.search(asm_params_url):
-        fail("asm_params_url must not contain whitespace")
-    if not asm_params_url.startswith("https://"):
-        fail("asm_params_url must start with https://")
-    if len(asm_params_url) > 2048:
-        fail("asm_params_url exceeds 2048 chars")
-    if BLOB_URL_RE.match(asm_params_url):
-        fail(BLOB_HINT)
+    validate_url("asm_params_url", asm_params_url)
 
     if ref:
         if WHITESPACE_RE.search(ref):
@@ -235,39 +254,78 @@ def resolve_rev(repo: str, tag: str) -> str:
     return sha
 
 
-def fetch_asm_params(asm_params_url: str, output_path: Path) -> None:
-    """Download asm-params.json from $ASM_PARAMS_URL and JSON-validate it.
+MOHO_GENESIS_FILE = "moho-genesis.json"
+HEX_RE = re.compile(r"^(0x)?([0-9a-fA-F]{2})+$")
+BLKID_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+MOHO_STATE_FIELDS = {"inner_state", "next_predicate", "export_state"}
+
+
+def fetch_json(url: str, output_path: Path) -> object:
+    """Download `url` to `output_path`, failing unless it is JSON; return the parsed value.
 
     A github.com /blob/ URL would 200 OK with HTML; the JSON decode below catches
     that and fails with a clear error rather than letting build.rs panic on it.
     """
+    name = output_path.name
     # Defense in depth — `validate` already enforces https://, but re-check here
     # so this subcommand is safe to run outside the workflow too.
-    if urlparse(asm_params_url).scheme != "https":
-        fail("asm_params_url must be https")
+    if urlparse(url).scheme != "https":
+        fail(f"{name} URL must be https")
 
-    req = urllib.request.Request(
-        asm_params_url,
-        headers={"User-Agent": "strata-bridge-ci/1"},
-    )
+    req = urllib.request.Request(url, headers={"User-Agent": "strata-bridge-ci/1"})
     with urllib.request.urlopen(req, timeout=60) as resp:
         body = resp.read()
     if not body:
-        fail(f"asm-params.json from {asm_params_url} is empty")
+        fail(f"{name} from {url} is empty")
     try:
-        json.loads(body)
+        value = json.loads(body)
     except json.JSONDecodeError as e:
         fail(
-            f"asm-params.json is not valid JSON ({e}); a github.com /blob/ URL "
+            f"{name} is not valid JSON ({e}); a github.com /blob/ URL "
             "returns HTML — use the raw URL instead"
         )
     output_path.write_bytes(body)
+    return value
+
+
+def check_moho_genesis(moho_genesis: object) -> dict:
+    """Shape-check moho-genesis.json before the ~90-minute build; build.rs decodes it."""
+    if not isinstance(moho_genesis, dict) or set(moho_genesis) != {"block", "moho_state"}:
+        fail(f"{MOHO_GENESIS_FILE} must be an object with exactly `block` and `moho_state`")
+    block = moho_genesis["block"]
+    if not (
+        isinstance(block, dict)
+        and set(block) == {"height", "blkid"}
+        and type(block["height"]) is int  # not bool
+        and 0 <= block["height"] <= 0xFFFFFFFF
+        and isinstance(block["blkid"], str)
+        and BLKID_RE.fullmatch(block["blkid"])
+    ):
+        fail(
+            f"{MOHO_GENESIS_FILE} `block` must be "
+            '{"height": <u32>, "blkid": <64 hex chars>}'
+        )
+    moho_state = moho_genesis["moho_state"]
+    if isinstance(moho_state, dict):
+        if set(moho_state) != MOHO_STATE_FIELDS:
+            fail(
+                f"{MOHO_GENESIS_FILE} `moho_state` object must have exactly "
+                f"{', '.join(sorted(MOHO_STATE_FIELDS))}, as getMohoState returns it"
+            )
+    elif not isinstance(moho_state, str) or not HEX_RE.fullmatch(moho_state.strip()):
+        fail(
+            f"{MOHO_GENESIS_FILE} `moho_state` must be the getMohoState object "
+            "or the hex of its SSZ bytes"
+        )
+    return block
 
 
 def cmd_fetch() -> None:
-    """Env: ASM_TAG, ASM_NETWORK, MOHO_TAG, ASM_PARAMS_URL, OUTPUT_DIR, GH_TOKEN."""
+    """Env: ASM_TAG, ASM_NETWORK, MOHO_TAG, ASM_PARAMS_URL, OUTPUT_DIR, GH_TOKEN,
+    MOHO_GENESIS_URL (optional)."""
     network = validate_asm_network(os.environ["ASM_NETWORK"])
     asm_params_url = os.environ["ASM_PARAMS_URL"]
+    moho_genesis_url = os.environ.get("MOHO_GENESIS_URL", "")
     output_dir = Path(os.environ["OUTPUT_DIR"])
     # `gh` reads GH_TOKEN itself; we only verify it's present so a missing token
     # fails fast with a clear error instead of an interactive gh auth prompt.
@@ -280,7 +338,12 @@ def cmd_fetch() -> None:
         for g in GUESTS
     }
     (output_dir / GUESTS_FILE).write_text(json.dumps(guests, indent=2) + "\n")
-    fetch_asm_params(asm_params_url, output_dir / "asm-params.json")
+    fetch_json(asm_params_url, output_dir / "asm-params.json")
+    if moho_genesis_url:
+        block = check_moho_genesis(
+            fetch_json(moho_genesis_url, output_dir / MOHO_GENESIS_FILE)
+        )
+        print(f"anchoring at existing Moho state, block {block['height']} {block['blkid']}")
 
 
 # ---- summarize -------------------------------------------------------------
@@ -299,15 +362,17 @@ BUNDLED_INPUTS = ("asm-params.json", "asm-vk.json", "moho-vk.json")
 
 
 def cmd_summarize() -> None:
-    """Env: ELF_DIR, INPUTS_DIR, DEPLOY_ENV, ASM_PARAMS_URL, ASM_GENESIS_SPEC_ID,
-    BRIDGE_REF, BRIDGE_SHA, GITHUB_STEP_SUMMARY."""
+    """Env: ELF_DIR, INPUTS_DIR, DEPLOY_ENV, ASM_PARAMS_URL, BRIDGE_REF, BRIDGE_SHA,
+    GITHUB_STEP_SUMMARY, and exactly one of ASM_GENESIS_SPEC_ID and MOHO_GENESIS_URL."""
     elf_dir = Path(os.environ["ELF_DIR"])
     inputs_dir = Path(os.environ["INPUTS_DIR"])
     # DEPLOY_ENV, not ENV: POSIX reserves `ENV` as a shell startup-file path, so keep
     # it out of the environment of steps that shell out.
     env = validate_env(os.environ["DEPLOY_ENV"])
     asm_params_url = os.environ["ASM_PARAMS_URL"]
-    asm_genesis_spec_id = validate_spec_id(os.environ["ASM_GENESIS_SPEC_ID"])
+    spec_id_input = os.environ.get("ASM_GENESIS_SPEC_ID", "")
+    moho_genesis_url = os.environ.get("MOHO_GENESIS_URL", "")
+    validate_genesis_source(spec_id_input, moho_genesis_url)
     # Caller resolves these from `inputs.ref || github.ref` + `git rev-parse HEAD`
     # post-checkout. We can't fall back to GITHUB_REF/GITHUB_SHA because those
     # always describe the dispatch event, not the (possibly overridden) build ref.
@@ -335,24 +400,42 @@ def cmd_summarize() -> None:
     run_id = os.environ.get("GITHUB_RUN_ID", "")
     guests = json.loads((inputs_dir / GUESTS_FILE).read_text())
 
+    if moho_genesis_url:
+        block = check_moho_genesis(json.loads((inputs_dir / MOHO_GENESIS_FILE).read_text()))
+        genesis_source = {
+            "kind": "moho_state",
+            "moho_genesis_url": moho_genesis_url,
+            "block": block,
+        }
+        bundled_inputs = (*BUNDLED_INPUTS, MOHO_GENESIS_FILE)
+        genesis_line = (
+            f"existing Moho state at block `{block['height']}` `{block['blkid']}` "
+            f"from `{moho_genesis_url}`"
+        )
+    else:
+        spec_id = validate_spec_id(spec_id_input)
+        genesis_source = {"kind": "asm_params", "asm_genesis_spec_id": spec_id}
+        bundled_inputs = BUNDLED_INPUTS
+        genesis_line = f"ASM genesis, spec `{spec_id}`"
+
     # Copy the exact input bytes alongside the ELFs so the bundle is
     # self-describing — a consumer can rebuild from these to verify.
-    for name in BUNDLED_INPUTS:
+    for name in bundled_inputs:
         src = inputs_dir / name
         if not src.is_file():
             fail(f"expected input missing: {src}")
         shutil.copyfile(src, elf_dir / name)
-    input_digests = {name: sha256_hex(elf_dir / name) for name in BUNDLED_INPUTS}
+    input_digests = {name: sha256_hex(elf_dir / name) for name in bundled_inputs}
 
     manifest = {
-        "schema": 5,
+        "schema": 6,
         "env": env,
         "version": version,
         "published_at": published_at,
         "guests": guests,
         "asm_params_url": asm_params_url,
         "asm_genesis_l1_height": genesis,
-        "asm_genesis_spec_id": asm_genesis_spec_id,
+        "genesis_source": genesis_source,
         "run_id": run_id,
         "strata_bridge": {"ref": bridge_ref, "sha": bridge_sha},
         "predicates": {
@@ -380,11 +463,11 @@ def cmd_summarize() -> None:
         ),
         f"- asm network: `{guests['asm'].get('network', 'none (single guest for every network)')}`",
         f"- asm-params source: `{asm_params_url}`",
-        f"- asm genesis spec: `{asm_genesis_spec_id}`",
+        f"- bridge genesis: {genesis_line}",
         f"- strata-bridge ref: `{bridge_ref}` @ `{bridge_sha}`",
         "",
         "Artifact also contains `manifest.json` plus the verbatim input JSONs"
-        f" ({', '.join(f'`{n}`' for n in BUNDLED_INPUTS)}) so the bundle is"
+        f" ({', '.join(f'`{n}`' for n in bundled_inputs)}) so the bundle is"
         " self-describing once the run page expires.",
         "",
         "### Predicates",
