@@ -317,8 +317,9 @@ mod tests {
     #[test]
     fn steps_reach_this_schema_from_v1() {
         let chain = chain(STEPS, 1, SCHEMA_VERSION).unwrap();
-        assert_eq!(chain.len(), 1);
+        assert_eq!(chain.len(), 2);
         assert_eq!(chain[0].source_version(), 1);
+        assert_eq!(chain[1].source_version(), 2);
     }
 
     #[test]
@@ -429,11 +430,12 @@ mod tests {
     #[test]
     fn other_graph_states_are_copied_unchanged() {
         let txid = Txid::from_byte_array([9; 32]);
-        let sm = graph_sm(GraphState::Withdrawn {
-            claim_txid: txid,
-            payout_txid: txid,
+        let sm = graph_sm(GraphState::Created {
+            last_block_height: 300,
+            awaiting_participation: false,
         });
-        let row = postcard::to_allocvec(&sm).unwrap();
+        // v1 `Withdrawn { claim_txid, payout_txid }`.
+        let row = v1_graph_row(&sm, &v1_state(14, &(txid, txid)));
         assert_eq!(migrate(SubSpaceId::Graphs, &row).unwrap(), row);
     }
 

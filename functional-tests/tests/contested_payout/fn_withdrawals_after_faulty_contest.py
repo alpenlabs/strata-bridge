@@ -7,7 +7,7 @@ from envs import BridgeNetworkEnv
 from envs.base_test import StrataTestBase
 from factory.bridge_operator.config_cfg import BridgeConfigParams
 from factory.bridge_operator.params_cfg import BridgeProtocolParams
-from rpc.types import RpcDepositStatusComplete
+from rpc.types import RpcDepositStatusComplete, RpcPayoutKind
 from utils.bridge import bridge_rpc_url, get_bridge_nodes_and_rpcs
 from utils.covenant import get_current_covenant
 from utils.deposit import (
@@ -29,6 +29,7 @@ from utils.withdrawal import (
     wait_until_claim_posted,
     wait_until_counter_proof_posted,
     wait_until_paid_out,
+    wait_until_reimbursed,
 )
 
 CLAIMANT = 0
@@ -158,6 +159,9 @@ class WithdrawalsAfterFaultyContestTest(StrataTestBase):
             bitcoin_rpc, deposit_txids[CONTESTED_DEPOSIT_IDX], timeout=450
         )
         self.logger.info(f"Contested payout swept deposit {CONTESTED_DEPOSIT_IDX}")
+        wait_until_reimbursed(
+            bridge_rpc, CONTESTED_DEPOSIT_IDX, claim.claim_txid, RpcPayoutKind.CONTESTED
+        )
 
         def withdraw_through_claim(deposit_idx: int, assignee: int):
             self.logger.info(f"Withdrawing deposit {deposit_idx} through operator {assignee}")
@@ -184,6 +188,12 @@ class WithdrawalsAfterFaultyContestTest(StrataTestBase):
             payout_inputs = tx_inputs(bitcoin_rpc, payout_txid)
             assert any(txid == claim.claim_txid for txid, _ in payout_inputs), (
                 f"payout {payout_txid} must spend claim {claim.claim_txid}, spent {payout_inputs}"
+            )
+            wait_until_reimbursed(
+                bridge_rpcs[assignee],
+                deposit_idx,
+                claim.claim_txid,
+                RpcPayoutKind.UNCONTESTED,
             )
 
         withdraw_through_claim(CLAIMANT_DEPOSIT_IDX, CLAIMANT)
