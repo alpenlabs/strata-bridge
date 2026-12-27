@@ -499,12 +499,28 @@ const NETWORKS = {
       "72eb41053d4dfafe53f237cf37071220b54ffa782435dba94a2009063296c565",
     ],
   },
+  testnet: {
+    label: "testnet",
+    api: "https://mempool.space/signet/api",
+    explorer: "https://mempool.space/signet/tx/",
+    source: "mempool.space",
+    sample: "d30905f0a8606fbe8926b2b39be476ea2d34ec6ad49a8c792d5dce29da124c86",
+    nOfN: "572bed7cf76b64790a50385983744eee263938056ab8e82ec168f1688127d021",
+    proofTimelock: 594,
+    maxDepositIdx: 999,
+    operators: [
+      "444d7dca618168c1c4963a1556c2cab7d9172f0702cc3498dff72015717c0968",
+      "bff82939acd1deaeed90d6620b64ec475c6ff80a30fd07fca05315ddb1df873d",
+      "a96ec5406c02be9b6a7b254af44acf15b23b908b21619f9be583d82f943b6fb2",
+      "4fba11d351c5e3b988a938b82bf210c1e7736594f6924f8e8ebe0c462e03569b",
+    ],
+  },
   opnet: {
     label: "opnet",
-    api: "https://bitcoin-opnet.testnet-v2.alpenlabs.io/api",
-    explorer: "https://bitcoin-opnet.testnet-v2.alpenlabs.io/tx/",
-    source: "bitcoin-opnet.testnet-v2.alpenlabs.io",
-    sample: "",
+    api: "https://mempool.space/signet/api",
+    explorer: "https://mempool.space/signet/tx/",
+    source: "mempool.space",
+    sample: "a61b83c046ecf6c4d07e00a4b52e12899e36c982f78a090965442dc48f3dc212",
     nOfN: "0a126336ecbe07b418c1674824d564a0dbd339dca956c4a8dbe366097fe67a44",
     proofTimelock: 24,
     maxDepositIdx: 99,
@@ -522,15 +538,20 @@ const NETWORKS = {
     explorer: "https://mempool.space/tx/",
     source: "mempool.space",
     sample: "",
-    nOfN: "",
-    proofTimelock: 24,
-    maxDepositIdx: 99,
-    operators: [],
+    nOfN: "969d8b48954fd976118b603e1929f22853517a6fa2055b76c2653bb1312ae60a",
+    proofTimelock: 587,
+    maxDepositIdx: 999,
+    operators: [
+      "2f0dd8d32cb2c38daa67952060449b51b385d8c5e9d78b15e7c969ed6c3dc35f",
+      "0c73c798f27994b060608ecf33bff7ba21d74b443ba0df5cf92d4a5d6d33d8c7",
+      "503fec60a2c3c8ffed76d843650d4baeed4e234c2a461e514f4ff4100dce8733",
+      "a0edcb0965e1e54d1c54c04f1bb31aa2d98e21bdc1015c7e6816216654efc509",
+    ],
   },
 };
 
 /* ---------- config state, per network ---------- */
-const STORE_KEY = "ack-check/config/v1";
+const STORE_KEY = "ack-check/config/v2";
 
 const loadOverrides = () => {
   try { return JSON.parse(localStorage.getItem(STORE_KEY) || "{}"); }
