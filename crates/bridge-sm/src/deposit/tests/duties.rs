@@ -64,7 +64,8 @@ mod tests {
     }
 
     /// Pins the safe-harbour suppression classification of every deposit duty: only the duties that
-    /// front a user or advance the cooperative payout are suppressible under safe harbour.
+    /// front a user, advance the cooperative payout or ask about taking part in a deposit are
+    /// suppressible under safe harbour.
     #[test]
     fn test_should_suppress_under_safe_harbour_per_deposit_duty() {
         let desc = random_p2tr_desc();
@@ -77,6 +78,15 @@ mod tests {
             .expect("deposit transaction must have signing info");
 
         let cases = vec![
+            (
+                DepositDuty::RequestParticipation {
+                    deposit_idx: TEST_DEPOSIT_IDX,
+                    covenant: test_sm_ctx().covenant(),
+                    deposit_request_outpoint: OutPoint::default(),
+                    amount: test_deposit_sm_cfg().deposit_amount(),
+                },
+                true,
+            ),
             (
                 DepositDuty::PublishDepositNonce {
                     deposit_idx: TEST_DEPOSIT_IDX,

@@ -265,6 +265,7 @@ where
         mosaic_client,
         bridge_proof_host,
         counterproof_host,
+        sidecar_hook: None,
         participation_requests,
         operator_musig2_pubkey,
         network: params.network,

@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 
-use bitcoin::{OutPoint, Transaction, Txid, secp256k1::XOnlyPublicKey};
+use bitcoin::{Amount, OutPoint, Transaction, Txid, secp256k1::XOnlyPublicKey};
 use bitcoin_bosd::Descriptor;
 use musig2::{AggNonce, PartialSignature, secp256k1::Message};
 use strata_bridge_connectors::SigningInfo;
@@ -158,6 +158,21 @@ impl std::fmt::Display for NagDuty {
 /// The duties that need to be performed to drive the Deposit State Machine forward.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DepositDuty {
+    /// Decide whether this node takes part in the deposit.
+    ///
+    /// The decision arrives as a
+    /// [`ParticipationDecided`](crate::deposit::events::DepositEvent::ParticipationDecided) event.
+    /// The duty can be emitted again before that, so it must be safe to run more than once.
+    RequestParticipation {
+        /// The index of the deposit.
+        deposit_idx: DepositIdx,
+        /// The covenant the deposit was registered under.
+        covenant: CovenantId,
+        /// The deposit request output.
+        deposit_request_outpoint: OutPoint,
+        /// The amount the deposit locks in the bridge.
+        amount: Amount,
+    },
     /// Publish this operator's nonce for spending the DRT
     PublishDepositNonce {
         /// The index of the deposit.
@@ -318,13 +333,15 @@ pub enum DepositDuty {
 impl DepositDuty {
     /// Whether to suppress this duty at dispatch while the safe harbour is active: true for the
     /// duties that front a user or advance the cooperative payout towards spending the deposit
-    /// UTXO, so no withdrawal advances while deposits are being swept.
+    /// UTXO, so no withdrawal advances while deposits are being swept, and for the participation
+    /// request, since a deposit still waiting for that decision is aborted.
     ///
     /// Everything else — deposit setup (in-flight deposits must finish before they can be swept)
     /// and the sweep duties themselves — is never suppressed.
     pub const fn should_suppress_under_safe_harbour(&self) -> bool {
         match self {
-            DepositDuty::FulfillWithdrawalRequest { .. }
+            DepositDuty::RequestParticipation { .. }
+            | DepositDuty::FulfillWithdrawalRequest { .. }
             | DepositDuty::RequestPayoutNonces { .. }
             | DepositDuty::PublishPayoutNonce { .. }
             | DepositDuty::PublishPayoutPartial { .. }
@@ -343,6 +360,16 @@ impl DepositDuty {
 impl std::fmt::Display for DepositDuty {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let display_str = match self {
+            DepositDuty::RequestParticipation {
+                deposit_idx,
+                deposit_request_outpoint,
+                ..
+            } => {
+                format!(
+                    "RequestParticipation (deposit_idx: {}, outpoint: {})",
+                    deposit_idx, deposit_request_outpoint
+                )
+            }
             DepositDuty::PublishDepositNonce {
                 deposit_idx,
                 drt_outpoint,

@@ -15,6 +15,7 @@ use super::{
 };
 use crate::{
     deposit::{
+        duties::DepositDuty,
         errors::DSMError,
         events::{
             DepositConfirmedEvent, DepositEvent, NagTickEvent, NewBlockEvent,
@@ -53,22 +54,34 @@ fn registered() -> DepositSM {
     })
 }
 
+/// Processes a new block and returns the duties it emits.
+fn duties_at_block(sm: &mut DepositSM, block_height: u64) -> Vec<DepositDuty> {
+    let output = sm
+        .process_event(
+            TEST_COOPERATIVE_PAYOUT_TIMEOUT,
+            DepositEvent::NewBlock(NewBlockEvent { block_height }),
+        )
+        .unwrap();
+    assert!(output.signals.is_empty());
+    output.duties
+}
+
 #[test]
-fn registered_is_durable_tracks_blocks_and_emits_no_retry_duties() {
+fn registered_is_durable_and_tracks_blocks() {
     let mut sm = registered();
-    for event in [
-        DepositEvent::RetryTick(RetryTickEvent),
-        DepositEvent::NagTick(NagTickEvent),
-        DepositEvent::NewBlock(NewBlockEvent {
-            block_height: INITIAL_BLOCK_HEIGHT + 1,
-        }),
-    ] {
-        let output = sm
-            .process_event(TEST_COOPERATIVE_PAYOUT_TIMEOUT, event)
-            .unwrap();
-        assert!(output.duties.is_empty());
-        assert!(output.signals.is_empty());
-    }
+    let output = sm
+        .process_event(
+            TEST_COOPERATIVE_PAYOUT_TIMEOUT,
+            DepositEvent::NagTick(NagTickEvent),
+        )
+        .unwrap();
+    assert!(output.duties.is_empty());
+    assert!(output.signals.is_empty());
+    assert_eq!(
+        duties_at_block(&mut sm, INITIAL_BLOCK_HEIGHT + 1),
+        vec![sm.participation_request()],
+        "each block asks again"
+    );
     let encoded = postcard::to_allocvec(&sm).unwrap();
     let mut recovered: DepositSM = postcard::from_bytes(&encoded).unwrap();
     assert_eq!(sm, recovered);
@@ -94,6 +107,49 @@ fn registered_is_durable_tracks_blocks_and_emits_no_retry_duties() {
         matches!(recovered.state(), DepositState::Accepted { last_block_height, .. } if *last_block_height == INITIAL_BLOCK_HEIGHT + 1)
     );
     decide_late(&mut recovered, true);
+}
+
+/// Every new block asks again, until the deposit is decided. Blocks are the only retry: the retry
+/// tick asks nothing.
+#[test]
+fn only_a_new_block_asks_again_and_only_while_registered() {
+    let mut sm = registered();
+    for block_height in [INITIAL_BLOCK_HEIGHT + 1, INITIAL_BLOCK_HEIGHT + 2] {
+        assert_eq!(
+            duties_at_block(&mut sm, block_height),
+            vec![DepositDuty::RequestParticipation {
+                deposit_idx: TEST_DEPOSIT_IDX,
+                covenant: sm.context().covenant(),
+                deposit_request_outpoint: sm.context().deposit_request_outpoint(),
+                amount: sm.cfg().deposit_amount(),
+            }]
+        );
+        let state = sm.state().clone();
+        let tick = sm
+            .process_event(
+                TEST_COOPERATIVE_PAYOUT_TIMEOUT,
+                DepositEvent::RetryTick(RetryTickEvent),
+            )
+            .unwrap();
+        assert!(tick.duties.is_empty());
+        assert!(tick.signals.is_empty());
+        assert_eq!(sm.state(), &state);
+    }
+
+    let mut declined = sm.clone();
+    decide(&mut sm, true).unwrap();
+    assert!(duties_at_block(&mut sm, INITIAL_BLOCK_HEIGHT + 3).is_empty());
+
+    decide(&mut declined, false).unwrap();
+    let err = declined
+        .process_event(
+            TEST_COOPERATIVE_PAYOUT_TIMEOUT,
+            DepositEvent::NewBlock(NewBlockEvent {
+                block_height: INITIAL_BLOCK_HEIGHT + 3,
+            }),
+        )
+        .unwrap_err();
+    assert!(matches!(err, DSMError::Rejected { .. }), "{err:?}");
 }
 
 #[test]
@@ -228,10 +284,20 @@ fn a_new_deposit_starts_registered_and_is_accepted_with_the_same_transaction() {
         }
     );
 
-    let (waiting, _duty) = registered.clone().into_admitted(true);
+    let (waiting, duty) = registered.clone().into_admitted(true);
     assert_eq!(
         waiting, registered,
         "a deposit that awaits a decision stays registered"
+    );
+    assert_eq!(
+        duty,
+        Some(DepositDuty::RequestParticipation {
+            deposit_idx: TEST_DEPOSIT_IDX,
+            covenant,
+            deposit_request_outpoint: OutPoint::default(),
+            amount: waiting.cfg().deposit_amount(),
+        }),
+        "and asks for it at once"
     );
 }
 

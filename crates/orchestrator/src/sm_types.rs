@@ -141,7 +141,8 @@ pub enum UnifiedDuty {
 
 impl UnifiedDuty {
     /// Whether to suppress this duty at dispatch while the safe harbour is active: true for the
-    /// duties that front a user or advance a claim/payout towards spending the deposit UTXO. See
+    /// duties that front a user, advance a claim/payout towards spending the deposit UTXO, or ask
+    /// about taking part in a deposit. See
     /// [`DepositDuty::should_suppress_under_safe_harbour`] and
     /// [`GraphDuty::should_suppress_under_safe_harbour`].
     pub const fn should_suppress_under_safe_harbour(&self) -> bool {

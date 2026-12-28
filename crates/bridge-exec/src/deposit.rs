@@ -6,7 +6,7 @@ use std::{
 };
 
 use bitcoin::{
-    OutPoint, Transaction, Txid,
+    Amount, OutPoint, Transaction, Txid,
     secp256k1::{Message, PublicKey, XOnlyPublicKey, schnorr},
 };
 use bitcoin_bosd::Descriptor;
@@ -41,6 +41,7 @@ use crate::{
     fees::funding_fee_rate,
     mosaic_setup::ensure_evaluator_setups,
     output_handles::OutputHandles,
+    sidecar_hook::{self, DepositParticipationRequest},
 };
 
 /// Executes the given deposit duty.
@@ -50,6 +51,21 @@ pub async fn execute_deposit_duty(
     duty: &DepositDuty,
 ) -> Result<(), ExecutorError> {
     match duty {
+        DepositDuty::RequestParticipation {
+            deposit_idx,
+            covenant,
+            deposit_request_outpoint,
+            amount,
+        } => {
+            request_participation(
+                &output_handles,
+                *deposit_idx,
+                *covenant,
+                *deposit_request_outpoint,
+                *amount,
+            )
+            .await
+        }
         DepositDuty::PublishDepositNonce {
             deposit_idx,
             drt_outpoint,
@@ -331,6 +347,34 @@ pub async fn execute_deposit_duty(
             Ok(())
         }
     }
+}
+
+/// Asks whether this node takes part in the deposit, and publishes the decision as a local event.
+/// Without an answer it publishes nothing.
+async fn request_participation(
+    output_handles: &OutputHandles,
+    deposit_idx: DepositIdx,
+    covenant: CovenantId,
+    deposit_request_outpoint: OutPoint,
+    amount: Amount,
+) -> Result<(), ExecutorError> {
+    info!(%deposit_idx, %deposit_request_outpoint, %amount, "requesting participation decision");
+
+    let request = DepositParticipationRequest {
+        deposit_idx,
+        covenant,
+        deposit_request_outpoint,
+        amount,
+    };
+    output_handles
+        .participation_requests
+        .ask(
+            output_handles.sidecar_hook.as_deref(),
+            &request,
+            sidecar_hook::ANSWER_WAIT,
+        )
+        .await;
+    Ok(())
 }
 
 /// Publishes the operator's nonce for the deposit transaction signing session.

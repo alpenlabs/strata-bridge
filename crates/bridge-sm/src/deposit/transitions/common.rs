@@ -27,10 +27,17 @@ impl DepositSM {
         let operator_idxs = self.context().operator_table().operator_idxs();
         let stored_payout_timeout = self.cfg.cooperative_payout_timeout_blocks();
         match self.state_mut() {
+            // Each new block is the only retry of the participation request: the retry tick does
+            // not repeat it.
             DepositState::Registered {
                 last_block_height, ..
+            } => {
+                *last_block_height = new_block.block_height;
+
+                Ok(DSMOutput::with_duties(vec![self.participation_request()]))
             }
-            | DepositState::Accepted {
+
+            DepositState::Accepted {
                 last_block_height, ..
             }
             | DepositState::GraphGenerated {
