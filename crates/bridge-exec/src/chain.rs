@@ -15,7 +15,11 @@ use btc_tracker::{
 };
 use operator_wallet::{FundingInput, Lease, LeaseOwner, OperatorWallet, WalletStore};
 use secret_service_proto::v2::traits::{SchnorrSigner, SecretService};
-use strata_bridge_primitives::{cpfp::ChildSpend, scripts::taproot::create_key_spend_hash};
+use strata_bridge_primitives::{
+    bitcoin::{PrevoutSpend, mempool_spenders_of},
+    cpfp::ChildSpend,
+    scripts::taproot::create_key_spend_hash,
+};
 use strata_bridge_tx_graph::fee;
 use tracing::{debug, error, info, warn};
 
@@ -330,20 +334,14 @@ pub(crate) async fn mempool_spender(
     bitcoind_rpc_client: &BitcoinClient,
     outpoint: OutPoint,
 ) -> Result<Option<Txid>, ClientError> {
-    /// One entry of a `gettxspendingprevout` response.
-    #[derive(Debug, serde::Deserialize)]
-    struct PrevoutSpend {
-        /// Absent when nothing spends the outpoint.
-        #[serde(rename = "spendingtxid")]
-        spending_txid: Option<Txid>,
-    }
-
     // The typed surface of the client does not cover `gettxspendingprevout`, so call it raw.
     let query = serde_json::json!([{ "txid": outpoint.txid.to_string(), "vout": outpoint.vout }]);
-    let spends: Vec<PrevoutSpend> = bitcoind_rpc_client
+    let answer: Vec<PrevoutSpend> = bitcoind_rpc_client
         .call_raw("gettxspendingprevout", &[query])
         .await?;
-    Ok(spends.into_iter().find_map(|spend| spend.spending_txid))
+    let spenders = mempool_spenders_of(&[outpoint], &answer)
+        .map_err(|e| ClientError::MalformedResponse(e.to_string()))?;
+    Ok(spenders.into_iter().next().flatten())
 }
 
 /// Returns the unspent output at `outpoint`, on chain or in the mempool.

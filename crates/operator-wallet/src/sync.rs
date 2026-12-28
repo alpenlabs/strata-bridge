@@ -15,6 +15,7 @@ use bdk_wallet::{
     bitcoin::{consensus::encode, Block, BlockHash, OutPoint, ScriptBuf, Transaction, Txid},
     chain::CheckPoint,
 };
+use strata_bridge_primitives::bitcoin::{mempool_spenders_of, PrevoutSpend};
 use thiserror::Error;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 use tracing::{debug, warn};
@@ -279,8 +280,11 @@ impl MempoolSource for bitcoincore_rpc::Client {
             })
             .collect();
         // The typed surface of the client does not cover `gettxspendingprevout`, so call it raw.
-        let entries: Vec<serde_json::Value> = self.call("gettxspendingprevout", &[asked.into()])?;
-        spenders_of(outpoints, &entries)
+        let answer: Vec<PrevoutSpend> = self.call("gettxspendingprevout", &[asked.into()])?;
+        mempool_spenders_of(outpoints, &answer).map_err(|e| {
+            warn!(%e, "the node's answer does not match the outpoints asked about");
+            bitcoincore_rpc::Error::UnexpectedStructure
+        })
     }
 
     /// One JSON-RPC batch of `getrawtransaction` calls, one per id. The batch is one round trip
@@ -307,43 +311,6 @@ impl MempoolSource for bitcoincore_rpc::Client {
             .map(mempool_tx_of)
             .collect()
     }
-}
-
-/// The mempool spender that each entry of a `gettxspendingprevout` answer names, or `None` where
-/// the entry names none. Entry `i` must be about outpoint `i` of `outpoints`: an answer of another
-/// length, or an entry about another outpoint, is refused.
-///
-/// A node that indexes the spenders of confirmed outputs also names a spender that a block holds,
-/// and gives the hash of that block. Such an entry names no mempool spender.
-fn spenders_of(
-    outpoints: &[OutPoint],
-    entries: &[serde_json::Value],
-) -> Result<Vec<Option<Txid>>, bitcoincore_rpc::Error> {
-    if entries.len() != outpoints.len() {
-        return Err(bitcoincore_rpc::Error::UnexpectedStructure);
-    }
-    outpoints
-        .iter()
-        .zip(entries)
-        .map(|(outpoint, entry)| {
-            let txid = entry["txid"].as_str().and_then(|txid| txid.parse().ok());
-            let vout = entry["vout"].as_u64();
-            if txid != Some(outpoint.txid) || vout != Some(u64::from(outpoint.vout)) {
-                return Err(bitcoincore_rpc::Error::UnexpectedStructure);
-            }
-            if !entry["blockhash"].is_null() {
-                return Ok(None);
-            }
-            match &entry["spendingtxid"] {
-                serde_json::Value::Null => Ok(None),
-                spender => spender
-                    .as_str()
-                    .and_then(|spender| spender.parse().ok())
-                    .map(Some)
-                    .ok_or(bitcoincore_rpc::Error::UnexpectedStructure),
-            }
-        })
-        .collect()
 }
 
 /// The transaction in one slot of a batched `getrawtransaction`, or `None` where the node answered
@@ -829,72 +796,6 @@ mod tests {
         assert!(
             mempool_tx_of(None).is_err(),
             "a request the node did not answer is not a missing transaction"
-        );
-    }
-
-    /// An answer entry of `gettxspendingprevout` about `outpoint`.
-    fn entry(outpoint: OutPoint, spender: Option<Txid>) -> serde_json::Value {
-        let mut entry = serde_json::json!({
-            "txid": outpoint.txid.to_string(),
-            "vout": outpoint.vout,
-        });
-        if let Some(spender) = spender {
-            entry["spendingtxid"] = spender.to_string().into();
-        }
-        entry
-    }
-
-    #[test]
-    fn an_entry_names_the_spender_of_its_outpoint_or_none() {
-        let spender = tx(1).compute_txid();
-        let got = spenders_of(
-            &[coin(1), coin(2)],
-            &[entry(coin(1), Some(spender)), entry(coin(2), None)],
-        )
-        .expect("a well-formed answer");
-        assert_eq!(
-            got,
-            [Some(spender), None],
-            "an entry without a spending txid is an outpoint that the mempool does not spend"
-        );
-    }
-
-    #[test]
-    fn an_entry_whose_spender_a_block_holds_names_no_mempool_spender() {
-        let mut confirmed = entry(coin(1), Some(tx(1).compute_txid()));
-        confirmed["blockhash"] = BlockHash::all_zeros().to_string().into();
-        let got = spenders_of(&[coin(1)], &[confirmed]).expect("a well-formed answer");
-        assert_eq!(
-            got,
-            [None],
-            "a spender that the node reports in a block is not in its mempool"
-        );
-    }
-
-    #[test]
-    fn an_answer_of_another_length_fails_the_lookup() {
-        assert!(
-            spenders_of(&[coin(1), coin(2)], &[entry(coin(1), None)]).is_err(),
-            "a missing entry is not an unspent outpoint"
-        );
-    }
-
-    #[test]
-    fn an_entry_about_another_outpoint_fails_the_lookup() {
-        let spender = tx(1).compute_txid();
-        assert!(
-            spenders_of(&[coin(1)], &[entry(coin(2), Some(spender))]).is_err(),
-            "a spender is not taken for an outpoint that the entry does not name"
-        );
-    }
-
-    #[test]
-    fn an_entry_with_a_malformed_spender_fails_the_lookup() {
-        let mut malformed = entry(coin(1), None);
-        malformed["spendingtxid"] = "not a txid".into();
-        assert!(
-            spenders_of(&[coin(1)], &[malformed]).is_err(),
-            "a spender that does not parse is not an unspent outpoint"
         );
     }
 
