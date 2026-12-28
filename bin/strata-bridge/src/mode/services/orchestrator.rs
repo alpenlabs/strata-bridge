@@ -434,6 +434,7 @@ pub(in crate::mode) fn build_sm_config(config: &Config, params: &Params) -> SMCo
         stake: Arc::new(stake_config),
         max_active_deposits: config.max_active_deposits,
         deposit_index_offset: params.protocol.deposit_index_offset,
+        sidecar_hook_enabled: false,
     }
 }
 
