@@ -101,8 +101,7 @@ const _: () = assert!(TEST_NON_ASSIGNEE_IDX != TEST_ASSIGNEE);
 const BIP34_MIN_BLOCK_HEIGHT: u64 = 17;
 /// Deadline offset (in blocks) used for tests.
 const TEST_ASSIGNMENT_DEADLINE_OFFSET: u64 = 15;
-/// Cooperative payout timelock (in blocks) used for tests.
-const TEST_COOPERATIVE_PAYOUT_TIMELOCK: u64 = 1008;
+/// Cooperative payout timeout (in blocks) used for tests.
 const TEST_COOPERATIVE_PAYOUT_TIMEOUT: u64 = 144;
 
 // ===== Configuration Helpers =====
@@ -266,7 +265,7 @@ pub(super) fn create_payout_partial_test_setup(
         assignee,
         fulfillment_txid,
         cooperative_payout_tx: payout_tx.clone(),
-        cooperative_payment_deadline: LATER_BLOCK_HEIGHT,
+        fulfillment_height: LATER_BLOCK_HEIGHT,
         payout_nonces: nonces,
         payout_aggregated_nonce: agg_nonce.clone(),
         payout_partial_signatures: BTreeMap::new(),
@@ -476,7 +475,6 @@ impl Arbitrary for DepositState {
                     assignee: TEST_ASSIGNEE,
                     fulfillment_txid: generate_txid(),
                     fulfillment_height: height,
-                    cooperative_payout_deadline: height + TEST_COOPERATIVE_PAYOUT_TIMELOCK,
                 }
             }),
             block_height.clone().prop_map(|height| {
@@ -485,7 +483,7 @@ impl Arbitrary for DepositState {
                     last_block_height: height,
                     assignee: TEST_ASSIGNEE,
                     fulfillment_txid: generate_txid(),
-                    cooperative_payment_deadline: height + TEST_COOPERATIVE_PAYOUT_TIMELOCK,
+                    fulfillment_height: height,
                     cooperative_payout_tx: test_cooperative_payout_txn(operator_desc),
                     payout_nonces: BTreeMap::new(),
                 }
@@ -502,7 +500,7 @@ impl Arbitrary for DepositState {
                     assignee: TEST_ASSIGNEE,
                     fulfillment_txid: generate_txid(),
                     cooperative_payout_tx: test_cooperative_payout_txn(operator_desc),
-                    cooperative_payment_deadline: height + TEST_COOPERATIVE_PAYOUT_TIMELOCK,
+                    fulfillment_height: height,
                     payout_nonces: nonces,
                     payout_aggregated_nonce: agg_nonce,
                     payout_partial_signatures: BTreeMap::new(),

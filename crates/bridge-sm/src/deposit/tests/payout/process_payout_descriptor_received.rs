@@ -25,8 +25,6 @@ mod tests {
             assignee: TEST_ASSIGNEE,
             fulfillment_txid,
             fulfillment_height: LATER_BLOCK_HEIGHT,
-            cooperative_payout_deadline: LATER_BLOCK_HEIGHT
-                + test_deposit_sm_cfg().cooperative_payout_timeout_blocks(),
         };
 
         test_deposit_transition(DepositTransition {
@@ -39,8 +37,7 @@ mod tests {
                 last_block_height: INITIAL_BLOCK_HEIGHT,
                 assignee: TEST_ASSIGNEE,
                 fulfillment_txid,
-                cooperative_payment_deadline: LATER_BLOCK_HEIGHT
-                    + test_deposit_sm_cfg().cooperative_payout_timeout_blocks(),
+                fulfillment_height: LATER_BLOCK_HEIGHT,
                 cooperative_payout_tx: test_cooperative_payout_txn(operator_desc.clone()),
                 payout_nonces: BTreeMap::new(),
             },
@@ -73,8 +70,6 @@ mod tests {
             assignee: TEST_ASSIGNEE,
             fulfillment_txid: generate_txid(),
             fulfillment_height: LATER_BLOCK_HEIGHT,
-            cooperative_payout_deadline: LATER_BLOCK_HEIGHT
-                + test_deposit_sm_cfg().cooperative_payout_timeout_blocks(),
         };
 
         test_deposit_invalid_transition(DepositInvalidTransition {
@@ -133,7 +128,7 @@ mod tests {
                 last_block_height: INITIAL_BLOCK_HEIGHT,
                 assignee: TEST_ASSIGNEE,
                 fulfillment_txid: generate_txid(),
-                cooperative_payment_deadline: LATER_BLOCK_HEIGHT,
+                fulfillment_height: LATER_BLOCK_HEIGHT,
                 cooperative_payout_tx: test_cooperative_payout_txn(desc.clone()),
                 payout_nonces: BTreeMap::new(),
             },
@@ -142,7 +137,7 @@ mod tests {
                 assignee: TEST_ASSIGNEE,
                 fulfillment_txid: generate_txid(),
                 cooperative_payout_tx: test_cooperative_payout_txn(desc.clone()),
-                cooperative_payment_deadline: LATER_BLOCK_HEIGHT,
+                fulfillment_height: LATER_BLOCK_HEIGHT,
                 payout_nonces: BTreeMap::new(),
                 payout_aggregated_nonce: generate_agg_nonce(),
                 payout_partial_signatures: BTreeMap::new(),

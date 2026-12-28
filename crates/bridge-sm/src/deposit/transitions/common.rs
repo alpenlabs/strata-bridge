@@ -25,7 +25,6 @@ impl DepositSM {
         }
 
         let operator_idxs = self.context().operator_table().operator_idxs();
-        let stored_payout_timeout = self.cfg.cooperative_payout_timeout_blocks();
         match self.state_mut() {
             DepositState::Registered {
                 last_block_height, ..
@@ -103,21 +102,21 @@ impl DepositSM {
             DepositState::Fulfilled {
                 last_block_height,
                 assignee,
-                cooperative_payout_deadline: cooperative_payment_deadline,
+                fulfillment_height,
                 fulfillment_txid,
                 ..
             }
             | DepositState::PayoutDescriptorReceived {
                 last_block_height,
                 assignee,
-                cooperative_payment_deadline,
+                fulfillment_height,
                 fulfillment_txid,
                 ..
             }
             | DepositState::PayoutNoncesCollected {
                 last_block_height,
                 assignee,
-                cooperative_payment_deadline,
+                fulfillment_height,
                 fulfillment_txid,
                 ..
             } => {
@@ -126,13 +125,10 @@ impl DepositSM {
                 // Check for `>=` instead of just `>` to allow disabling cooperative payout by
                 // setting this param to zero. This will come into effect after a 1-block delay
                 // (when the next block is observed).
-                // The stored deadline was built as fulfillment height + stored timeout, then
-                // carried into later payout states. Apply the live timeout for this check
-                // without changing the persisted deposit.
-                let effective_deadline = cooperative_payment_deadline
-                    .saturating_sub(stored_payout_timeout)
-                    .saturating_add(live_payout_timeout);
-                let has_cooperative_payout_timed_out = new_block.block_height >= effective_deadline;
+                let cooperative_payout_deadline =
+                    fulfillment_height.saturating_add(live_payout_timeout);
+                let has_cooperative_payout_timed_out =
+                    new_block.block_height >= cooperative_payout_deadline;
 
                 if has_cooperative_payout_timed_out {
                     // Transition to CooperativePathFailed state

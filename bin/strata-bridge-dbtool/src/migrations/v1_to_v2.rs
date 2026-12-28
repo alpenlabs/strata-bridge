@@ -19,7 +19,6 @@ use std::{collections::BTreeMap, num::NonZeroU16};
 
 use bitcoin::{Amount, FeeRate, Network, OutPoint, hashes::sha256};
 use bitcoin_bosd::Descriptor;
-use serde::de::DeserializeOwned;
 use strata_bridge_db::fdb::dirs::SubSpaceId;
 use strata_bridge_primitives::{
     covenant::CovenantId,
@@ -30,21 +29,23 @@ use strata_bridge_tx_graph::game_graph::{AdminMultisig, ProtocolParams};
 use strata_l1_txfmt::MagicBytes;
 use strata_predicate::PredicateKey;
 
-use super::step::{MigratedRow, Step, StepError};
+use super::step::{MigratedRow, SplitRow, Step, StepError, push_varint, split_row};
 
 /// Frozen copies of the v1 types that precede a state in a deposit or graph row, as tuples in
 /// field order (postcard encodes a struct as its fields in order). Types from other crates are
 /// used as they are: a change to one of them changes the stored encoding and needs its own step.
-mod v1 {
+pub(super) mod v1 {
     use super::*;
 
     /// `DepositSMCtx`: covenant, deposit index, deposit request outpoint, deposit outpoint,
     /// operator table.
-    pub(super) type DepositSMCtx = (CovenantId, DepositIdx, OutPoint, OutPoint, OperatorTable);
+    pub(in crate::migrations) type DepositSMCtx =
+        (CovenantId, DepositIdx, OutPoint, OutPoint, OperatorTable);
 
     /// `DepositSMCfg`: network, cooperative payout timeout, deposit amount, operator fee, magic
     /// bytes, recovery delay, sweep fee rate.
-    pub(super) type DepositSMCfg = (Network, u64, Amount, Amount, MagicBytes, u16, FeeRate);
+    pub(in crate::migrations) type DepositSMCfg =
+        (Network, u64, Amount, Amount, MagicBytes, u16, FeeRate);
 
     /// `GraphSMCtx`: covenant, graph index, deposit outpoint, stake outpoint, unstaking image,
     /// operator table.
@@ -111,8 +112,13 @@ impl Step for V1ToV2 {
 
 /// Converts a v1 deposit row.
 fn migrate_deposit(value: &[u8]) -> Result<Vec<u8>, StepError> {
-    let (prefix, index, payload) = split_row::<(v1::DepositSMCtx, v1::DepositSMCfg)>(value)?;
-    let mut row = prefix.to_vec();
+    let SplitRow {
+        prefix_bytes,
+        index,
+        payload,
+        ..
+    } = split_row::<(v1::DepositSMCtx, v1::DepositSMCfg)>(value)?;
+    let mut row = prefix_bytes.to_vec();
     match index {
         v1::DEPOSIT_SKIPPED => {
             if !payload.is_empty() {
@@ -138,7 +144,7 @@ fn migrate_deposit(value: &[u8]) -> Result<Vec<u8>, StepError> {
 
 /// Converts a v1 graph row.
 fn migrate_graph(value: &[u8]) -> Result<Vec<u8>, StepError> {
-    let (_, index, payload) = split_row::<(v1::GraphSMCtx, v1::GraphSMCfg)>(value)?;
+    let SplitRow { index, payload, .. } = split_row::<(v1::GraphSMCtx, v1::GraphSMCfg)>(value)?;
     if index != v1::GRAPH_CREATED {
         return Ok(value.to_vec());
     }
@@ -154,25 +160,6 @@ fn migrate_graph(value: &[u8]) -> Result<Vec<u8>, StepError> {
     let mut row = value.to_vec();
     row.push(0);
     Ok(row)
-}
-
-/// Splits a state machine row into the bytes of its context and configuration, decoded as
-/// `Prefix`, its state's variant index, and the state's payload.
-fn split_row<Prefix: DeserializeOwned>(value: &[u8]) -> Result<(&[u8], u32, &[u8]), StepError> {
-    let (_, state) = postcard::take_from_bytes::<Prefix>(value).map_err(|err| {
-        StepError(format!(
-            "v1 context or configuration does not decode: {err}"
-        ))
-    })?;
-    let prefix = &value[..value.len() - state.len()];
-    let (index, payload) = postcard::take_from_bytes::<u32>(state)
-        .map_err(|err| StepError(format!("v1 state index does not decode: {err}")))?;
-    Ok((prefix, index, payload))
-}
-
-/// Appends `value` as postcard encodes a variant index.
-fn push_varint(row: &mut Vec<u8>, value: u32) {
-    row.extend(postcard::to_allocvec(&value).expect("a u32 always encodes"));
 }
 
 #[cfg(test)]
@@ -317,8 +304,8 @@ mod tests {
     #[test]
     fn steps_reach_this_schema_from_v1() {
         let chain = chain(STEPS, 1, SCHEMA_VERSION).unwrap();
-        assert_eq!(chain.len(), 1);
-        assert_eq!(chain[0].source_version(), 1);
+        let sources: Vec<u32> = chain.iter().map(|step| step.source_version()).collect();
+        assert_eq!(sources, (1..SCHEMA_VERSION).collect::<Vec<_>>());
     }
 
     #[test]

@@ -10,6 +10,7 @@ mod digest;
 mod runner;
 mod step;
 mod v1_to_v2;
+mod v2_to_v3;
 
 pub(crate) use check::check_version;
 pub(crate) use runner::{Outcome, migrate, prune, undo};

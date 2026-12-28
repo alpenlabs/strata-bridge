@@ -65,7 +65,6 @@ mod tests {
                 assignee: TEST_POV_IDX,
                 fulfillment_txid,
                 fulfillment_height: INITIAL_BLOCK_HEIGHT,
-                cooperative_payout_deadline: LATER_BLOCK_HEIGHT,
             },
             event: DepositEvent::RetryTick(RetryTickEvent),
             expected_duties: vec![DepositDuty::RequestPayoutNonces {
@@ -89,7 +88,7 @@ mod tests {
                 assignee: TEST_POV_IDX,
                 fulfillment_txid: generate_txid(),
                 cooperative_payout_tx,
-                cooperative_payment_deadline: LATER_BLOCK_HEIGHT,
+                fulfillment_height: LATER_BLOCK_HEIGHT,
                 payout_nonces,
             },
             event: DepositEvent::RetryTick(RetryTickEvent),
@@ -114,7 +113,7 @@ mod tests {
                 assignee: TEST_NONPOV_IDX,
                 fulfillment_txid: generate_txid(),
                 cooperative_payout_tx,
-                cooperative_payment_deadline: LATER_BLOCK_HEIGHT,
+                fulfillment_height: LATER_BLOCK_HEIGHT,
                 payout_nonces: BTreeMap::new(),
                 payout_aggregated_nonce: payout_aggregated_nonce.clone(),
                 payout_partial_signatures: BTreeMap::new(),
@@ -148,7 +147,6 @@ mod tests {
                 assignee: TEST_NONPOV_IDX, // POV is not the assignee
                 fulfillment_txid: generate_txid(),
                 fulfillment_height: INITIAL_BLOCK_HEIGHT,
-                cooperative_payout_deadline: LATER_BLOCK_HEIGHT,
             },
             event: DepositEvent::RetryTick(RetryTickEvent),
             expected_duties: vec![], // No duties when POV is not assignee
@@ -162,7 +160,6 @@ mod tests {
             assignee: TEST_POV_IDX,
             fulfillment_txid: generate_txid(),
             fulfillment_height: INITIAL_BLOCK_HEIGHT,
-            cooperative_payout_deadline: LATER_BLOCK_HEIGHT,
         };
 
         test_deposit_transition_with_cfg(
@@ -185,7 +182,6 @@ mod tests {
                 assignee: TEST_POV_IDX,
                 fulfillment_txid: generate_txid(),
                 fulfillment_height: INITIAL_BLOCK_HEIGHT,
-                cooperative_payout_deadline: INITIAL_BLOCK_HEIGHT + stored_timeout,
             };
             let mut sm = create_sm(state.clone());
             sm.cfg = test_deposit_sm_cfg_with_timeout(stored_timeout);
@@ -213,7 +209,7 @@ mod tests {
             assignee: TEST_POV_IDX,
             fulfillment_txid: generate_txid(),
             cooperative_payout_tx: test_cooperative_payout_txn(random_p2tr_desc()),
-            cooperative_payment_deadline: LATER_BLOCK_HEIGHT,
+            fulfillment_height: LATER_BLOCK_HEIGHT,
             payout_nonces: BTreeMap::new(),
         };
         let mut sm = create_sm(state.clone());
@@ -237,7 +233,7 @@ mod tests {
                 assignee: TEST_NONPOV_IDX,
                 fulfillment_txid: generate_txid(),
                 cooperative_payout_tx,
-                cooperative_payment_deadline: LATER_BLOCK_HEIGHT,
+                fulfillment_height: LATER_BLOCK_HEIGHT,
                 payout_nonces: BTreeMap::new(),
             },
             event: DepositEvent::RetryTick(RetryTickEvent),
@@ -259,7 +255,7 @@ mod tests {
                 assignee: TEST_POV_IDX,
                 fulfillment_txid: generate_txid(),
                 cooperative_payout_tx,
-                cooperative_payment_deadline: LATER_BLOCK_HEIGHT,
+                fulfillment_height: LATER_BLOCK_HEIGHT,
                 payout_nonces,
             },
             event: DepositEvent::RetryTick(RetryTickEvent),
@@ -292,7 +288,7 @@ mod tests {
                 assignee: TEST_POV_IDX,
                 fulfillment_txid: generate_txid(),
                 cooperative_payout_tx: cooperative_payout_tx.clone(),
-                cooperative_payment_deadline: LATER_BLOCK_HEIGHT,
+                fulfillment_height: LATER_BLOCK_HEIGHT,
                 payout_nonces: BTreeMap::new(),
                 payout_aggregated_nonce: payout_aggregated_nonce.clone(),
                 payout_partial_signatures: payout_partial_signatures.clone(),
@@ -322,7 +318,7 @@ mod tests {
                 assignee: TEST_POV_IDX,
                 fulfillment_txid: generate_txid(),
                 cooperative_payout_tx,
-                cooperative_payment_deadline: LATER_BLOCK_HEIGHT,
+                fulfillment_height: LATER_BLOCK_HEIGHT,
                 payout_nonces: BTreeMap::new(),
                 payout_aggregated_nonce,
                 payout_partial_signatures: BTreeMap::new(),
