@@ -126,7 +126,7 @@ where
 /// ```ignore
 /// impl StateMachine for DepositSM {
 ///     type Duty = DepositDuty;
-///     type Config = ();
+///     type Config = u64;  // The node's current cooperative payout timeout
 ///     type OutgoingSignal = DepositSignal;  // Can only emit DepositSignal variants
 ///     type Event = DepositEvent;
 ///     type Error = DSMError;
@@ -153,7 +153,8 @@ pub trait StateMachine {
     /// The error type returned when event processing fails.
     type Error;
 
-    /// Static configuration required by this state machine.
+    /// The node's current configuration that this state machine needs to process an event. It is
+    /// passed in with every event and is not part of the stored state machine.
     type Config;
 
     /// Processes an event and returns the output (duties and signals) or an error.
