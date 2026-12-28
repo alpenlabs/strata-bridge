@@ -535,24 +535,182 @@ mod tests {
 
 #[cfg(test)]
 mod covenant_storage_tests {
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+    use btc_tracker::event::{BlockEvent, BlockStatus};
     use strata_bridge_db::fdb::cfg::Config;
+    use strata_bridge_exec::sidecar_hook::{DepositParticipationRequest, ParticipationRequests};
+    use strata_bridge_primitives::types::BitcoinBlockHeight;
     use strata_bridge_sm::{
+        deposit::{duties::DepositDuty, state::DepositState},
+        graph::state::GraphState,
         operator_set::OperatorSetEvent,
         stake::{context::StakeSMCtx, machine::StakeSM},
     };
+    use strata_bridge_test_utils::bitcoin::generate_block_with_height;
 
     use super::*;
     use crate::{
+        applicator::{Applicator, BatchOutput},
+        events_classifier::onchain::process_deposit_graph_pass,
+        events_mux::UnifiedEvent,
         sm_registry::{IgnoredEventReason, ProcessOutcome},
+        sm_types::UnifiedDuty,
         testing::{
-            N_TEST_OPERATORS, TEST_POV_IDX, insert_deposit_with_graphs, test_empty_registry,
-            test_extended_operator_table, test_fdb_config, test_operator_set_sm,
-            test_operator_table, test_populated_registry, test_safe_harbour_address,
-            test_sm_config, test_stake_sm_cfg,
+            INITIAL_BLOCK_HEIGHT, N_TEST_OPERATORS, TEST_POV_IDX, apply_offchain_event,
+            insert_deposit_with_graphs, test_empty_registry, test_extended_operator_table,
+            test_fdb_config, test_operator_set_sm, test_operator_table, test_populated_registry,
+            test_safe_harbour_address, test_sm_config, test_stake_sm_cfg,
         },
     };
+
+    /// A deposit that waits for its participation decision survives a restart with its graphs. If
+    /// the restarted node has no sidecar hook any more, the next new block accepts the deposit, and
+    /// it is persisted together with every released graph.
+    #[tokio::test]
+    async fn a_waiting_deposit_recovers_and_is_accepted_after_the_hook_is_removed() {
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let (client, guard) = FdbClient::setup(Config {
+            root_directory: format!("test-participation-{suffix}"),
+            ..test_fdb_config()
+        })
+        .await
+        .unwrap();
+        let db = Arc::new(client);
+        let persister = Persister::new(db.clone());
+
+        let mut registry = SMRegistry::new(SMConfig {
+            sidecar_hook_enabled: true,
+            ..test_sm_config()
+        });
+        insert_deposit_with_graphs(&mut registry, 7);
+        let ids = registry.get_all_ids().into_iter().collect();
+        persister.persist_batch(ids, &registry).await.unwrap();
+
+        let mut recovered = persister.recover_registry(test_sm_config()).await.unwrap();
+        assert_eq!(recovered.get_deposit(&7), registry.get_deposit(&7));
+        assert!(matches!(
+            recovered.get_deposit(&7).unwrap().state(),
+            DepositState::Registered { .. }
+        ));
+        assert!(recovered.graphs().eq(registry.graphs()));
+        assert_eq!(recovered.last_deposit_idx(), Some(7));
+
+        let batch = answer_after_next_block(&mut recovered).await;
+        assert_eq!(batch.tracker.clone().into_batches().len(), 1);
+        persister
+            .persist_batches(batch.tracker, &recovered)
+            .await
+            .unwrap();
+
+        let after_decision = persister.recover_registry(test_sm_config()).await.unwrap();
+        assert!(matches!(
+            after_decision.get_deposit(&7).unwrap().state(),
+            DepositState::Accepted { .. }
+        ));
+        assert_eq!(after_decision.get_graph_ids().len(), N_TEST_OPERATORS);
+        assert!(after_decision.graphs().eq(recovered.graphs()));
+        drop(persister);
+        drop(db);
+        drop(guard);
+    }
+
+    /// Runs the first retry tick and then the next new block after a restart without a sidecar
+    /// hook, answers the one participation request, which the block emits, and applies the
+    /// answer.
+    async fn answer_after_next_block(registry: &mut SMRegistry) -> BatchOutput {
+        let tick = apply_offchain_event(registry, &UnifiedEvent::RetryTick);
+        assert!(!asks_for_participation(&tick), "{:?}", tick.duties);
+
+        let block = apply_new_block(registry, INITIAL_BLOCK_HEIGHT + 1);
+        let [
+            UnifiedDuty::Deposit(DepositDuty::RequestParticipation {
+                deposit_idx,
+                covenant,
+                deposit_request_outpoint,
+                amount,
+            }),
+        ] = block.duties.as_slice()
+        else {
+            panic!("expected one participation request, got {:?}", block.duties);
+        };
+        let request = DepositParticipationRequest {
+            deposit_idx: *deposit_idx,
+            covenant: *covenant,
+            deposit_request_outpoint: *deposit_request_outpoint,
+            amount: *amount,
+        };
+        let (requests, mut answers) = ParticipationRequests::new();
+        requests.ask(None, &request, Duration::ZERO).await;
+        let answer = answers.try_recv().expect("no hook answers at once");
+        apply_offchain_event(registry, &UnifiedEvent::ParticipationDecided(answer))
+    }
+
+    /// Applies an empty block at `height` to every deposit and graph.
+    fn apply_new_block(registry: &mut SMRegistry, height: BitcoinBlockHeight) -> BatchOutput {
+        let mut block = generate_block_with_height(height);
+        // The test deposit's request output is the null outpoint, which a coinbase spends. Without
+        // this the block would count as a takeback.
+        block.txdata[0].input[0].previous_output.vout = 0;
+        let block = BlockEvent {
+            block,
+            status: BlockStatus::Buried,
+        };
+        let mut applicator = Applicator::new(registry, Some(TEST_POV_IDX));
+        process_deposit_graph_pass(
+            &mut applicator,
+            &test_operator_table(N_TEST_OPERATORS, TEST_POV_IDX),
+            true,
+            &block,
+        )
+        .expect("an empty block must not halt the node");
+        applicator.finish()
+    }
+
+    fn asks_for_participation(batch: &BatchOutput) -> bool {
+        batch.duties.iter().any(|duty| {
+            matches!(
+                duty,
+                UnifiedDuty::Deposit(DepositDuty::RequestParticipation { .. })
+            )
+        })
+    }
+
+    /// The same flow as above without the database: a node restarted without its sidecar hook
+    /// accepts a deposit left in `Registered` and releases its graphs, in one causal group.
+    #[tokio::test]
+    async fn without_a_hook_the_next_block_accepts_a_waiting_deposit() {
+        let mut registry = SMRegistry::new(SMConfig {
+            sidecar_hook_enabled: true,
+            ..test_sm_config()
+        });
+        insert_deposit_with_graphs(&mut registry, 7);
+
+        let batch = answer_after_next_block(&mut registry).await;
+
+        assert!(matches!(
+            registry.get_deposit(&7).unwrap().state(),
+            DepositState::Accepted { .. }
+        ));
+        assert!(registry.graphs().all(|(_, graph)| matches!(
+            graph.state(),
+            GraphState::Created {
+                awaiting_participation: false,
+                ..
+            }
+        )));
+        let groups = batch.tracker.into_batches();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].len(), 1 + N_TEST_OPERATORS);
+        let next_block = apply_new_block(&mut registry, INITIAL_BLOCK_HEIGHT + 2);
+        assert!(
+            !asks_for_participation(&next_block),
+            "a decided deposit is not asked about again"
+        );
+    }
 
     #[test]
     fn write_batch_preserves_multiple_covenants_for_one_operator() {

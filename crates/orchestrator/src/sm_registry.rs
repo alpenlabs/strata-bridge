@@ -58,6 +58,9 @@ pub struct SMConfig {
     /// Node-local cap on the deposits this node admits at once; `None` means unlimited. See
     /// [`SMRegistry::num_active_deposits`] for what counts.
     pub max_active_deposits: Option<u32>,
+    /// Whether a sidecar hook decides on each deposit; if not, this node takes part in all of
+    /// them. A new deposit under the cap then stays in `Registered` until the hook decides.
+    pub sidecar_hook_enabled: bool,
 }
 
 /// Whether a deposit no longer occupies bridge capacity.

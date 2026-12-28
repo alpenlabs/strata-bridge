@@ -375,8 +375,10 @@ fn try_register_deposit(
         return Ok(Vec::new());
     }
 
-    // This node takes part in every deposit under the cap.
-    let (dsm, deposit_duty) = dsm.into_admitted(false);
+    // With a sidecar hook the deposit and its graphs wait until the hook decides whether this node
+    // takes part. Without one, this node takes part in every deposit.
+    let awaiting_participation = applicator.registry().cfg().sidecar_hook_enabled;
+    let (dsm, deposit_duty) = dsm.into_admitted(awaiting_participation);
 
     let span = tracing::span!(Level::INFO, "registering new deposit", drt_txid=%drt_txid);
     let _entered = span.entered();
@@ -415,7 +417,7 @@ fn try_register_deposit(
             cfg.game_graph_params.stake_amount = binding.stake_amount;
             Arc::new(cfg)
         };
-        let (gsm, duty) = GraphSM::new(gsm_cfg, gsm_ctx, height, false);
+        let (gsm, duty) = GraphSM::new(gsm_cfg, gsm_ctx, height, awaiting_participation);
 
         info!(%graph_idx, "registering new GraphSM for detected DRT");
         applicator.insert_graph(gsm.context().graph_idx(), gsm)?;
@@ -532,13 +534,15 @@ mod tests {
     };
     use btc_tracker::event::BlockStatus;
     use strata_bridge_db::fdb::{cfg::Config, client::FdbClient};
+    use strata_bridge_exec::sidecar_hook::{ParticipationAnswer, ParticipationDecision};
     use strata_bridge_primitives::{covenant::CovenantId, operator_table::PublicOperatorTable};
     use strata_bridge_sm::{
         deposit::{
+            duties::DepositDuty,
             events::UserTakeBackEvent,
             state::{DepositState, SkipReason},
         },
-        graph::duties::GraphDuty,
+        graph::{duties::GraphDuty, state::GraphState},
         operator_set::{ConfirmedExit, ExitKind, MembershipUpdate, OperatorSetSM},
         stake::state::StakeState,
     };
@@ -553,11 +557,13 @@ mod tests {
     use super::*;
     use crate::{
         applicator::BatchOutput,
+        events_mux::UnifiedEvent,
         persister::Persister,
         pipeline::process_block,
+        safe_harbour_scan::safe_harbour_scan,
         sm_registry::{SMConfig, SMRegistry},
         testing::{
-            DrtBuilder, INITIAL_BLOCK_HEIGHT, N_TEST_OPERATORS, TEST_POV_IDX,
+            DrtBuilder, INITIAL_BLOCK_HEIGHT, N_TEST_OPERATORS, TEST_POV_IDX, apply_offchain_event,
             insert_confirmed_stake, insert_deposit_activated_at, insert_deposit_with_graphs,
             insert_test_membership, make_confirmed_stake_sm, takeback_tx, test_deposit_sm_cfg,
             test_empty_registry, test_fdb_config, test_membership, test_membership_table,
@@ -743,6 +749,304 @@ mod tests {
             .into_iter()
             .filter(|graph_idx| graph_idx.deposit == deposit_idx)
             .count()
+    }
+
+    // ===== participation decision tests =====
+
+    /// A registry with a sidecar hook, every stake confirmed, and one DRT registered at deposit
+    /// index 0, which waits for the decision.
+    fn registry_with_waiting_drt() -> (SMRegistry, OperatorTable, Transaction) {
+        let operator_table = test_operator_table(N_TEST_OPERATORS, TEST_POV_IDX);
+        let cfg = test_deposit_sm_cfg();
+        let mut registry = SMRegistry::new(SMConfig {
+            sidecar_hook_enabled: true,
+            ..test_sm_config()
+        });
+        confirm_all_stakes(&mut registry, &operator_table);
+        let drt = DrtBuilder::aligned(&operator_table, &cfg).build();
+        register_drt(&mut registry, &operator_table, &cfg, &drt);
+        (registry, operator_table, drt)
+    }
+
+    /// Delivers `decision` on deposit 0 the way the pipeline does.
+    fn decide(registry: &mut SMRegistry, decision: ParticipationDecision) -> BatchOutput {
+        apply_offchain_event(
+            registry,
+            &UnifiedEvent::ParticipationDecided(ParticipationAnswer {
+                deposit_idx: 0,
+                decision,
+            }),
+        )
+    }
+
+    /// Delivers `decision` on deposit 0, which is no longer waiting, and checks that it changes
+    /// nothing.
+    fn decide_late(registry: &mut SMRegistry, decision: ParticipationDecision) {
+        let snapshot = |registry: &SMRegistry| {
+            (
+                registry.get_deposit(&0).unwrap().clone(),
+                registry
+                    .graphs()
+                    .map(|(_, graph)| graph.clone())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let before = snapshot(registry);
+        let BatchOutput { tracker, duties } = decide(registry, decision);
+        assert!(duties.is_empty(), "{duties:?}");
+        assert!(tracker.into_batches().is_empty(), "nothing to persist");
+        assert_eq!(snapshot(registry), before);
+    }
+
+    /// Whether every graph of `deposit_idx` waits for this node's participation decision.
+    fn graphs_wait(registry: &SMRegistry, deposit_idx: DepositIdx) -> bool {
+        registry
+            .graphs()
+            .filter(|(graph_idx, _)| graph_idx.deposit == deposit_idx)
+            .all(|(_, graph)| {
+                matches!(
+                    graph.state(),
+                    GraphState::Created {
+                        awaiting_participation: true,
+                        ..
+                    }
+                )
+            })
+    }
+
+    #[test]
+    fn with_a_hook_a_drt_keeps_its_index_and_its_graphs_wait_for_the_decision() {
+        let (registry, operator_table, _) = registry_with_waiting_drt();
+        let waiting = registry.get_deposit(&0).unwrap();
+        assert!(
+            matches!(waiting.state(), DepositState::Registered { .. }),
+            "expected a registered deposit, got {}",
+            waiting.state()
+        );
+        assert_eq!(graph_ids_of(&registry, 0), N_TEST_OPERATORS);
+        assert!(graphs_wait(&registry, 0));
+        assert_eq!(
+            registry.num_active_deposits(),
+            1,
+            "a waiting deposit takes a slot"
+        );
+        assert_eq!(
+            registry.next_deposit_idx(registry.last_deposit_idx(), &operator_table, TEST_POV_IDX),
+            Ok(1),
+            "the index stays allocated, in step with the other operators"
+        );
+    }
+
+    /// The deposit is asked about in its registration block, without waiting for the next one.
+    #[test]
+    fn a_deposit_is_asked_about_at_registration() {
+        let operator_table = test_operator_table(N_TEST_OPERATORS, TEST_POV_IDX);
+        let cfg = test_deposit_sm_cfg();
+        let mut registry = SMRegistry::new(SMConfig {
+            sidecar_hook_enabled: true,
+            ..test_sm_config()
+        });
+        confirm_all_stakes(&mut registry, &operator_table);
+        let drt = DrtBuilder::aligned(&operator_table, &cfg).build();
+
+        let duties = register_drt(&mut registry, &operator_table, &cfg, &drt);
+
+        let [
+            UnifiedDuty::Deposit(DepositDuty::RequestParticipation {
+                deposit_idx: 0,
+                covenant,
+                deposit_request_outpoint,
+                amount,
+            }),
+        ] = duties.as_slice()
+        else {
+            panic!("expected one participation request, got {duties:?}");
+        };
+        assert_eq!(*covenant, block_covenant_for(&operator_table).covenant);
+        assert_eq!(
+            *deposit_request_outpoint,
+            OutPoint::new(drt.compute_txid(), DRT_OUTPUT_INDEX as u32)
+        );
+        assert_eq!(*amount, cfg.deposit_amount());
+    }
+
+    #[test]
+    fn without_a_hook_a_drt_is_accepted_and_its_graphs_do_not_wait() {
+        let operator_table = test_operator_table(N_TEST_OPERATORS, TEST_POV_IDX);
+        let cfg = test_deposit_sm_cfg();
+        let mut registry = test_empty_registry();
+        confirm_all_stakes(&mut registry, &operator_table);
+        let drt = DrtBuilder::aligned(&operator_table, &cfg).build();
+        let duties = register_drt(&mut registry, &operator_table, &cfg, &drt);
+        assert!(
+            matches!(
+                duties.as_slice(),
+                [UnifiedDuty::Graph(GraphDuty::GenerateGraphData { .. })]
+            ),
+            "only this node's own graph has data to generate: {duties:?}"
+        );
+        assert!(matches!(
+            registry.get_deposit(&0).unwrap().state(),
+            DepositState::Accepted { .. }
+        ));
+        assert_eq!(graph_ids_of(&registry, 0), N_TEST_OPERATORS);
+        assert!(!graphs_wait(&registry, 0));
+    }
+
+    #[test]
+    fn taking_part_releases_the_waiting_graphs_in_one_causal_group() {
+        let (mut registry, _, _) = registry_with_waiting_drt();
+        let graph_contexts: Vec<_> = registry
+            .graphs()
+            .map(|(_, graph)| (graph.context().clone(), graph.cfg().clone()))
+            .collect();
+        assert_eq!(graph_contexts.len(), N_TEST_OPERATORS);
+
+        let BatchOutput { tracker, duties } =
+            decide(&mut registry, ParticipationDecision::Participate);
+
+        assert!(matches!(
+            registry.get_deposit(&0).unwrap().state(),
+            DepositState::Accepted { .. }
+        ));
+        for (graph_context, graph_cfg) in &graph_contexts {
+            let graph = registry.get_graph(&graph_context.graph_idx).unwrap();
+            assert_eq!(
+                graph.context(),
+                graph_context,
+                "each graph keeps the bindings of the registration block"
+            );
+            assert_eq!(graph.cfg(), graph_cfg);
+            assert!(matches!(
+                graph.state(),
+                GraphState::Created {
+                    awaiting_participation: false,
+                    ..
+                }
+            ));
+        }
+        assert!(
+            matches!(
+                duties.as_slice(),
+                [UnifiedDuty::Graph(GraphDuty::GenerateGraphData { .. })]
+            ),
+            "only this node's own graph has data to generate: {duties:?}"
+        );
+        let groups = tracker.into_batches();
+        assert_eq!(
+            groups.len(),
+            1,
+            "the deposit and its released graphs persist together"
+        );
+        assert_eq!(groups[0].len(), 1 + N_TEST_OPERATORS);
+    }
+
+    #[test]
+    fn declining_makes_the_deposit_terminal_and_frees_its_slot() {
+        let (mut registry, _, _) = registry_with_waiting_drt();
+        let BatchOutput { tracker, duties } = decide(&mut registry, ParticipationDecision::Decline);
+
+        assert_eq!(
+            registry.get_deposit(&0).unwrap().state(),
+            &DepositState::Skipped(SkipReason::ScreeningFailed)
+        );
+        assert!(duties.is_empty());
+        assert_eq!(
+            tracker
+                .into_batches()
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>(),
+            vec![SMId::Deposit(0)]
+        );
+        assert_eq!(graph_ids_of(&registry, 0), N_TEST_OPERATORS);
+        assert!(
+            graphs_wait(&registry, 0),
+            "the graphs of a declined deposit keep waiting"
+        );
+        assert_eq!(registry.num_active_deposits(), 0);
+    }
+
+    #[test]
+    fn a_late_decision_cannot_revive_a_taken_back_or_aborted_deposit() {
+        let (registry, _, drt) = registry_with_waiting_drt();
+
+        let mut taken_back = registry.clone();
+        let mut applicator = Applicator::new(&mut taken_back, None);
+        applicator
+            .apply_batch(vec![(
+                SMId::Deposit(0),
+                SMEvent::Deposit(Box::new(DepositEvent::UserTakeBack(UserTakeBackEvent {
+                    tx: takeback_of(&drt),
+                }))),
+            )])
+            .unwrap();
+        let _ = applicator.finish();
+
+        let mut safe_harbour = registry;
+        safe_harbour.activate_safe_harbour(test_safe_harbour_address());
+        let scan = safe_harbour_scan(&safe_harbour);
+        let mut applicator = Applicator::new(&mut safe_harbour, None);
+        applicator.apply_batch(scan).unwrap();
+        let _ = applicator.finish();
+
+        for mut registry in [taken_back, safe_harbour] {
+            assert_eq!(
+                registry.get_deposit(&0).unwrap().state(),
+                &DepositState::Aborted
+            );
+            assert!(
+                registry
+                    .graphs()
+                    .all(|(_, graph)| matches!(graph.state(), GraphState::Aborted { .. })),
+                "the waiting graphs are aborted too"
+            );
+            decide_late(&mut registry, ParticipationDecision::Participate);
+            decide_late(&mut registry, ParticipationDecision::Decline);
+        }
+    }
+
+    #[test]
+    fn a_repeated_decision_changes_nothing() {
+        use ParticipationDecision::{Decline, Participate};
+
+        for (first, second) in [
+            (Participate, Participate),
+            (Participate, Decline),
+            (Decline, Participate),
+            (Decline, Decline),
+        ] {
+            let (mut registry, _, _) = registry_with_waiting_drt();
+            let _ = decide(&mut registry, first);
+            decide_late(&mut registry, second);
+        }
+    }
+
+    #[test]
+    fn a_waiting_deposit_takes_a_slot_under_the_cap() {
+        let operator_table = test_operator_table(N_TEST_OPERATORS, TEST_POV_IDX);
+        let cfg = test_deposit_sm_cfg();
+        let mut registry = SMRegistry::new(SMConfig {
+            sidecar_hook_enabled: true,
+            max_active_deposits: Some(1),
+            ..test_sm_config()
+        });
+        confirm_all_stakes(&mut registry, &operator_table);
+        for _ in 0..2 {
+            let drt = DrtBuilder::aligned(&operator_table, &cfg).build();
+            register_drt(&mut registry, &operator_table, &cfg, &drt);
+        }
+
+        assert!(matches!(
+            registry.get_deposit(&0).unwrap().state(),
+            DepositState::Registered { .. }
+        ));
+        assert_eq!(
+            registry.get_deposit(&1).unwrap().state(),
+            &DepositState::Skipped(SkipReason::CapReached),
+            "a request over the cap is skipped without asking the hook"
+        );
+        assert_eq!(graph_ids_of(&registry, 1), 0);
     }
 
     #[test]

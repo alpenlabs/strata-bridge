@@ -62,7 +62,13 @@ use tokio::{
     time::timeout,
 };
 
-use crate::sm_registry::{SMConfig, SMRegistry};
+use crate::{
+    applicator::{Applicator, BatchOutput},
+    events_classifier::offchain,
+    events_mux::UnifiedEvent,
+    events_router,
+    sm_registry::{SMConfig, SMRegistry},
+};
 
 /// Number of operators used in orchestrator test fixtures.
 pub(crate) const N_TEST_OPERATORS: usize = 3;
@@ -141,6 +147,7 @@ pub(crate) fn test_sm_config() -> SMConfig {
         stake: test_stake_sm_cfg(),
         max_active_deposits: None,
         deposit_index_offset: 0,
+        sidecar_hook_enabled: false,
     }
 }
 
@@ -173,9 +180,30 @@ pub(crate) fn test_safe_harbour_address() -> SafeHarborAddress {
     SafeHarborAddress::try_from(descriptor).expect("p2tr descriptor accepted")
 }
 
+// ===== Event helpers =====
+
+/// Routes, classifies and applies one off-chain event as the pipeline does.
+pub(crate) fn apply_offchain_event(registry: &mut SMRegistry, event: &UnifiedEvent) -> BatchOutput {
+    let mut applicator = Applicator::new(registry, Some(TEST_POV_IDX));
+    let seed_events: Vec<_> = events_router::route(event, applicator.registry())
+        .into_iter()
+        .filter_map(|sm_id| {
+            offchain::classify(&sm_id, event, applicator.registry())
+                .map(|sm_event| (sm_id, sm_event))
+        })
+        .collect();
+    applicator
+        .apply_batch(seed_events)
+        .expect("the event must not halt the node");
+    applicator.finish()
+}
+
 // ===== Registry population helpers =====
 
 /// Inserts a deposit SM admitted to the test membership activated at `activation_height`.
+///
+/// Like at registration, the deposit waits for a participation decision if the registry's
+/// configuration has a sidecar hook, and is accepted otherwise.
 ///
 /// Returns the covenant recorded by the deposit.
 pub(crate) fn insert_deposit_activated_at(
@@ -205,7 +233,7 @@ pub(crate) fn insert_deposit_activated_at(
         deposit_request_amount,
         INITIAL_BLOCK_HEIGHT,
     )
-    .into_admitted(false);
+    .into_admitted(registry.cfg().sidecar_hook_enabled);
 
     registry
         .insert_deposit(deposit_idx, dsm)
@@ -241,7 +269,7 @@ pub(crate) fn insert_deposit_with_graphs(registry: &mut SMRegistry, deposit_idx:
             registry.cfg().graph.clone(),
             gsm_ctx,
             INITIAL_BLOCK_HEIGHT,
-            false,
+            registry.cfg().sidecar_hook_enabled,
         );
         registry
             .insert_graph(graph_idx, gsm)
