@@ -272,6 +272,7 @@ pub(crate) const fn duty_kind(duty: &UnifiedDuty) -> &'static str {
 
 const fn deposit_duty_kind(duty: &DepositDuty) -> &'static str {
     match duty {
+        DepositDuty::RequestParticipation { .. } => "request_participation",
         DepositDuty::PublishDepositNonce { .. } => "publish_deposit_nonce",
         DepositDuty::PublishDepositPartial { .. } => "publish_deposit_partial",
         DepositDuty::PublishDeposit { .. } => "publish_deposit",

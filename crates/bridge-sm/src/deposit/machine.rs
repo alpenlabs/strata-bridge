@@ -219,22 +219,39 @@ impl DepositSM {
     /// duty, if any.
     ///
     /// If `awaiting_participation` is set, the deposit stays in [`DepositState::Registered`] until
-    /// a [`DepositEvent::ParticipationDecided`] arrives. Otherwise this node takes part in every
-    /// deposit, and the deposit moves to [`DepositState::Accepted`] at once.
+    /// a [`DepositEvent::ParticipationDecided`] arrives, and the duty asks for that decision.
+    /// Otherwise this node takes part in every deposit, and the deposit moves to
+    /// [`DepositState::Accepted`] at once.
     ///
     /// Meant for a machine fresh out of [`DepositSM::new`]. A machine in any state other than
-    /// [`DepositState::Registered`] is returned unchanged.
+    /// [`DepositState::Registered`] is returned unchanged and without a duty.
     pub fn into_admitted(self, awaiting_participation: bool) -> (Self, Option<DepositDuty>) {
-        let state = match self.state {
+        match self.state {
+            DepositState::Registered { .. } if awaiting_participation => {
+                let request = self.participation_request();
+                (self, Some(request))
+            }
             DepositState::Registered {
                 deposit_transaction,
                 last_block_height,
-            } if !awaiting_participation => {
-                DepositState::accepted(deposit_transaction, last_block_height)
+            } => {
+                let state = DepositState::accepted(deposit_transaction, last_block_height);
+                (DepositSM { state, ..self }, None)
             }
-            state => state,
-        };
-        (DepositSM { state, ..self }, None)
+            state => (DepositSM { state, ..self }, None),
+        }
+    }
+
+    /// The duty that asks whether this node takes part in the deposit, for a deposit in
+    /// [`DepositState::Registered`].
+    pub(crate) fn participation_request(&self) -> DepositDuty {
+        DepositDuty::RequestParticipation {
+            deposit_idx: self.context().deposit_idx(),
+            covenant: self.context().covenant(),
+            deposit_request_outpoint: self.context().deposit_request_outpoint(),
+            // The deposit's own configuration, which fixed its amount at registration.
+            amount: self.cfg().deposit_amount(),
+        }
     }
 
     /// Skips this deposit request because the node's deposit cap is reached.

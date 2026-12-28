@@ -243,7 +243,8 @@ Events derived from the chain are not softened. A chain fact that a machine cann
 the node's model of the world is wrong. Continuing would be worse than stopping.
 
 Two timers drive progress when no new fact arrives. On a retry tick, each machine re-emits the
-duty that its current state is waiting on. On a nag tick, each machine asks its peers for the
+duty that its current state is waiting on. The exception is a deposit in `Registered`, which
+repeats its duty on each new block instead. On a nag tick, each machine asks its peers for the
 contributions it is missing, and answers the nags addressed to it. Neither tick changes state,
 so neither is persisted.
 
@@ -292,7 +293,8 @@ sequenceDiagram
 *Figure 4: the path of a duty from a state machine to the chain, and back as a chain event.*
 
 The dispatcher spawns each duty as a detached task and contains its panics. It never retries.
-A retry happens when the state machine emits the same duty again on the next retry tick.
+A retry happens when the state machine emits the same duty again: on the next new block for a
+participation request, and on the next retry tick for the others.
 
 The same duty can therefore run more than once, so every executor must be idempotent.
 
@@ -320,6 +322,14 @@ ends.
 
 Executors never carry a confirmation back to a state machine. The machines learn what happened
 on chain from buried blocks, which arrive through the same tracker. They have no other source.
+
+A participation decision reaches a deposit as an ordinary event too. A deposit in `Registered`
+emits a duty that asks whether this node takes part in it. It does so when it is registered, and
+again on every new block. The retry tick does not repeat this duty. The decision arrives as a
+`ParticipationDecided` event, and the state machine does not depend on who produced it. Today it
+comes from this node's executor, which asks the sidecar if one is configured and publishes the
+decision on a local channel that the multiplexer reads. A late or repeated decision finds the
+deposit already decided and changes nothing.
 
 Fees and the planning of CPFP children are in [wallet.md](wallet.md). The driver and its
 package state machine are in [tx-driver.md](tx-driver.md). The executor catalogue is in
@@ -459,7 +469,7 @@ flowchart LR
     latch --> admit["stop admitting<br/>deposits"]
     latch --> abort["abort deposits that have not<br/>collected their deposit nonces"]
     latch --> sweep["N-of-N sweep of every<br/>live deposit to the<br/>safe-harbour address"]
-    latch --> suppress["drop withdrawal-path duties<br/>at dispatch"]
+    latch --> suppress["drop withdrawal-path duties<br/>and participation requests<br/>at dispatch"]
 ```
 
 *Figure 6: what the safe-harbour latch sets in motion.*
@@ -476,7 +486,8 @@ Once the latch is set, four things follow:
 - Every deposit that the bridge still holds is swept to the configured safe-harbour address.
   The sweep is an N-of-N signing round among the members of that deposit's own covenant.
 - Duties on the withdrawal path are dropped at dispatch. These are fulfillment, payouts, claims
-  and bridge proofs.
+  and bridge proofs. So are requests for a participation decision, since the deposits that wait
+  for one are aborted.
 
 Defensive duties are not dropped: contest, counterproof, slash and burn all still run. A
 dishonest operator therefore gains nothing from the emergency.

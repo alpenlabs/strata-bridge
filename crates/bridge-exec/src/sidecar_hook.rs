@@ -7,7 +7,7 @@
 //!   `Registered`. The executor of that duty asks [`SidecarHook::deposit_participation`], waits up
 //!   to [`ANSWER_WAIT`], and publishes the decision as a local event ([`ParticipationAnswer`]). The
 //!   state machine does not depend on who produced that event. Without an answer nothing is
-//!   published, and the state machine emits the duty again.
+//!   published, and the state machine emits the duty again on the next new block.
 
 use std::{
     collections::BTreeSet,

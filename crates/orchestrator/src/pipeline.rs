@@ -356,15 +356,13 @@ impl Pipeline {
             .get_operator_set()
             .expect("membership is initialized before any duty is dispatched");
         for duty in duties {
-            // While safe harbour is active no withdrawal advances:
-            // the withdrawal-path duties are dropped here, which also covers the graph SMs and
-            // the switch-over window before a deposit enters the sweep flow.
+            // While safe harbour is active no withdrawal advances and no new deposit is taken on:
+            // the withdrawal-path duties and participation requests are dropped here, which also
+            // covers the graph SMs and the switch-over window before a deposit enters the sweep
+            // flow.
             // Defensive duties (contest, counterproof, slash, unstaking burn) always dispatch
             if safe_harbour_active && duty.should_suppress_under_safe_harbour() {
-                info!(
-                    ?duty,
-                    "safe harbour active; suppressing withdrawal-path duty"
-                );
+                info!(?duty, "safe harbour active; suppressing duty");
                 continue;
             }
             if let Some(reason) = self.stake_publication.withholding(membership, &duty) {
