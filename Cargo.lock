@@ -12229,7 +12229,7 @@ dependencies = [
 
 [[package]]
 name = "strata-bridge"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "algebra",
  "anyhow",
@@ -12409,7 +12409,7 @@ dependencies = [
 
 [[package]]
 name = "strata-bridge-dbtool"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "bitcoin",
