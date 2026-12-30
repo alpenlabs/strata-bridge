@@ -84,14 +84,14 @@ class DepositEntry:
     """
 
     deposit_idx: int
-    notary_set: int
+    covenant_idx: int
     amt: int
 
     @classmethod
     def from_dict(cls, data: dict) -> DepositEntry:
         return cls(
             deposit_idx=data["deposit_idx"],
-            notary_set=data["notary_set"],
+            covenant_idx=data["covenant_idx"],
             amt=data["amt"],
         )
 
