@@ -74,6 +74,9 @@ pub enum RpcReimbursementStatus {
 
         /// Current non-terminal phase of the challenge-response game for this claim.
         phase: RpcClaimPhase,
+
+        /// What blocked the payout, if it was blocked.
+        payout_blocker: Option<RpcPayoutBlocker>,
     },
 
     /// Operator was slashed for this reimbursement claim.
@@ -92,6 +95,9 @@ pub enum RpcReimbursementStatus {
     Aborted {
         /// Transaction ID of the aborted reimbursement claim transaction.
         claim_txid: Txid,
+
+        /// What blocked the payout, if it was blocked.
+        payout_blocker: Option<RpcPayoutBlocker>,
     },
 
     /// Reimbursement claim completed and paid out.
@@ -181,6 +187,9 @@ pub struct RpcActiveClaim {
 
     /// Current phase of this claim in the challenge-response game.
     pub phase: RpcClaimPhase,
+
+    /// What blocked the payout, if it was blocked.
+    pub payout_blocker: Option<RpcPayoutBlocker>,
 }
 
 /// Where an active claim sits in the challenge-response game.
@@ -231,13 +240,16 @@ pub enum RpcClaimPhase {
         /// Transaction ID of the counterproof ACK.
         counterproof_ack_txid: Txid,
     },
-    /// An admin or unstaking spend prevents payout.
-    Blocked {
-        /// Transaction ID of the contest, if one has been observed.
-        contest_txid: Option<Txid>,
-        /// The classified payout-blocking paths.
-        reason: RpcPayoutBlocker,
-    },
+}
+
+/// What blocked the payout of a reimbursement claim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RpcPayoutBlocker {
+    /// The classified payout-blocking paths.
+    pub kind: RpcPayoutBlockerKind,
+
+    /// Transaction ID of the spend that blocked the payout.
+    pub txid: Txid,
 }
 
 /// A confirmed counterproof and the response to it.
@@ -256,7 +268,7 @@ pub struct RpcCounterproof {
 /// The classified paths that prevent a reimbursement payout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum RpcPayoutBlocker {
+pub enum RpcPayoutBlockerKind {
     /// Admin payout connector was spent.
     Admin,
     /// Unstaking payout connector was spent.

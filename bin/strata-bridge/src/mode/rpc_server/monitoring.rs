@@ -11,7 +11,8 @@ use strata_bridge_primitives::types::{DepositIdx, GraphIdx, OperatorIdx};
 use strata_bridge_rpc::types::{
     RpcActiveClaim, RpcAggregateSignatures, RpcBridgeDutyStatus, RpcClaimPhase, RpcCounterproof,
     RpcCovenantAdmission, RpcCurrentCovenant, RpcGraphData, RpcMemberShortfall, RpcPayoutBlocker,
-    RpcPayoutKind, RpcReimbursementStatus, RpcStakeShortfall, RpcStakeState, RpcWithdrawalStatus,
+    RpcPayoutBlockerKind, RpcPayoutKind, RpcReimbursementStatus, RpcStakeShortfall, RpcStakeState,
+    RpcWithdrawalStatus,
 };
 use strata_bridge_sm::{
     deposit::state::DepositState,
@@ -243,7 +244,14 @@ pub(super) const fn withdrawal_status(deposit_state: &DepositState) -> Option<Rp
 /// Converts a graph state into the reimbursement status exposed by the monitoring RPC.
 pub(super) fn reimbursement_status(state: &GraphState) -> RpcReimbursementStatus {
     if let Some((claim_txid, phase)) = claim_phase(state) {
-        return RpcReimbursementStatus::InProgress { claim_txid, phase };
+        return RpcReimbursementStatus::InProgress {
+            claim_txid,
+            phase,
+            payout_blocker: payout_blocker_to_rpc(
+                state.payout_blocker(),
+                state.payout_connector_spent_txid(),
+            ),
+        };
     }
 
     match state {
@@ -270,9 +278,14 @@ pub(super) fn reimbursement_status(state: &GraphState) -> RpcReimbursementStatus
         },
         GraphState::Aborted {
             claim_txid: Some(claim_txid),
-            ..
+            reason,
+            payout_blocker,
         } => RpcReimbursementStatus::Aborted {
             claim_txid: *claim_txid,
+            payout_blocker: payout_blocker_to_rpc(
+                *payout_blocker,
+                reason.payout_connector_spending_txid(),
+            ),
         },
         _ => RpcReimbursementStatus::NotStarted,
     }
@@ -313,6 +326,10 @@ pub(super) fn active_claim_from_state(
         claim_txid,
         fulfilled: fulfillment_txid.is_some(),
         phase,
+        payout_blocker: payout_blocker_to_rpc(
+            state.payout_blocker(),
+            state.payout_connector_spent_txid(),
+        ),
     })
 }
 
@@ -392,21 +409,22 @@ fn claim_phase(state: &GraphState) -> Option<(Txid, RpcClaimPhase)> {
         _ => return None,
     };
 
-    let Some(blocker) = state.payout_blocker() else {
-        return Some((claim_txid, phase));
-    };
-    let reason = match blocker {
-        PayoutBlocker::Admin => RpcPayoutBlocker::Admin,
-        PayoutBlocker::Unstaking => RpcPayoutBlocker::Unstaking,
-        PayoutBlocker::AdminAndUnstaking => RpcPayoutBlocker::AdminAndUnstaking,
-    };
-    Some((
-        claim_txid,
-        RpcClaimPhase::Blocked {
-            contest_txid: state.contest_txid(),
-            reason,
+    Some((claim_txid, phase))
+}
+
+/// Pairs what blocked a payout with the txid of the spend that blocked it.
+fn payout_blocker_to_rpc(
+    blocker: Option<PayoutBlocker>,
+    txid: Option<Txid>,
+) -> Option<RpcPayoutBlocker> {
+    Some(RpcPayoutBlocker {
+        kind: match blocker? {
+            PayoutBlocker::Admin => RpcPayoutBlockerKind::Admin,
+            PayoutBlocker::Unstaking => RpcPayoutBlockerKind::Unstaking,
+            PayoutBlocker::AdminAndUnstaking => RpcPayoutBlockerKind::AdminAndUnstaking,
         },
-    ))
+        txid: txid?,
+    })
 }
 
 pub(super) fn graph_data_response(
