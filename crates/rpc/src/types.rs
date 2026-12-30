@@ -198,26 +198,38 @@ pub enum RpcClaimPhase {
     BridgeProofPosted {
         /// Transaction ID of the contest.
         contest_txid: Txid,
+        /// Transaction ID of the bridge proof.
+        bridge_proof_txid: Txid,
     },
     /// Bridge proof timeout confirmed on chain.
     BridgeProofTimedout {
         /// Transaction ID of the contest.
         contest_txid: Txid,
+        /// Transaction ID of the bridge proof timeout.
+        bridge_proof_timeout_txid: Txid,
     },
     /// Counterproofs posted while responses remain unresolved.
     CounterProofPosted {
         /// Transaction ID of the contest.
         contest_txid: Txid,
+        /// Transaction ID of the bridge proof, if one has been posted.
+        bridge_proof_txid: Option<Txid>,
+        /// The confirmed counterproofs, ordered by counterprover.
+        counterproofs: Vec<RpcCounterproof>,
     },
     /// Every expected counterproof has been NACKed.
     AllNackd {
         /// Transaction ID of the contest.
         contest_txid: Txid,
+        /// Transaction ID of the counterproof NACK that was confirmed last.
+        final_nack_txid: Txid,
     },
     /// A counterproof ACK confirmed on chain.
     Acked {
         /// Transaction ID of the contest.
         contest_txid: Txid,
+        /// Transaction ID of the counterproof ACK.
+        counterproof_ack_txid: Txid,
     },
     /// An admin or unstaking spend prevents payout.
     Blocked {
@@ -226,6 +238,19 @@ pub enum RpcClaimPhase {
         /// The classified payout-blocking paths.
         reason: RpcPayoutBlocker,
     },
+}
+
+/// A confirmed counterproof and the response to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RpcCounterproof {
+    /// The operator who posted the counterproof.
+    pub counterprover: OperatorIdx,
+
+    /// Transaction ID of the counterproof.
+    pub counterproof_txid: Txid,
+
+    /// Transaction ID of the counterproof NACK, if one has been confirmed.
+    pub nack_txid: Option<Txid>,
 }
 
 /// The classified paths that prevent a reimbursement payout.
