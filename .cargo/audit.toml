@@ -84,4 +84,12 @@ ignore = [
   # make the two windows the same bits.
   # Remove once 0.17.1 clears the cooldown and all three lockfiles are bumped.
   "RUSTSEC-2026-0675",
+
+  # eventsource-stream 0.2.3 via sp1-sdk 6.10.0. A response body that starts
+  # with a UTF-8 byte order mark panics the stream. No release has the fix;
+  # it is open upstream as jpopesculian/eventsource-stream#10. sp1-sdk uses
+  # the crate only in its TEE client, which reads the TEE server's reply when
+  # a proof request sets `tee_2fa`. Neither we nor zkaleido set it.
+  # Remove once a fixed eventsource-stream is released and sp1-sdk accepts it.
+  "RUSTSEC-2026-0733",
 ]
