@@ -93,23 +93,23 @@ strata-ol-bridge-types = { git = "https://github.com/alpenlabs/alpen.git", rev =
 strata-ol-identifiers = { package = "strata-identifiers", git = "https://github.com/alpenlabs/strata-common", tag = "v0.4.0-rc.3" }
 
 # Dependencies from alpenlabs/asm
-asm-storage = { git = "https://github.com/alpenlabs/asm", tag = "v0.6.2" }
-strata-asm-admin-threshold-sig = { git = "https://github.com/alpenlabs/asm", tag = "v0.6.2" }
-strata-asm-admin-types = { git = "https://github.com/alpenlabs/asm", tag = "v0.6.2" }
-strata-asm-bridge-types = { git = "https://github.com/alpenlabs/asm", tag = "v0.6.2" }
-strata-asm-checkpoint-types = { git = "https://github.com/alpenlabs/asm", tag = "v0.6.2" }
-strata-asm-common = { git = "https://github.com/alpenlabs/asm", tag = "v0.6.2" }
-strata-asm-params = { git = "https://github.com/alpenlabs/asm", tag = "v0.6.2" }
-strata-asm-proof-impl = { git = "https://github.com/alpenlabs/asm", tag = "v0.6.2" }
-strata-asm-proto-admin-txs = { git = "https://github.com/alpenlabs/asm", tag = "v0.6.2" }
-strata-asm-proto-bridge = { git = "https://github.com/alpenlabs/asm", tag = "v0.6.2" }
-strata-asm-proto-bridge-txs = { git = "https://github.com/alpenlabs/asm", tag = "v0.6.2" }
-strata-asm-proto-checkpoint = { git = "https://github.com/alpenlabs/asm", tag = "v0.6.2" }
-strata-asm-proto-checkpoint-txs = { git = "https://github.com/alpenlabs/asm", tag = "v0.6.2" }
-strata-asm-rpc = { git = "https://github.com/alpenlabs/asm", tag = "v0.6.2" }
-strata-asm-spec = { git = "https://github.com/alpenlabs/asm", tag = "v0.6.2" }
-strata-asm-worker = { git = "https://github.com/alpenlabs/asm", tag = "v0.6.2" }
-strata-test-utils-arb = { git = "https://github.com/alpenlabs/asm", tag = "v0.6.2" }
+asm-storage = { git = "https://github.com/alpenlabs/asm", rev = "20d4860216eeabdb5f5686e0867b5aa9384a8b7a" }
+strata-asm-admin-threshold-sig = { git = "https://github.com/alpenlabs/asm", rev = "20d4860216eeabdb5f5686e0867b5aa9384a8b7a" }
+strata-asm-admin-types = { git = "https://github.com/alpenlabs/asm", rev = "20d4860216eeabdb5f5686e0867b5aa9384a8b7a" }
+strata-asm-bridge-types = { git = "https://github.com/alpenlabs/asm", rev = "20d4860216eeabdb5f5686e0867b5aa9384a8b7a" }
+strata-asm-checkpoint-types = { git = "https://github.com/alpenlabs/asm", rev = "20d4860216eeabdb5f5686e0867b5aa9384a8b7a" }
+strata-asm-common = { git = "https://github.com/alpenlabs/asm", rev = "20d4860216eeabdb5f5686e0867b5aa9384a8b7a" }
+strata-asm-params = { git = "https://github.com/alpenlabs/asm", rev = "20d4860216eeabdb5f5686e0867b5aa9384a8b7a" }
+strata-asm-proof-impl = { git = "https://github.com/alpenlabs/asm", rev = "20d4860216eeabdb5f5686e0867b5aa9384a8b7a" }
+strata-asm-proto-admin-txs = { git = "https://github.com/alpenlabs/asm", rev = "20d4860216eeabdb5f5686e0867b5aa9384a8b7a" }
+strata-asm-proto-bridge = { git = "https://github.com/alpenlabs/asm", rev = "20d4860216eeabdb5f5686e0867b5aa9384a8b7a" }
+strata-asm-proto-bridge-txs = { git = "https://github.com/alpenlabs/asm", rev = "20d4860216eeabdb5f5686e0867b5aa9384a8b7a" }
+strata-asm-proto-checkpoint = { git = "https://github.com/alpenlabs/asm", rev = "20d4860216eeabdb5f5686e0867b5aa9384a8b7a" }
+strata-asm-proto-checkpoint-txs = { git = "https://github.com/alpenlabs/asm", rev = "20d4860216eeabdb5f5686e0867b5aa9384a8b7a" }
+strata-asm-prover-rpc = { git = "https://github.com/alpenlabs/asm", rev = "20d4860216eeabdb5f5686e0867b5aa9384a8b7a" }
+strata-asm-rpc = { git = "https://github.com/alpenlabs/asm", rev = "20d4860216eeabdb5f5686e0867b5aa9384a8b7a" }
+strata-asm-spec = { git = "https://github.com/alpenlabs/asm", rev = "20d4860216eeabdb5f5686e0867b5aa9384a8b7a" }
+strata-test-utils-arb = { git = "https://github.com/alpenlabs/asm", rev = "20d4860216eeabdb5f5686e0867b5aa9384a8b7a" }
 
 # Dependencies from alpenlabs/mosaic
 mosaic-common = { git = "https://github.com/alpenlabs/mosaic", tag = "v0.4.3" }
@@ -146,9 +146,9 @@ ssz = { git = "https://github.com/alpenlabs/ssz-gen", tag = "v0.19.0" }
 ssz_derive = { git = "https://github.com/alpenlabs/ssz-gen", tag = "v0.19.0" }
 
 # Dependencies from alpenlabs/moho
-moho-recursive-proof = { git = "https://github.com/alpenlabs/moho", tag = "v0.6.0" }
-moho-runtime-interface = { git = "https://github.com/alpenlabs/moho", tag = "v0.6.0" }
-moho-types = { git = "https://github.com/alpenlabs/moho", tag = "v0.6.0" }
+moho-recursive-proof = { git = "https://github.com/alpenlabs/moho", rev = "8175ec4160758c8f4b4617a2aa81c429960235f0" }
+moho-runtime-interface = { git = "https://github.com/alpenlabs/moho", rev = "8175ec4160758c8f4b4617a2aa81c429960235f0" }
+moho-types = { git = "https://github.com/alpenlabs/moho", rev = "8175ec4160758c8f4b4617a2aa81c429960235f0" }
 
 # Dependencies from alpenlabs/zkaleido
 zkaleido = { git = "https://github.com/alpenlabs/zkaleido", tag = "v0.6.0" }

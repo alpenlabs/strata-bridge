@@ -180,7 +180,7 @@ jobs:
             exit 1
           }
           read -r MOSAIC_REF_TYPE MOSAIC_REF < <(extract_cargo_git_ref mosaic-rpc-api)
-          read -r ASM_REF_TYPE ASM_REF < <(extract_cargo_git_ref strata-asm-worker)
+          read -r ASM_REF_TYPE ASM_REF < <(extract_cargo_git_ref strata-asm-common)
           {
             echo "mosaic-ref-type=$MOSAIC_REF_TYPE"
             echo "mosaic-ref=$MOSAIC_REF"

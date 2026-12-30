@@ -417,8 +417,10 @@ mod tests {
     use strata_asm_common::{AnchorState, AsmManifest};
     use strata_asm_params::AsmParams;
     use strata_asm_proto_bridge::DepositEntry;
-    use strata_asm_rpc::traits::{AsmControlApiServer, AsmStateApiServer};
-    use strata_asm_worker::AsmWorkerStatus;
+    use strata_asm_rpc::{
+        traits::{AsmControlApiServer, AsmStateApiServer},
+        types::{AdminSeqNoBlock, AsmStatus},
+    };
     use strata_identifiers::{Buf32, L1BlockCommitment, L1BlockId};
 
     use super::*;
@@ -445,8 +447,8 @@ mod tests {
             Ok(0)
         }
 
-        async fn get_status(&self) -> RpcResult<AsmWorkerStatus> {
-            Ok(AsmWorkerStatus {
+        async fn get_status(&self) -> RpcResult<AsmStatus> {
+            Ok(AsmStatus {
                 is_initialized: true,
                 cur_block: Some(self.tip),
                 cur_state: None,
@@ -462,7 +464,7 @@ mod tests {
     impl AsmStateApiServer for MockAsm {
         async fn get_admin_seq_no(
             &self,
-            _block_hash: BlockHash,
+            _block_hash: AdminSeqNoBlock,
             _role: Role,
         ) -> RpcResult<Option<u64>> {
             Err(mock_err())

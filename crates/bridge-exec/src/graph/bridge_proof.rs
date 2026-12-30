@@ -12,7 +12,8 @@ use secret_service_proto::v2::traits::{SchnorrSigner, SecretService};
 use ssz::Decode;
 use strata_asm_proto_bridge::OperatorClaimUnlockV1;
 use strata_asm_proto_bridge_txs::BRIDGE_SUBPROTOCOL_ID;
-use strata_asm_rpc::traits::{AsmMohoApiClient, AsmProofApiClient};
+use strata_asm_prover_rpc::AsmProofApiClient;
+use strata_asm_rpc::traits::AsmMohoApiClient;
 use strata_bridge_connectors::{Connector, prelude::ContestProofConnector};
 use strata_bridge_primitives::types::{BitcoinBlockHeight, DepositIdx, OperatorIdx};
 use strata_bridge_proof::{

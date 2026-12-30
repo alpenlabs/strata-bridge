@@ -71,10 +71,10 @@ class Sp1Source:
 
 @dataclass
 class AsmArtifactConfig:
-    """An ASM program the prover can prove; its host must resolve to the predicate
-    `[[execution.targets]]` lists for `spec_id`."""
+    """An ASM program the prover can prove; its host must resolve to `predicate`, which
+    `[[execution.targets]]` must list."""
 
-    spec_id: int
+    predicate: str
     source: NativeSource | Sp1Source
 
 
@@ -104,15 +104,15 @@ class ExecutionTargetConfig:
 
 @dataclass
 class ExecutionConfig:
-    """Genesis ASM spec and the programs this runner can execute."""
+    """Genesis ASM predicate and the programs this runner can execute."""
 
-    genesis_spec_id: int
+    genesis_predicate: str
     targets: list[ExecutionTargetConfig]
 
     @classmethod
     def single(cls, predicate: str) -> "ExecutionConfig":
         """A chain that starts on, and only runs, `predicate` as `ASM_SPEC_ID`."""
-        return cls(ASM_SPEC_ID, [ExecutionTargetConfig(predicate, spec_id=ASM_SPEC_ID)])
+        return cls(predicate, [ExecutionTargetConfig(predicate, spec_id=ASM_SPEC_ID)])
 
 
 @dataclass
