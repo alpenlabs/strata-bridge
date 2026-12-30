@@ -22,7 +22,7 @@ class L1BlockCommitment:
 class AsmWorkerStatus:
     """Status information for the ASM worker service.
 
-    Corresponds to `strata_asm_worker::AsmWorkerStatus`.
+    Corresponds to `strata_asm_rpc::types::AsmStatus`.
     """
 
     is_initialized: bool

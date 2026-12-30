@@ -6,7 +6,7 @@ use std::path::Path;
 use moho_types::{ExportState, MohoState, StateRefAttestation, StateReference};
 use strata_asm_common::{AnchorState, AsmSpec, SpecId};
 use strata_asm_params::AsmParams;
-use strata_asm_proof_impl::moho_program::program::compute_anchor_state_commitment;
+use strata_asm_proof_impl::moho_program::compute_anchor_state_commitment;
 use strata_asm_spec::{StrataAsmSpec, StrataAsmSpecV1, StrataAsmSpecV2};
 use strata_predicate::PredicateKey;
 

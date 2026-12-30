@@ -60,7 +60,7 @@ extract_cargo_git_ref() {
 }
 
 # Pin the asm ref once; sp1-setup.bash and the asm-runner install both consume it.
-read -r ASM_REF_TYPE ASM_REF < <(extract_cargo_git_ref strata-asm-worker)
+read -r ASM_REF_TYPE ASM_REF < <(extract_cargo_git_ref strata-asm-common)
 
 # Configure build parameters based on environment
 if [ $CI_COVERAGE ]; then

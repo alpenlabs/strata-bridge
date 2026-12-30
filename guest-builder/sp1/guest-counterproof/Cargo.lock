@@ -1213,7 +1213,7 @@ dependencies = [
 [[package]]
 name = "moho-recursive-proof"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/moho?tag=v0.6.0#6c2ec2d37bb376a74be914d779b72e67afecf99c"
+source = "git+https://github.com/alpenlabs/moho?rev=8175ec4160758c8f4b4617a2aa81c429960235f0#8175ec4160758c8f4b4617a2aa81c429960235f0"
 dependencies = [
  "moho-types",
  "ssz",
@@ -1229,7 +1229,7 @@ dependencies = [
 [[package]]
 name = "moho-runtime-impl"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/moho?tag=v0.6.0#6c2ec2d37bb376a74be914d779b72e67afecf99c"
+source = "git+https://github.com/alpenlabs/moho?rev=8175ec4160758c8f4b4617a2aa81c429960235f0#8175ec4160758c8f4b4617a2aa81c429960235f0"
 dependencies = [
  "moho-runtime-interface",
  "moho-types",
@@ -1240,7 +1240,7 @@ dependencies = [
 [[package]]
 name = "moho-runtime-interface"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/moho?tag=v0.6.0#6c2ec2d37bb376a74be914d779b72e67afecf99c"
+source = "git+https://github.com/alpenlabs/moho?rev=8175ec4160758c8f4b4617a2aa81c429960235f0#8175ec4160758c8f4b4617a2aa81c429960235f0"
 dependencies = [
  "moho-types",
  "ssz",
@@ -1250,7 +1250,7 @@ dependencies = [
 [[package]]
 name = "moho-types"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/moho?tag=v0.6.0#6c2ec2d37bb376a74be914d779b72e67afecf99c"
+source = "git+https://github.com/alpenlabs/moho?rev=8175ec4160758c8f4b4617a2aa81c429960235f0#8175ec4160758c8f4b4617a2aa81c429960235f0"
 dependencies = [
  "hex",
  "sha2 0.11.0",
@@ -2449,11 +2449,12 @@ checksum = "4af28eeb7c18ac2dbdb255d40bee63f203120e1db6b0024b177746ebec7049c1"
 [[package]]
 name = "strata-asm-admin-threshold-sig"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs/asm?rev=20d4860216eeabdb5f5686e0867b5aa9384a8b7a#20d4860216eeabdb5f5686e0867b5aa9384a8b7a"
 dependencies = [
  "arbitrary",
  "bitcoin",
  "secp256k1",
+ "serde",
  "ssz",
  "ssz_derive",
  "ssz_types",
@@ -2463,7 +2464,7 @@ dependencies = [
 [[package]]
 name = "strata-asm-admin-types"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs/asm?rev=20d4860216eeabdb5f5686e0867b5aa9384a8b7a#20d4860216eeabdb5f5686e0867b5aa9384a8b7a"
 dependencies = [
  "bitcoin",
  "serde",
@@ -2476,7 +2477,7 @@ dependencies = [
 [[package]]
 name = "strata-asm-bridge-types"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs/asm?rev=20d4860216eeabdb5f5686e0867b5aa9384a8b7a#20d4860216eeabdb5f5686e0867b5aa9384a8b7a"
 dependencies = [
  "arbitrary",
  "bitcoin",
@@ -2495,7 +2496,7 @@ dependencies = [
 [[package]]
 name = "strata-asm-checkpoint-types"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs/asm?rev=20d4860216eeabdb5f5686e0867b5aa9384a8b7a#20d4860216eeabdb5f5686e0867b5aa9384a8b7a"
 dependencies = [
  "serde",
  "ssz",
@@ -2515,9 +2516,10 @@ dependencies = [
 [[package]]
 name = "strata-asm-common"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs/asm?rev=20d4860216eeabdb5f5686e0867b5aa9384a8b7a#20d4860216eeabdb5f5686e0867b5aa9384a8b7a"
 dependencies = [
  "bitcoin",
+ "serde",
  "ssz",
  "ssz_derive",
  "ssz_types",
@@ -2537,7 +2539,7 @@ dependencies = [
 [[package]]
 name = "strata-asm-logs"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs/asm?rev=20d4860216eeabdb5f5686e0867b5aa9384a8b7a#20d4860216eeabdb5f5686e0867b5aa9384a8b7a"
 dependencies = [
  "strata-asm-checkpoint-types",
  "strata-asm-common",
@@ -2551,7 +2553,7 @@ dependencies = [
 [[package]]
 name = "strata-asm-manifest-types"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs/asm?rev=20d4860216eeabdb5f5686e0867b5aa9384a8b7a#20d4860216eeabdb5f5686e0867b5aa9384a8b7a"
 dependencies = [
  "serde",
  "ssz",
@@ -2571,7 +2573,7 @@ dependencies = [
 [[package]]
 name = "strata-asm-params"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs/asm?rev=20d4860216eeabdb5f5686e0867b5aa9384a8b7a#20d4860216eeabdb5f5686e0867b5aa9384a8b7a"
 dependencies = [
  "serde",
  "ssz",
@@ -2587,7 +2589,7 @@ dependencies = [
 [[package]]
 name = "strata-asm-proof-impl"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs/asm?rev=20d4860216eeabdb5f5686e0867b5aa9384a8b7a#20d4860216eeabdb5f5686e0867b5aa9384a8b7a"
 dependencies = [
  "bitcoin",
  "moho-runtime-impl",
@@ -2608,10 +2610,11 @@ dependencies = [
 [[package]]
 name = "strata-asm-proto-admin"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs/asm?rev=20d4860216eeabdb5f5686e0867b5aa9384a8b7a#20d4860216eeabdb5f5686e0867b5aa9384a8b7a"
 dependencies = [
  "arbitrary",
  "bitcoin",
+ "serde",
  "ssz",
  "ssz_derive",
  "strata-asm-admin-threshold-sig",
@@ -2632,11 +2635,12 @@ dependencies = [
 [[package]]
 name = "strata-asm-proto-admin-txs"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs/asm?rev=20d4860216eeabdb5f5686e0867b5aa9384a8b7a#20d4860216eeabdb5f5686e0867b5aa9384a8b7a"
 dependencies = [
  "arbitrary",
  "bitcoin",
  "hex",
+ "serde",
  "ssz",
  "ssz_derive",
  "strata-asm-admin-threshold-sig",
@@ -2654,7 +2658,7 @@ dependencies = [
 [[package]]
 name = "strata-asm-proto-bridge"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs/asm?rev=20d4860216eeabdb5f5686e0867b5aa9384a8b7a#20d4860216eeabdb5f5686e0867b5aa9384a8b7a"
 dependencies = [
  "bitcoin",
  "strata-asm-bridge-types",
@@ -2673,7 +2677,7 @@ dependencies = [
 [[package]]
 name = "strata-asm-proto-bridge-msgs"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs/asm?rev=20d4860216eeabdb5f5686e0867b5aa9384a8b7a#20d4860216eeabdb5f5686e0867b5aa9384a8b7a"
 dependencies = [
  "ssz",
  "ssz_derive",
@@ -2686,10 +2690,11 @@ dependencies = [
 [[package]]
 name = "strata-asm-proto-bridge-state"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs/asm?rev=20d4860216eeabdb5f5686e0867b5aa9384a8b7a#20d4860216eeabdb5f5686e0867b5aa9384a8b7a"
 dependencies = [
  "arbitrary",
  "bitcoin",
+ "musig2 0.1.2",
  "rand_chacha 0.9.0",
  "serde",
  "ssz",
@@ -2706,7 +2711,7 @@ dependencies = [
 [[package]]
 name = "strata-asm-proto-bridge-txs"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs/asm?rev=20d4860216eeabdb5f5686e0867b5aa9384a8b7a#20d4860216eeabdb5f5686e0867b5aa9384a8b7a"
 dependencies = [
  "arbitrary",
  "bitcoin",
@@ -2723,7 +2728,7 @@ dependencies = [
 [[package]]
 name = "strata-asm-proto-checkpoint"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs/asm?rev=20d4860216eeabdb5f5686e0867b5aa9384a8b7a#20d4860216eeabdb5f5686e0867b5aa9384a8b7a"
 dependencies = [
  "bitcoin",
  "strata-asm-checkpoint-types",
@@ -2742,7 +2747,7 @@ dependencies = [
 [[package]]
 name = "strata-asm-proto-checkpoint-msgs"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs/asm?rev=20d4860216eeabdb5f5686e0867b5aa9384a8b7a#20d4860216eeabdb5f5686e0867b5aa9384a8b7a"
 dependencies = [
  "ssz",
  "ssz_derive",
@@ -2756,7 +2761,7 @@ dependencies = [
 [[package]]
 name = "strata-asm-proto-checkpoint-txs"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs/asm?rev=20d4860216eeabdb5f5686e0867b5aa9384a8b7a#20d4860216eeabdb5f5686e0867b5aa9384a8b7a"
 dependencies = [
  "strata-asm-checkpoint-types",
  "strata-asm-common",
@@ -2770,7 +2775,7 @@ dependencies = [
 [[package]]
 name = "strata-asm-spec"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs/asm?rev=20d4860216eeabdb5f5686e0867b5aa9384a8b7a#20d4860216eeabdb5f5686e0867b5aa9384a8b7a"
 dependencies = [
  "strata-asm-common",
  "strata-asm-params",
@@ -2782,7 +2787,7 @@ dependencies = [
 [[package]]
 name = "strata-asm-state"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs/asm?rev=20d4860216eeabdb5f5686e0867b5aa9384a8b7a#20d4860216eeabdb5f5686e0867b5aa9384a8b7a"
 dependencies = [
  "serde",
  "ssz",
@@ -2802,7 +2807,7 @@ dependencies = [
 [[package]]
 name = "strata-asm-stf"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs/asm?rev=20d4860216eeabdb5f5686e0867b5aa9384a8b7a#20d4860216eeabdb5f5686e0867b5aa9384a8b7a"
 dependencies = [
  "bitcoin",
  "ssz_types",
@@ -2935,6 +2940,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "strata-btc-sha256d"
+version = "0.6.0"
+source = "git+https://github.com/alpenlabs/asm?rev=20d4860216eeabdb5f5686e0867b5aa9384a8b7a#20d4860216eeabdb5f5686e0867b5aa9384a8b7a"
+dependencies = [
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "strata-btc-types"
 version = "0.6.0"
 source = "git+https://github.com/alpenlabs/strata-common?tag=v0.6.0#80bf497552e631886aaa3f9c3326c4098266a975"
@@ -2958,7 +2971,7 @@ dependencies = [
 [[package]]
 name = "strata-btc-verification"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs/asm?rev=20d4860216eeabdb5f5686e0867b5aa9384a8b7a#20d4860216eeabdb5f5686e0867b5aa9384a8b7a"
 dependencies = [
  "arbitrary",
  "bitcoin",
@@ -2969,8 +2982,8 @@ dependencies = [
  "ssz_derive",
  "ssz_primitives",
  "ssz_types",
+ "strata-btc-sha256d",
  "strata-btc-types",
- "strata-crypto",
  "strata-identifiers",
  "thiserror",
  "tree_hash",
@@ -2980,9 +2993,10 @@ dependencies = [
 [[package]]
 name = "strata-checkpoint-verification"
 version = "0.6.0"
-source = "git+https://github.com/alpenlabs/asm?tag=v0.6.2#3227c13905559fcc5c9bc1062e3031d7957e74d5"
+source = "git+https://github.com/alpenlabs/asm?rev=20d4860216eeabdb5f5686e0867b5aa9384a8b7a#20d4860216eeabdb5f5686e0867b5aa9384a8b7a"
 dependencies = [
  "bitcoin-bosd 0.14.0",
+ "serde",
  "ssz",
  "ssz_codegen",
  "ssz_derive",

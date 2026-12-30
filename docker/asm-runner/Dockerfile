@@ -8,7 +8,7 @@ COPY Cargo.toml /tmp/Cargo.toml
 
 RUN --mount=type=cache,target=/root/.cargo/git \
     --mount=type=cache,target=/root/.cargo/registry \
-    ASM_DEP=$(grep -E '^[[:space:]]*strata-asm-worker[[:space:]]*=' /tmp/Cargo.toml) && \
+    ASM_DEP=$(grep -E '^[[:space:]]*strata-asm-common[[:space:]]*=' /tmp/Cargo.toml) && \
     ASM_REF_TYPE=$(printf '%s\n' "$ASM_DEP" | sed -n 's/.*tag[[:space:]]*=[[:space:]]*"[^"]*".*/tag/p; s/.*rev[[:space:]]*=[[:space:]]*"[^"]*".*/rev/p') && \
     ASM_REF=$(printf '%s\n' "$ASM_DEP" | sed -n 's/.*tag[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p; s/.*rev[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p') && \
     if [ -z "$ASM_REF_TYPE" ] || [ -z "$ASM_REF" ]; then \
