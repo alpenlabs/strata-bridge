@@ -23,8 +23,6 @@ mod tests {
             assignee: TEST_ASSIGNEE,
             fulfillment_txid,
             fulfillment_height: FULFILLMENT_HEIGHT,
-            cooperative_payout_deadline: FULFILLMENT_HEIGHT
-                + test_deposit_sm_cfg().cooperative_payout_timeout_blocks(),
         };
 
         let sm = create_sm(initial_state);
@@ -76,7 +74,7 @@ mod tests {
         seq.process(
             TEST_COOPERATIVE_PAYOUT_TIMEOUT,
             DepositEvent::NewBlock(NewBlockEvent {
-                block_height: LATER_BLOCK_HEIGHT,
+                block_height: LATER_BLOCK_HEIGHT + TEST_COOPERATIVE_PAYOUT_TIMEOUT,
             }),
         );
         seq.process(
@@ -110,7 +108,7 @@ mod tests {
         seq.process(
             TEST_COOPERATIVE_PAYOUT_TIMEOUT,
             DepositEvent::NewBlock(NewBlockEvent {
-                block_height: LATER_BLOCK_HEIGHT,
+                block_height: LATER_BLOCK_HEIGHT + TEST_COOPERATIVE_PAYOUT_TIMEOUT,
             }),
         );
         seq.process(TEST_COOPERATIVE_PAYOUT_TIMEOUT, last_partial);

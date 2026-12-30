@@ -120,7 +120,7 @@ mod tests {
                 last_block_height: h,
                 assignee: TEST_ASSIGNEE,
                 fulfillment_txid: generate_txid(),
-                cooperative_payment_deadline: h + 1008,
+                fulfillment_height: h + 1008,
                 payout_nonces: nonces,
                 payout_aggregated_nonce: agg_nonce,
                 payout_partial_signatures: BTreeMap::new(),
@@ -161,13 +161,12 @@ mod tests {
                 assignee: TEST_ASSIGNEE,
                 fulfillment_txid: generate_txid(),
                 fulfillment_height: h,
-                cooperative_payout_deadline: h + 1008,
             },
             DepositState::PayoutDescriptorReceived {
                 last_block_height: h,
                 assignee: TEST_ASSIGNEE,
                 fulfillment_txid: generate_txid(),
-                cooperative_payment_deadline: h + 1008,
+                fulfillment_height: h + 1008,
                 cooperative_payout_tx: test_cooperative_payout_txn(
                     Descriptor::new_op_return(&[0u8; 32]).unwrap(),
                 ),

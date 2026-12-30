@@ -986,7 +986,6 @@ mod tests {
             assignee: TEST_POV_IDX,
             fulfillment_txid: generate_txid(),
             fulfillment_height,
-            cooperative_payout_deadline: fulfillment_height + stored_timeout,
         };
 
         for live_timeout in [stored_timeout - 10, stored_timeout + 10, 0] {
@@ -1023,7 +1022,6 @@ mod tests {
             assignee: TEST_POV_IDX,
             fulfillment_txid: generate_txid(),
             fulfillment_height: INITIAL_BLOCK_HEIGHT,
-            cooperative_payout_deadline: INITIAL_BLOCK_HEIGHT,
         };
         let mut registry = SMRegistry::new(original.cfg().clone());
         registry.insert_deposit(0, deposit).unwrap();

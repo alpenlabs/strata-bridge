@@ -144,7 +144,6 @@ impl DepositSM {
     /// Emits a [`DepositDuty::RequestPayoutNonces`] duty if the local operator is the assignee.
     pub(crate) fn process_fulfillment(
         &mut self,
-        cfg: Arc<DepositSMCfg>,
         live_payout_timeout: u64,
         fulfillment: FulfillmentConfirmedEvent,
     ) -> DSMResult<DSMOutput> {
@@ -172,21 +171,16 @@ impl DepositSM {
                 }
 
                 let assignee = *assignee;
-                let timeout = cfg.cooperative_payout_timeout_blocks();
 
                 // Compute the txid of the fulfillment transaction
                 let fulfillment_txid: Txid = fulfillment.fulfillment_transaction.compute_txid();
-
-                // Compute the cooperative payout deadline.
-                let cooperative_payment_deadline = fulfillment.fulfillment_height + timeout;
 
                 // Transition to the Fulfilled state
                 self.state = DepositState::Fulfilled {
                     last_block_height: *last_block_height,
                     assignee,
                     fulfillment_txid,
-                    fulfillment_height: fulfillment.fulfillment_height,
-                    cooperative_payout_deadline: cooperative_payment_deadline,
+                    fulfillment_height,
                 };
                 // Dispatch the duty to request the payout nonces if:
                 // 1. The assignee is the pov operator, AND
@@ -238,7 +232,7 @@ impl DepositSM {
             DepositState::Fulfilled {
                 last_block_height,
                 assignee,
-                cooperative_payout_deadline,
+                fulfillment_height,
                 fulfillment_txid,
                 ..
             } => {
@@ -275,7 +269,7 @@ impl DepositSM {
                     last_block_height: *last_block_height,
                     assignee: *assignee,
                     fulfillment_txid: *fulfillment_txid,
-                    cooperative_payment_deadline: *cooperative_payout_deadline,
+                    fulfillment_height: *fulfillment_height,
                     cooperative_payout_tx,
                     payout_nonces: BTreeMap::new(),
                 };
@@ -346,7 +340,7 @@ impl DepositSM {
                 last_block_height,
                 assignee,
                 fulfillment_txid,
-                cooperative_payment_deadline,
+                fulfillment_height,
                 cooperative_payout_tx,
                 payout_nonces,
                 ..
@@ -384,7 +378,7 @@ impl DepositSM {
                         assignee,
                         fulfillment_txid: *fulfillment_txid,
                         cooperative_payout_tx: cooperative_payout_tx.clone(),
-                        cooperative_payment_deadline: *cooperative_payment_deadline,
+                        fulfillment_height: *fulfillment_height,
                         payout_nonces: payout_nonces.clone(),
                         payout_aggregated_nonce: agg_nonce.clone(),
                         payout_partial_signatures: BTreeMap::new(),

@@ -204,7 +204,6 @@ mod tests {
                 assignee: 0,
                 fulfillment_txid: generate_txid(),
                 fulfillment_height: INITIAL_BLOCK_HEIGHT,
-                cooperative_payout_deadline: INITIAL_BLOCK_HEIGHT + 100,
             },
         );
         insert_deposit_in_state(

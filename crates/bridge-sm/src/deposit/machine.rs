@@ -95,7 +95,7 @@ impl StateMachine for DepositSM {
                 self.process_assignment(cfg, assignment)
             }
             DepositEvent::FulfillmentConfirmed(fulfillment) => {
-                self.process_fulfillment(cfg, live_payout_timeout, fulfillment)
+                self.process_fulfillment(live_payout_timeout, fulfillment)
             }
             DepositEvent::PayoutDescriptorReceived(descriptor) => {
                 let event = DepositEvent::PayoutDescriptorReceived(descriptor.clone());

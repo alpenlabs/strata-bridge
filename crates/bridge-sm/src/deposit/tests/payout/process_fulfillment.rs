@@ -45,8 +45,6 @@ mod tests {
                 assignee: TEST_POV_IDX,
                 fulfillment_txid: fulfillment_tx.compute_txid(),
                 fulfillment_height: LATER_BLOCK_HEIGHT,
-                cooperative_payout_deadline: LATER_BLOCK_HEIGHT
-                    + test_deposit_sm_cfg().cooperative_payout_timeout_blocks(),
             },
             expected_duties: vec![DepositDuty::RequestPayoutNonces {
                 deposit_idx: TEST_DEPOSIT_IDX,
@@ -82,8 +80,6 @@ mod tests {
                 assignee: TEST_NONPOV_IDX,
                 fulfillment_txid: fulfillment_tx.compute_txid(),
                 fulfillment_height: LATER_BLOCK_HEIGHT,
-                cooperative_payout_deadline: LATER_BLOCK_HEIGHT
-                    + test_deposit_sm_cfg().cooperative_payout_timeout_blocks(),
             },
             expected_duties: vec![], // No duty since POV is not the assignee
             expected_signals: vec![],
@@ -160,13 +156,12 @@ mod tests {
                 assignee: TEST_ASSIGNEE,
                 fulfillment_txid: Txid::all_zeros(),
                 fulfillment_height: INITIAL_BLOCK_HEIGHT,
-                cooperative_payout_deadline: LATER_BLOCK_HEIGHT,
             },
             DepositState::PayoutDescriptorReceived {
                 last_block_height: INITIAL_BLOCK_HEIGHT,
                 assignee: TEST_ASSIGNEE,
                 fulfillment_txid: generate_txid(),
-                cooperative_payment_deadline: LATER_BLOCK_HEIGHT,
+                fulfillment_height: LATER_BLOCK_HEIGHT,
                 cooperative_payout_tx: test_cooperative_payout_txn(desc.clone()),
                 payout_nonces: BTreeMap::new(),
             },
@@ -175,7 +170,7 @@ mod tests {
                 assignee: TEST_ASSIGNEE,
                 fulfillment_txid: generate_txid(),
                 cooperative_payout_tx: test_cooperative_payout_txn(desc.clone()),
-                cooperative_payment_deadline: LATER_BLOCK_HEIGHT,
+                fulfillment_height: LATER_BLOCK_HEIGHT,
                 payout_nonces: BTreeMap::new(),
                 payout_aggregated_nonce: generate_agg_nonce(),
                 payout_partial_signatures: BTreeMap::new(),
@@ -235,8 +230,6 @@ mod tests {
                     assignee: TEST_POV_IDX,
                     fulfillment_txid: fulfillment_tx.compute_txid(),
                     fulfillment_height: LATER_BLOCK_HEIGHT,
-                    // With timeout = 0, deadline equals fulfillment_height
-                    cooperative_payout_deadline: LATER_BLOCK_HEIGHT,
                 },
                 // No duty should be emitted when timeout is 0
                 expected_duties: vec![],
@@ -268,9 +261,8 @@ mod tests {
         assert!(output.duties.is_empty());
         assert!(matches!(
             sm.state(),
-            DepositState::Fulfilled { cooperative_payout_deadline, .. }
-                if *cooperative_payout_deadline
-                    == LATER_BLOCK_HEIGHT + TEST_COOPERATIVE_PAYOUT_TIMEOUT
+            DepositState::Fulfilled { fulfillment_height, .. }
+                if *fulfillment_height == LATER_BLOCK_HEIGHT
         ));
     }
 }

@@ -24,7 +24,7 @@ mod tests {
             assignee: TEST_ASSIGNEE,
             fulfillment_txid: generate_txid(),
             cooperative_payout_tx: test_cooperative_payout_txn(random_p2tr_desc()),
-            cooperative_payment_deadline: LATER_BLOCK_HEIGHT,
+            fulfillment_height: LATER_BLOCK_HEIGHT,
             payout_nonces: BTreeMap::new(),
             payout_aggregated_nonce: generate_agg_nonce(),
             payout_partial_signatures: signers
@@ -63,8 +63,6 @@ mod tests {
             assignee: TEST_ASSIGNEE,
             fulfillment_txid,
             fulfillment_height: FULFILLMENT_HEIGHT,
-            cooperative_payout_deadline: FULFILLMENT_HEIGHT
-                + test_deposit_sm_cfg().cooperative_payout_timeout_blocks(),
         };
 
         let block_height =
@@ -97,22 +95,18 @@ mod tests {
         // Non-assignees are operators 0 and 1.
         for signers in [&[0][..], &[0, TEST_ASSIGNEE]] {
             let mut sm = create_sm(payout_nonces_collected_state(signers));
+            let block_height = LATER_BLOCK_HEIGHT + default_timeout();
             let output = sm
-                .process_new_block(
-                    default_timeout(),
-                    NewBlockEvent {
-                        block_height: LATER_BLOCK_HEIGHT,
-                    },
-                )
+                .process_new_block(default_timeout(), NewBlockEvent { block_height })
                 .expect("new block must be accepted");
 
             assert!(matches!(
                 sm.state(),
                 DepositState::CooperativePathFailed {
-                    last_block_height: LATER_BLOCK_HEIGHT,
+                    last_block_height,
                     assignee: TEST_ASSIGNEE,
                     ..
-                }
+                } if *last_block_height == block_height
             ));
             assert!(matches!(
                 output.signals.as_slice(),
@@ -126,7 +120,7 @@ mod tests {
     #[test]
     fn test_new_block_keeps_cooperative_path_after_deadline_with_all_payout_partials() {
         let mut sm = create_sm(payout_nonces_collected_state(&[0, 1]));
-        let block_height = LATER_BLOCK_HEIGHT + 1;
+        let block_height = LATER_BLOCK_HEIGHT + default_timeout() + 1;
         let output = sm
             .process_new_block(default_timeout(), NewBlockEvent { block_height })
             .expect("new block must be accepted");
@@ -263,8 +257,6 @@ mod tests {
             assignee: TEST_ASSIGNEE,
             fulfillment_txid: generate_txid(),
             fulfillment_height,
-            cooperative_payout_deadline: fulfillment_height
-                + test_deposit_sm_cfg().cooperative_payout_timeout_blocks(),
         }
     }
 
@@ -290,10 +282,10 @@ mod tests {
                 sm.state(),
                 DepositState::Fulfilled {
                     last_block_height,
-                    cooperative_payout_deadline,
+                    fulfillment_height,
                     ..
                 } if *last_block_height == before_deadline
-                    && *cooperative_payout_deadline == FULFILLMENT_HEIGHT + old_timeout
+                    && *fulfillment_height == FULFILLMENT_HEIGHT
             ));
 
             let output = sm
@@ -316,22 +308,22 @@ mod tests {
         let mut sm = create_sm(payout_nonces_collected_state(&[0]));
         let output = sm
             .process_new_block(
-                old_timeout + 100,
+                old_timeout,
                 NewBlockEvent {
-                    block_height: LATER_BLOCK_HEIGHT + 99,
+                    block_height: LATER_BLOCK_HEIGHT + old_timeout - 1,
                 },
             )
             .expect("new block must be accepted");
         assert!(output.signals.is_empty());
         assert!(matches!(
             sm.state(),
-            DepositState::PayoutNoncesCollected { cooperative_payment_deadline, .. }
-                if *cooperative_payment_deadline == LATER_BLOCK_HEIGHT
+            DepositState::PayoutNoncesCollected { fulfillment_height, .. }
+                if *fulfillment_height == LATER_BLOCK_HEIGHT
         ));
         sm.process_new_block(
-            old_timeout + 100,
+            old_timeout,
             NewBlockEvent {
-                block_height: LATER_BLOCK_HEIGHT + 100,
+                block_height: LATER_BLOCK_HEIGHT + old_timeout,
             },
         )
         .expect("new block must be accepted");

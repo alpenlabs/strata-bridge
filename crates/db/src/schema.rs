@@ -30,7 +30,10 @@ use crate::fdb::{
 ///
 /// v2: a deposit row's state gains `Registered` as its first variant and a reason on `Skipped`;
 /// a graph row's `Created` state gains `awaiting_participation`.
-pub const SCHEMA_VERSION: u32 = 2;
+///
+/// v3: a deposit row's `Fulfilled`, `PayoutDescriptorReceived` and `PayoutNoncesCollected` states
+/// store the fulfillment height and no cooperative payout deadline.
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// Directory path holding the data of schema `version` under the configured `root`.
 ///

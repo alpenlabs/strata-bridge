@@ -31,7 +31,7 @@ mod tests {
             assignee: TEST_ASSIGNEE,
             fulfillment_txid: generate_txid(),
             cooperative_payout_tx: test_cooperative_payout_txn(random_p2tr_desc()),
-            cooperative_payment_deadline: LATER_BLOCK_HEIGHT,
+            fulfillment_height: LATER_BLOCK_HEIGHT,
             payout_nonces: nonces,
             payout_aggregated_nonce,
             payout_partial_signatures: BTreeMap::new(),
@@ -132,7 +132,6 @@ mod tests {
             assignee: TEST_ASSIGNEE,
             fulfillment_txid: generate_txid(),
             fulfillment_height: INITIAL_BLOCK_HEIGHT,
-            cooperative_payout_deadline: LATER_BLOCK_HEIGHT,
         });
     }
 
