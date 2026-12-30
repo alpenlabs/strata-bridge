@@ -687,6 +687,7 @@ mod tests {
                     GraphState::Aborted {
                         claim_txid: None,
                         reason: AbortReason::DepositRequestTakenBack { spending_txid },
+                        payout_blocker: None,
                     } if *spending_txid == takeback_txid
                 ),
                 "expected graph {graph_idx:?} to abort from DRT takeback, got {graph_state:?}"

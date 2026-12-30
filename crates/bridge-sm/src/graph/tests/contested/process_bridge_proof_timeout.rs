@@ -5,7 +5,7 @@ use bitcoin::{Txid, hashes::Hash};
 use crate::graph::{
     errors::GSMError,
     events::{BridgeProofTimeoutConfirmedEvent, GraphEvent},
-    state::{AbortReason, GraphState},
+    state::{AbortReason, GraphState, PayoutBlocker},
     tests::{
         GraphInvalidTransition, GraphTransition, LATER_BLOCK_HEIGHT,
         mock_states::{
@@ -34,6 +34,7 @@ fn event_accepted() {
             contest_block_height: LATER_BLOCK_HEIGHT,
             expected_slash_txid: TEST_GRAPH_SUMMARY.slash,
             claim_txid: TEST_GRAPH_SUMMARY.claim,
+            payout_connector_spent: None,
             payout_blocker: None,
         },
         expected_duties: vec![],
@@ -58,6 +59,7 @@ fn event_accepted_from_counterproof_posted_without_proof() {
             contest_block_height: LATER_BLOCK_HEIGHT,
             expected_slash_txid: TEST_GRAPH_SUMMARY.slash,
             claim_txid: TEST_GRAPH_SUMMARY.claim,
+            payout_connector_spent: None,
             payout_blocker: None,
         },
         expected_duties: vec![],
@@ -152,6 +154,7 @@ fn aborts_when_stake_already_spent_in_contested() {
             reason: AbortReason::StakeSpent {
                 spending_txid: stake_spending_txid,
             },
+            payout_blocker: None,
         },
         expected_duties: vec![],
         expected_signals: vec![],
@@ -180,6 +183,7 @@ fn aborts_when_stake_already_spent_in_counterproof_posted() {
             reason: AbortReason::StakeSpent {
                 spending_txid: stake_spending_txid,
             },
+            payout_blocker: None,
         },
         expected_duties: vec![],
         expected_signals: vec![],
@@ -193,7 +197,10 @@ fn aborts_when_stake_already_spent_in_counterproof_posted() {
 fn payout_connector_spent_alone_does_not_abort() {
     let connector_spending_txid = Txid::from_byte_array([0xcd; 32]);
     let mut from_state = contested_state();
-    assert!(from_state.set_payout_connector_spent(connector_spending_txid, None));
+    assert!(
+        from_state.set_payout_connector_spent(connector_spending_txid, Some(PayoutBlocker::Admin)),
+        "Contested must carry payout_connector_spent"
+    );
 
     test_graph_transition(GraphTransition {
         from_state,
@@ -210,7 +217,8 @@ fn payout_connector_spent_alone_does_not_abort() {
             contest_block_height: LATER_BLOCK_HEIGHT,
             expected_slash_txid: TEST_GRAPH_SUMMARY.slash,
             claim_txid: TEST_GRAPH_SUMMARY.claim,
-            payout_blocker: None,
+            payout_connector_spent: Some(connector_spending_txid),
+            payout_blocker: Some(PayoutBlocker::Admin),
         },
         expected_duties: vec![],
         expected_signals: vec![],

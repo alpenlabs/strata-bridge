@@ -109,6 +109,7 @@ mod tests {
                         reason: AbortReason::DepositRequestTakenBack {
                             spending_txid: takeback_txid,
                         },
+                        payout_blocker: None,
                     },
                     expected_duties: vec![],
                     expected_signals: vec![],
@@ -125,6 +126,7 @@ mod tests {
             reason: AbortReason::DepositRequestTakenBack {
                 spending_txid: takeback_txid,
             },
+            payout_blocker: None,
         };
         let mut sm = crate::graph::tests::create_sm(from_state.clone());
 
