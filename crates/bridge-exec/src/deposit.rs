@@ -6,7 +6,7 @@ use std::{
 };
 
 use bitcoin::{
-    Amount, OutPoint, Transaction, Txid,
+    Amount, OutPoint, Transaction, TxOut, Txid,
     secp256k1::{Message, PublicKey, XOnlyPublicKey, schnorr},
 };
 use bitcoin_bosd::Descriptor;
@@ -542,50 +542,13 @@ async fn fulfill_withdrawal(
 ) -> Result<(), ExecutorError> {
     info!(%deposit_idx, %deadline, dest=%recipient_desc, "checking withdrawal fulfillment conditions");
 
-    // Calculate the amount to send to user (deposit_amount - operator_fee)
-    let amount = deposit_cfg
-        .deposit_amount()
-        .checked_sub(deposit_cfg.operator_fee())
-        .expect("deposit amount must be greater than operator fee");
+    let unfunded_tx = unfunded_fulfillment_tx(deposit_idx, recipient_desc, deposit_cfg);
 
-    // Create unfunded WithdrawalFulfillmentTx with outputs only
-    let wft_data = WithdrawalFulfillmentData {
-        deposit_idx,
-        user_amount: amount,
-        magic_bytes: deposit_cfg.magic_bytes(),
-    };
-    let wft = WithdrawalFulfillmentTx::new(wft_data, recipient_desc);
-    let unfunded_tx = wft.into_unsigned_tx();
-
-    // A fulfillment that an earlier process broadcast can sit in the mempool with no driver
-    // record. It spends the row's inputs, so a rebuild cannot fund, and only a re-drive of that
-    // transaction keeps its bump path. This runs before the fulfillment window and the fee read:
-    // a re-drive builds and prices nothing, so neither may keep a live fulfillment from its bumps,
-    // least of all near the deadline. A row whose inputs a block
-    // spends builds nothing below either; the state machine ends the duty once it sees that
-    // fulfillment.
-    if let Some(outpoints) = output_handles
-        .db
-        .get_withdrawal_funding_outpoints(deposit_idx)
-        .await?
-        && let Some(live) = chain::mempool_spender_paying(
-            &output_handles.bitcoind_rpc_client,
-            &outpoints,
-            &unfunded_tx.output,
-        )
-        .await?
-    {
-        info!(%deposit_idx, txid = %live.compute_txid(), "driving the fulfillment in the mempool");
-        return publish_signed_transaction(
-            output_handles,
-            &live,
-            "withdrawal fulfillment",
-            CpfpKind::InferGeneralPayout {
-                parent_fee: chain::ParentFee::FromPrevouts,
-                deadline: DeadlineClass::Deadline,
-            },
-        )
-        .await;
+    // This runs before the fulfillment window and the fee read: a re-drive builds and prices
+    // nothing, so neither may keep a live fulfillment from its bumps, least of all near the
+    // deadline.
+    if redrive_live_fulfillment(output_handles, deposit_idx, &unfunded_tx.output).await? {
+        return Ok(());
     }
 
     if fulfillment_window_closed_at_tip(cfg, output_handles, deposit_idx, deadline).await? {
@@ -795,6 +758,66 @@ async fn fulfill_withdrawal(
     info!(%deposit_idx, %txid, "withdrawal fulfillment confirmed");
 
     Ok(())
+}
+
+/// Builds the fulfillment transaction of a withdrawal with its outputs only, before it is funded.
+fn unfunded_fulfillment_tx(
+    deposit_idx: DepositIdx,
+    recipient_desc: Descriptor,
+    deposit_cfg: &DepositSMCfg,
+) -> Transaction {
+    // Calculate the amount to send to user (deposit_amount - operator_fee)
+    let amount = deposit_cfg
+        .deposit_amount()
+        .checked_sub(deposit_cfg.operator_fee())
+        .expect("deposit amount must be greater than operator fee");
+
+    let wft_data = WithdrawalFulfillmentData {
+        deposit_idx,
+        user_amount: amount,
+        magic_bytes: deposit_cfg.magic_bytes(),
+    };
+    WithdrawalFulfillmentTx::new(wft_data, recipient_desc).into_unsigned_tx()
+}
+
+/// Drives the fulfillment of `deposit_idx` that is live in the mempool, if there is one paying
+/// `payment`, and returns whether there was.
+///
+/// A fulfillment that an earlier process broadcast can sit in the mempool with no driver record.
+/// It spends the row's inputs, so a rebuild cannot fund, and only a re-drive of that transaction
+/// keeps its bump path. A row whose inputs a block spends drives nothing here and builds nothing
+/// later either; the state machine ends the duty once it sees that fulfillment.
+async fn redrive_live_fulfillment(
+    output_handles: &OutputHandles,
+    deposit_idx: DepositIdx,
+    payment: &[TxOut],
+) -> Result<bool, ExecutorError> {
+    let Some(outpoints) = output_handles
+        .db
+        .get_withdrawal_funding_outpoints(deposit_idx)
+        .await?
+    else {
+        return Ok(false);
+    };
+    let Some(live) =
+        chain::mempool_spender_paying(&output_handles.bitcoind_rpc_client, &outpoints, payment)
+            .await?
+    else {
+        return Ok(false);
+    };
+
+    info!(%deposit_idx, txid = %live.compute_txid(), "driving the fulfillment in the mempool");
+    publish_signed_transaction(
+        output_handles,
+        &live,
+        "withdrawal fulfillment",
+        CpfpKind::InferGeneralPayout {
+            parent_fee: chain::ParentFee::FromPrevouts,
+            deadline: DeadlineClass::Deadline,
+        },
+    )
+    .await?;
+    Ok(true)
 }
 
 /// Returns whether the chain tip leaves fewer than the configured fulfillment window of blocks
