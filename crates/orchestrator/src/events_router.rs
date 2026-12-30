@@ -6,6 +6,7 @@
 use strata_bridge_p2p_types::{
     MuSig2Nonce, MuSig2Partial, NagRequestPayload, UnsignedGossipsubMsg,
 };
+use strata_bridge_primitives::types::DepositIdx;
 use strata_mosaic_client_api::MosaicEvent;
 use tracing::{debug, warn};
 
@@ -54,20 +55,23 @@ pub fn route(event: &UnifiedEvent, registry: &SMRegistry) -> Vec<SMId> {
 
         UnifiedEvent::MosaicEvent(evt) => route_mosaic_event(registry, evt),
 
-        // The deposit's own state machine decides whether it still waits for the decision.
-        UnifiedEvent::ParticipationDecided(answer) => {
-            let sm_id = SMId::Deposit(answer.deposit_idx);
-            if registry.contains_id(&sm_id) {
-                vec![sm_id]
-            } else {
-                Vec::new()
-            }
-        }
+        // The deposit's own state machine decides whether the decision still applies.
+        UnifiedEvent::ParticipationDecided(answer) => route_deposit(registry, answer.deposit_idx),
 
         UnifiedEvent::OuroborosMessage(msg) => route_gossipsub_msg(registry, &msg.publish),
         UnifiedEvent::GossipMessage(gossipsub_msg) => {
             route_gossipsub_msg(registry, &gossipsub_msg.unsigned)
         }
+    }
+}
+
+/// Routes an event about one deposit to its state machine, if this node tracks it.
+fn route_deposit(registry: &SMRegistry, deposit_idx: DepositIdx) -> Vec<SMId> {
+    let sm_id = SMId::Deposit(deposit_idx);
+    if registry.contains_id(&sm_id) {
+        vec![sm_id]
+    } else {
+        Vec::new()
     }
 }
 
