@@ -14,6 +14,8 @@ from constants import (
 )
 from rpc.asm_types import AssignmentEntry
 from rpc.types import (
+    RpcClaimPhase,
+    RpcClaimPhaseBridgeProofTimedout,
     RpcClaimPhaseKind,
     RpcPayoutKind,
     RpcPendingWithdrawalInfo,
@@ -181,23 +183,39 @@ def wait_until_reimbursed(
     return status
 
 
-def _claim_in_phase(bridge_rpc, deposit_idx: int, phase: RpcClaimPhaseKind) -> bool:
+def _claim_phase(bridge_rpc, deposit_idx: int) -> RpcClaimPhase | None:
+    """The phase of the assigned operator's claim, if there is one."""
     info_data = bridge_rpc.stratabridge_pendingWithdrawalInfo(deposit_idx)
     if info_data is None:
-        return False
-    info = RpcPendingWithdrawalInfo.from_json(info_data)
-    return info.assigned_claim is not None and info.assigned_claim.phase.phase == phase
+        return None
+    claim = RpcPendingWithdrawalInfo.from_json(info_data).assigned_claim
+    return claim.phase if claim is not None else None
+
+
+def _claim_in_phase(bridge_rpc, deposit_idx: int, phase: RpcClaimPhaseKind) -> bool:
+    current = _claim_phase(bridge_rpc, deposit_idx)
+    return current is not None and current.phase == phase
 
 
 def _wait_until_claim_phase(
     bridge_rpc, deposit_idx: int, phase: RpcClaimPhaseKind, timeout
-) -> None:
+) -> RpcClaimPhase:
+    """Wait until the claim reaches `phase`, and return the phase as it was observed."""
+    observed = None
+
+    def reached() -> bool:
+        nonlocal observed
+        observed = _claim_phase(bridge_rpc, deposit_idx)
+        return observed is not None and observed.phase == phase
+
     wait_until(
-        lambda: _claim_in_phase(bridge_rpc, deposit_idx, phase),
+        reached,
         timeout=timeout,
         step=1,
         error_msg=f"Claim phase for deposit {deposit_idx} did not advance to {phase.value}",
     )
+    assert observed is not None, "a reached phase was observed"
+    return observed
 
 
 def wait_until_bridge_proof_posted(bridge_rpc, deposit_idx: int, timeout=450) -> None:
@@ -313,10 +331,14 @@ def wait_until_counterproof_ack(bitcoin_rpc, contest_txid: str, timeout=600) -> 
     return ack_txid
 
 
-def wait_until_bridge_proof_timedout(bridge_rpc, deposit_idx: int, timeout=600) -> None:
-    _wait_until_claim_phase(
+def wait_until_bridge_proof_timedout(
+    bridge_rpc, deposit_idx: int, timeout=600
+) -> RpcClaimPhaseBridgeProofTimedout:
+    phase = _wait_until_claim_phase(
         bridge_rpc, deposit_idx, RpcClaimPhaseKind.BRIDGE_PROOF_TIMEDOUT, timeout
     )
+    assert isinstance(phase, RpcClaimPhaseBridgeProofTimedout), f"unexpected phase {phase}"
+    return phase
 
 
 def wait_until_counterproof_nack(bitcoin_rpc, counterproof_txid: str, timeout=600) -> str:
