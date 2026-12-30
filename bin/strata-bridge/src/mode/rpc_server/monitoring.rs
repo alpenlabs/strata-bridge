@@ -377,21 +377,10 @@ const fn claim_phase(state: &GraphState) -> Option<(Txid, RpcClaimPhase)> {
         PayoutBlocker::Unstaking => RpcPayoutBlocker::Unstaking,
         PayoutBlocker::AdminAndUnstaking => RpcPayoutBlocker::AdminAndUnstaking,
     };
-    let contest_txid = match phase {
-        RpcClaimPhase::Claimed => None,
-        RpcClaimPhase::Contested { contest_txid }
-        | RpcClaimPhase::BridgeProofPosted { contest_txid }
-        | RpcClaimPhase::BridgeProofTimedout { contest_txid }
-        | RpcClaimPhase::CounterProofPosted { contest_txid }
-        | RpcClaimPhase::AllNackd { contest_txid }
-        | RpcClaimPhase::Acked { contest_txid } => Some(contest_txid),
-        RpcClaimPhase::Blocked { contest_txid, .. } => contest_txid,
-    };
-
     Some((
         claim_txid,
         RpcClaimPhase::Blocked {
-            contest_txid,
+            contest_txid: state.contest_txid(),
             reason,
         },
     ))

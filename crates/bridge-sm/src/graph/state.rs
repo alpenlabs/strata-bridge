@@ -786,6 +786,22 @@ impl GraphState {
         }
     }
 
+    /// Returns the txid of the contest transaction, if one has been observed and is still recorded.
+    pub const fn contest_txid(&self) -> Option<Txid> {
+        match self {
+            GraphState::Contested { graph_summary, .. }
+            | GraphState::BridgeProofPosted { graph_summary, .. }
+            | GraphState::BridgeProofTimedout { graph_summary, .. }
+            | GraphState::CounterProofPosted { graph_summary, .. } => Some(graph_summary.contest),
+
+            GraphState::AllNackd { contest_txid, .. }
+            | GraphState::Acked { contest_txid, .. }
+            | GraphState::Slashed { contest_txid, .. } => Some(*contest_txid),
+
+            _ => None,
+        }
+    }
+
     /// Returns what blocked this graph's payout, if recorded.
     pub const fn payout_blocker(&self) -> Option<PayoutBlocker> {
         match self {
