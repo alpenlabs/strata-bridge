@@ -24,6 +24,7 @@ from utils.stake import (
     wait_until_operator_slashed,
 )
 from utils.utils import (
+    find_utxo_spender_txid,
     read_operator_key,
     wait_for_tx_confirmation,
     wait_until,
@@ -172,7 +173,12 @@ class BridgeProofTimeoutTest(StrataTestBase):
         # The claimer is shut down, so only the proof-timeout tx can spend it.
         wait_until_utxo_spent(bitcoin_rpc, contest_txid, vout=0, timeout=600)
         self.logger.info("Contest-proof connector spent (bridge proof timed out)")
-        wait_until_bridge_proof_timedout(monitor_rpc, deposit_id)
+        timeout_txid = find_utxo_spender_txid(bitcoin_rpc, contest_txid, vout=0)
+        phase = wait_until_bridge_proof_timedout(monitor_rpc, deposit_id)
+        assert (phase.contest_txid, phase.bridge_proof_timeout_txid) == (
+            contest_txid,
+            timeout_txid,
+        ), f"expected contest {contest_txid} and timeout {timeout_txid}, got {phase}"
         self.logger.info("Claim phase reached bridge_proof_timedout")
 
         slashed_stake = wait_until_operator_slashed(monitor_rpc, CLAIMER_IDX)
