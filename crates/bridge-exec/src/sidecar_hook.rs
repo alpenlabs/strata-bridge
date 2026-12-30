@@ -160,7 +160,7 @@ async fn wait_for_answer<T>(wait: Duration, ask: impl Fn() -> Option<T>) -> Opti
 pub struct ParticipationRequests {
     answers: mpsc::UnboundedSender<ParticipationAnswer>,
     /// The deposits a duty is waiting on right now.
-    waiting: Mutex<BTreeSet<DepositIdx>>,
+    waiting: WaitingSet<DepositIdx>,
 }
 
 impl ParticipationRequests {
@@ -169,7 +169,7 @@ impl ParticipationRequests {
         let (answers, answers_rx) = mpsc::unbounded_channel();
         let requests = Self {
             answers,
-            waiting: Mutex::new(BTreeSet::new()),
+            waiting: WaitingSet::default(),
         };
         (requests, answers_rx)
     }
@@ -188,7 +188,7 @@ impl ParticipationRequests {
         let decision = match hook {
             None => Some(ParticipationDecision::Participate),
             Some(hook) => {
-                let Some(_waiting) = self.start_waiting(deposit_idx) else {
+                let Some(_waiting) = self.waiting.start(deposit_idx) else {
                     debug!(%deposit_idx, "already waiting for a decision on this deposit");
                     return;
                 };
@@ -213,34 +213,44 @@ impl ParticipationRequests {
         }
         info!(%deposit_idx, ?decision, "published participation decision");
     }
+}
 
-    /// Marks `deposit_idx` as waited on until the guard drops, or returns `None` if it already is.
-    fn start_waiting(&self, deposit_idx: DepositIdx) -> Option<WaitingGuard<'_>> {
-        let is_first = self
-            .waiting
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(deposit_idx);
-        // Built only for the first request: dropping a guard ends the wait it stands for.
-        is_first.then(|| WaitingGuard {
-            waiting: &self.waiting,
-            deposit_idx,
-        })
+/// The requests that wait for an answer right now.
+#[derive(Debug)]
+struct WaitingSet<K>(Mutex<BTreeSet<K>>);
+
+impl<K> Default for WaitingSet<K> {
+    fn default() -> Self {
+        Self(Mutex::new(BTreeSet::new()))
     }
 }
 
-/// Ends the wait on one deposit when dropped, so that a panicking duty does not block later ones.
-struct WaitingGuard<'a> {
-    waiting: &'a Mutex<BTreeSet<DepositIdx>>,
-    deposit_idx: DepositIdx,
-}
-
-impl Drop for WaitingGuard<'_> {
-    fn drop(&mut self) {
-        self.waiting
+impl<K: Ord + Copy> WaitingSet<K> {
+    /// Marks `key` as waited on until the guard drops, or returns `None` if it already is.
+    fn start(&self, key: K) -> Option<WaitingGuard<'_, K>> {
+        let is_first = self
+            .0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.deposit_idx);
+            .insert(key);
+        // Built only for the first request: dropping a guard ends the wait it stands for.
+        is_first.then(|| WaitingGuard { waiting: self, key })
+    }
+}
+
+/// Ends one wait when dropped, so that a panicking duty does not block later ones.
+struct WaitingGuard<'a, K: Ord + Copy> {
+    waiting: &'a WaitingSet<K>,
+    key: K,
+}
+
+impl<K: Ord + Copy> Drop for WaitingGuard<'_, K> {
+    fn drop(&mut self) {
+        self.waiting
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.key);
     }
 }
 
