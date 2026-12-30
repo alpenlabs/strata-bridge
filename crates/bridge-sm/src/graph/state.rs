@@ -805,8 +805,7 @@ impl GraphState {
     /// which slashing is not yet realizable.
     pub const fn expected_slash_txid(&self) -> Option<Txid> {
         match self {
-            GraphState::Claimed { graph_summary, .. }
-            | GraphState::Contested { graph_summary, .. }
+            GraphState::Contested { graph_summary, .. }
             | GraphState::BridgeProofPosted { graph_summary, .. }
             | GraphState::CounterProofPosted { graph_summary, .. } => Some(graph_summary.slash),
             GraphState::BridgeProofTimedout {

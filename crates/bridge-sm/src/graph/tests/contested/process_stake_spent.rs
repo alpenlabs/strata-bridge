@@ -15,8 +15,8 @@ use crate::graph::{
     machine::{GSMOutput, GraphSM},
     state::{AbortReason, GraphState, PayoutBlocker},
     tests::{
-        CLAIM_BLOCK_HEIGHT, TestGraphTxKind, create_sm,
-        mock_states::{all_state_variants, faulty_claimed_state, with_payout_connector_spent},
+        TestGraphTxKind, create_sm,
+        mock_states::{all_state_variants, contested_state, with_payout_connector_spent},
         test_graph_data, test_graph_sm_cfg, test_stake_outpoint,
     },
 };
@@ -125,12 +125,22 @@ fn expected_outcomes(state: &GraphState) -> StateClassification {
             replay_other_txid: Some(Outcome::Rejected),
         },
 
+        // `expected_slash_txid` not yet set, since a slash spends the contest.
+        // Both branches record the field; if `payout_connector_spent` is
+        // pre-set, the spend aborts with `Both`.
+        GraphState::Claimed { .. } => StateClassification {
+            matching: Outcome::RecordsStakeSpent,
+            non_matching: Outcome::RecordsStakeSpent,
+            with_connector_pre_set: Some(Outcome::AbortedBoth),
+            replay_same_txid: Some(Outcome::Duplicate),
+            replay_other_txid: Some(Outcome::Rejected),
+        },
+
         // Post-`Claimed` two-fact states: `expected_slash_txid` is set;
         // matching → Slashed, non-matching → record the field; if
         // `payout_connector_spent` is pre-set, non-matching aborts with
         // `Both`.
-        GraphState::Claimed { .. }
-        | GraphState::Contested { .. }
+        GraphState::Contested { .. }
         | GraphState::BridgeProofPosted { .. }
         | GraphState::CounterProofPosted { .. } => StateClassification {
             matching: Outcome::Slashed,
@@ -345,8 +355,8 @@ fn direct_slash_records_contest_txid_and_roundtrips() {
     let cfg = test_graph_sm_cfg();
     let (params, graph) = test_graph_data(&cfg);
     let summary = graph.summarize();
-    let mut state = faulty_claimed_state(CLAIM_BLOCK_HEIGHT, vec![]);
-    let GraphState::Claimed {
+    let mut state = contested_state();
+    let GraphState::Contested {
         graph_data,
         graph_summary,
         ..
