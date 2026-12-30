@@ -36,30 +36,45 @@ class RpcClaimPhaseContested:
 @dataclass
 class RpcClaimPhaseBridgeProofPosted:
     contest_txid: str
+    bridge_proof_txid: str
     phase: RpcClaimPhaseKind = field(init=False, default=RpcClaimPhaseKind.BRIDGE_PROOF_POSTED)
 
 
 @dataclass
 class RpcClaimPhaseBridgeProofTimedout:
     contest_txid: str
+    bridge_proof_timeout_txid: str
     phase: RpcClaimPhaseKind = field(init=False, default=RpcClaimPhaseKind.BRIDGE_PROOF_TIMEDOUT)
+
+
+@dataclass
+class RpcCounterproof:
+    """A confirmed counterproof and the response to it."""
+
+    counterprover: int
+    counterproof_txid: str
+    nack_txid: str | None
 
 
 @dataclass
 class RpcClaimPhaseCounterProofPosted:
     contest_txid: str
+    bridge_proof_txid: str | None
+    counterproofs: list[RpcCounterproof]
     phase: RpcClaimPhaseKind = field(init=False, default=RpcClaimPhaseKind.COUNTER_PROOF_POSTED)
 
 
 @dataclass
 class RpcClaimPhaseAllNackd:
     contest_txid: str
+    final_nack_txid: str
     phase: RpcClaimPhaseKind = field(init=False, default=RpcClaimPhaseKind.ALL_NACKD)
 
 
 @dataclass
 class RpcClaimPhaseAcked:
     contest_txid: str
+    counterproof_ack_txid: str
     phase: RpcClaimPhaseKind = field(init=False, default=RpcClaimPhaseKind.ACKED)
 
 
@@ -91,7 +106,7 @@ RpcClaimPhase = (
 
 
 def claim_phase_from_json(data: dict) -> RpcClaimPhase:
-    """Decode the current phase and its contest transaction, when challenged."""
+    """Decode the current phase and the transactions of its challenge steps."""
     kind = RpcClaimPhaseKind(data["phase"])
     match kind:
         case RpcClaimPhaseKind.CLAIMED:
@@ -99,15 +114,21 @@ def claim_phase_from_json(data: dict) -> RpcClaimPhase:
         case RpcClaimPhaseKind.CONTESTED:
             return RpcClaimPhaseContested(data["contest_txid"])
         case RpcClaimPhaseKind.BRIDGE_PROOF_POSTED:
-            return RpcClaimPhaseBridgeProofPosted(data["contest_txid"])
+            return RpcClaimPhaseBridgeProofPosted(data["contest_txid"], data["bridge_proof_txid"])
         case RpcClaimPhaseKind.BRIDGE_PROOF_TIMEDOUT:
-            return RpcClaimPhaseBridgeProofTimedout(data["contest_txid"])
+            return RpcClaimPhaseBridgeProofTimedout(
+                data["contest_txid"], data["bridge_proof_timeout_txid"]
+            )
         case RpcClaimPhaseKind.COUNTER_PROOF_POSTED:
-            return RpcClaimPhaseCounterProofPosted(data["contest_txid"])
+            return RpcClaimPhaseCounterProofPosted(
+                data["contest_txid"],
+                data["bridge_proof_txid"],
+                [RpcCounterproof(**counterproof) for counterproof in data["counterproofs"]],
+            )
         case RpcClaimPhaseKind.ALL_NACKD:
-            return RpcClaimPhaseAllNackd(data["contest_txid"])
+            return RpcClaimPhaseAllNackd(data["contest_txid"], data["final_nack_txid"])
         case RpcClaimPhaseKind.ACKED:
-            return RpcClaimPhaseAcked(data["contest_txid"])
+            return RpcClaimPhaseAcked(data["contest_txid"], data["counterproof_ack_txid"])
         case RpcClaimPhaseKind.BLOCKED:
             return RpcClaimPhaseBlocked(data["contest_txid"], RpcPayoutBlocker(data["reason"]))
 

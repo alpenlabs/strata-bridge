@@ -17,8 +17,8 @@ use strata_bridge_primitives::{
     types::{DepositIdx, GraphIdx, OperatorIdx},
 };
 use strata_bridge_rpc::types::{
-    RpcBridgeDutyStatus, RpcClaimPhase, RpcPayoutBlocker, RpcPayoutKind, RpcReimbursementStatus,
-    RpcWithdrawalStatus,
+    RpcBridgeDutyStatus, RpcClaimPhase, RpcCounterproof, RpcPayoutBlocker, RpcPayoutKind,
+    RpcReimbursementStatus, RpcWithdrawalStatus,
 };
 use strata_bridge_sm::{
     deposit::{
@@ -878,6 +878,12 @@ fn reimbursement_status_reports_each_graph_state() {
         counterproof_height + u64::from(graph_cfg.game_graph_params.nack_timelock.value());
     let claim_txid = graph_summary.claim;
     let fulfillment_txid = generate_txid();
+    let bridge_proof_txid = generate_spending_tx(
+        OutPoint::new(graph_summary.contest, ContestTx::PROOF_VOUT),
+        &[],
+    )
+    .compute_txid();
+    let nack_txid = generate_txid();
     let signing_count = graph.musig_signing_info().pack().len();
     let signatures =
         vec![Signature::from_slice(&[0x0c; 64]).expect("valid signature"); signing_count];
@@ -1037,11 +1043,7 @@ fn reimbursement_status_reports_each_graph_state() {
                 signatures: signatures.clone(),
                 fulfillment_txid: Some(fulfillment_txid),
                 contest_block_height: contest_height,
-                bridge_proof_txid: generate_spending_tx(
-                    OutPoint::new(graph_summary.contest, ContestTx::PROOF_VOUT),
-                    &[],
-                )
-                .compute_txid(),
+                bridge_proof_txid,
                 bridge_proof_block_height: proof_height,
                 stake_spent: None,
                 payout_connector_spent: None,
@@ -1051,6 +1053,7 @@ fn reimbursement_status_reports_each_graph_state() {
                 claim_txid,
                 phase: RpcClaimPhase::BridgeProofPosted {
                     contest_txid: graph_summary.contest,
+                    bridge_proof_txid,
                 },
             },
         ),
@@ -1072,6 +1075,7 @@ fn reimbursement_status_reports_each_graph_state() {
                 claim_txid,
                 phase: RpcClaimPhase::BridgeProofTimedout {
                     contest_txid: graph_summary.contest,
+                    bridge_proof_timeout_txid: graph_summary.bridge_proof_timeout,
                 },
             },
         ),
@@ -1085,18 +1089,20 @@ fn reimbursement_status_reports_each_graph_state() {
                 fulfillment_txid: Some(fulfillment_txid),
                 contest_block_height: contest_height,
                 last_bridge_proof_attempt_height: None,
-                refuted_bridge_proof_txid: None,
-                counterproofs_and_confs: BTreeMap::from([(
-                    0,
-                    CounterproofData {
-                        txid: graph_summary.counterproofs[0].counterproof,
-                        conf_height: counterproof_height,
-                        completed_signatures: Some(std::array::from_fn(|_| {
-                            Signature::from_slice(&[0x0c; 64]).expect("valid signature")
-                        })),
-                    },
-                )]),
-                counterproof_nacks: BTreeMap::new(),
+                refuted_bridge_proof_txid: Some(bridge_proof_txid),
+                counterproofs_and_confs: [(0, 0), (2, 1)]
+                    .map(|(counterprover, slot)| {
+                        let counterproof = CounterproofData {
+                            txid: graph_summary.counterproofs[slot].counterproof,
+                            conf_height: counterproof_height,
+                            completed_signatures: Some(std::array::from_fn(|_| {
+                                Signature::from_slice(&[0x0c; 64]).expect("valid signature")
+                            })),
+                        };
+                        (counterprover, counterproof)
+                    })
+                    .into(),
+                counterproof_nacks: BTreeMap::from([(2, nack_txid)]),
                 stake_spent: None,
                 payout_connector_spent: None,
                 payout_blocker: None,
@@ -1105,6 +1111,19 @@ fn reimbursement_status_reports_each_graph_state() {
                 claim_txid,
                 phase: RpcClaimPhase::CounterProofPosted {
                     contest_txid: graph_summary.contest,
+                    bridge_proof_txid: Some(bridge_proof_txid),
+                    counterproofs: vec![
+                        RpcCounterproof {
+                            counterprover: 0,
+                            counterproof_txid: graph_summary.counterproofs[0].counterproof,
+                            nack_txid: None,
+                        },
+                        RpcCounterproof {
+                            counterprover: 2,
+                            counterproof_txid: graph_summary.counterproofs[1].counterproof,
+                            nack_txid: Some(nack_txid),
+                        },
+                    ],
                 },
             },
         ),
@@ -1116,7 +1135,7 @@ fn reimbursement_status_reports_each_graph_state() {
                 signatures: signatures.clone(),
                 claim_txid,
                 contest_txid: graph_summary.contest,
-                final_nack_txid: generate_txid(),
+                final_nack_txid: nack_txid,
                 fulfillment_txid: Some(fulfillment_txid),
                 contest_block_height: contest_height,
                 expected_payout_txid: graph_summary.contested_payout,
@@ -1126,6 +1145,7 @@ fn reimbursement_status_reports_each_graph_state() {
                 claim_txid,
                 phase: RpcClaimPhase::AllNackd {
                     contest_txid: graph_summary.contest,
+                    final_nack_txid: nack_txid,
                 },
             },
         ),
@@ -1148,6 +1168,7 @@ fn reimbursement_status_reports_each_graph_state() {
                 claim_txid,
                 phase: RpcClaimPhase::Acked {
                     contest_txid: graph_summary.contest,
+                    counterproof_ack_txid: graph_summary.counterproofs[0].counterproof_ack,
                 },
             },
         ),
@@ -1290,12 +1311,18 @@ fn reimbursement_status_reports_each_graph_state() {
                         payout_connector_spent,
                         payout_blocker,
                         ..
+                    }
+                    | GraphState::BridgeProofTimedout {
+                        payout_connector_spent,
+                        payout_blocker,
+                        ..
+                    }
+                    | GraphState::Acked {
+                        payout_connector_spent,
+                        payout_blocker,
+                        ..
                     } => {
                         *payout_connector_spent = Some(generate_txid());
-                        *payout_blocker = Some(blocker);
-                    }
-                    GraphState::BridgeProofTimedout { payout_blocker, .. }
-                    | GraphState::Acked { payout_blocker, .. } => {
                         *payout_blocker = Some(blocker);
                     }
                     _ => unreachable!(),
@@ -1326,26 +1353,93 @@ fn reimbursement_status_reports_each_graph_state() {
 }
 
 #[test]
-fn claim_phase_requires_contest_for_challenged_variants() {
+fn claim_phase_requires_the_txids_of_its_steps() {
     let contest_txid = generate_txid();
-    for phase in [
-        "contested",
-        "bridge_proof_posted",
-        "bridge_proof_timedout",
-        "counter_proof_posted",
-        "all_nackd",
-        "acked",
+    let step_txid = generate_txid();
+    for wire in [
+        serde_json::json!({"phase": "contested", "contest_txid": contest_txid}),
+        serde_json::json!({
+            "phase": "bridge_proof_posted",
+            "contest_txid": contest_txid,
+            "bridge_proof_txid": step_txid,
+        }),
+        serde_json::json!({
+            "phase": "bridge_proof_timedout",
+            "contest_txid": contest_txid,
+            "bridge_proof_timeout_txid": step_txid,
+        }),
+        serde_json::json!({
+            "phase": "all_nackd",
+            "contest_txid": contest_txid,
+            "final_nack_txid": step_txid,
+        }),
+        serde_json::json!({
+            "phase": "acked",
+            "contest_txid": contest_txid,
+            "counterproof_ack_txid": step_txid,
+        }),
     ] {
-        let wire = serde_json::json!({"phase": phase, "contest_txid": contest_txid});
         let decoded: RpcClaimPhase = serde_json::from_value(wire.clone()).unwrap();
-        assert_eq!(serde_json::to_value(decoded).unwrap(), wire);
-        assert!(
-            serde_json::from_value::<RpcClaimPhase>(serde_json::json!({"phase": phase})).is_err()
+        assert_eq!(
+            serde_json::to_value(decoded).unwrap(),
+            wire,
+            "the phase must keep its wire form"
         );
+        let fields = wire.as_object().unwrap();
+        for field in fields.keys().filter(|field| *field != "phase") {
+            let mut without_field = fields.clone();
+            without_field.remove(field);
+            assert!(
+                serde_json::from_value::<RpcClaimPhase>(without_field.into()).is_err(),
+                "{wire} must not decode without {field}"
+            );
+        }
     }
     assert_eq!(
         serde_json::to_value(RpcClaimPhase::Claimed).unwrap(),
-        serde_json::json!({"phase": "claimed"})
+        serde_json::json!({"phase": "claimed"}),
+        "the claimed phase carries no txid of its own"
+    );
+}
+
+#[test]
+fn counter_proof_posted_phase_lists_each_counterproof() {
+    let [contest_txid, bridge_proof_txid, first, second, nack_txid] =
+        std::array::from_fn(|_| generate_txid());
+    let phase = RpcClaimPhase::CounterProofPosted {
+        contest_txid,
+        bridge_proof_txid: Some(bridge_proof_txid),
+        counterproofs: vec![
+            RpcCounterproof {
+                counterprover: 0,
+                counterproof_txid: first,
+                nack_txid: None,
+            },
+            RpcCounterproof {
+                counterprover: 2,
+                counterproof_txid: second,
+                nack_txid: Some(nack_txid),
+            },
+        ],
+    };
+    let wire = serde_json::json!({
+        "phase": "counter_proof_posted",
+        "contest_txid": contest_txid,
+        "bridge_proof_txid": bridge_proof_txid,
+        "counterproofs": [
+            {"counterprover": 0, "counterproof_txid": first, "nack_txid": null},
+            {"counterprover": 2, "counterproof_txid": second, "nack_txid": nack_txid},
+        ],
+    });
+    assert_eq!(
+        serde_json::to_value(&phase).unwrap(),
+        wire,
+        "unexpected wire form"
+    );
+    assert_eq!(
+        serde_json::from_value::<RpcClaimPhase>(wire).unwrap(),
+        phase,
+        "the wire form must decode to the same phase"
     );
 }
 
@@ -1361,7 +1455,11 @@ fn blocked_claim_phase_reports_reason_with_optional_contest() {
                 contest_txid,
                 reason,
             };
-            let wire = serde_json::json!({"phase": "blocked", "contest_txid": contest_txid, "reason": label});
+            let wire = serde_json::json!({
+                "phase": "blocked",
+                "contest_txid": contest_txid,
+                "reason": label,
+            });
             assert_eq!(serde_json::to_value(&phase).unwrap(), wire);
             assert_eq!(
                 serde_json::from_value::<RpcClaimPhase>(wire).unwrap(),
