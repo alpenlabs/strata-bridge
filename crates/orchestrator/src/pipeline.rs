@@ -274,8 +274,8 @@ impl Pipeline {
 
             match outcome {
                 Ok(()) => {
-                    span.record("result", "success");
-                    span.record("error_class", "none");
+                    // Leave the span's fields empty: detached duties inherit this span, so
+                    // success values would also appear on their error logs.
                     observability::record_pipeline_event_finished(
                         event_kind,
                         "success",
