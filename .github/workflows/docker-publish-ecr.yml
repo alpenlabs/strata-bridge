@@ -18,8 +18,9 @@ on:
 
 env:
   AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
-  ECR_REGISTRY: ${{ vars.ECR_REGISTRY || '888577024788.dkr.ecr.us-east-1.amazonaws.com' }}
-  ECR_REPOSITORY_PREFIX: ${{ vars.ECR_REPOSITORY_PREFIX || 'tn1' }}
+  # Set on the AWS environment, so these are empty in jobs that do not use it.
+  ECR_REGISTRY: ${{ vars.ECR_REGISTRY }}
+  ECR_REPOSITORY_PREFIX: ${{ vars.ECR_REPOSITORY_PREFIX }}
   PUBLIC_ECR_REGISTRY: public.ecr.aws
   PUBLIC_ECR_NAMESPACE: z5c7y9u9
   PUBLIC_ECR_REGION: us-east-1
@@ -29,8 +30,8 @@ permissions:
   contents: read
 
 # One publish at a time, whatever ref was dispatched: two refs pointing at the
-# same commit resolve to the same tag, and the write-once check is
-# check-then-push.
+# same commit resolve to the same tag, and the published-image
+# lookup is check-then-push.
 concurrency:
   group: docker-publish-ecr
   cancel-in-progress: false
@@ -135,7 +136,11 @@ jobs:
           AWS_ROLE_TO_ASSUME: ${{ vars.AWS_ROLE_TO_ASSUME }}
         run: |
           if [[ -z "${AWS_ROLE_TO_ASSUME}" ]]; then
-            echo "::error::Repository variable AWS_ROLE_TO_ASSUME is required for ECR publishing"
+            echo "::error::AWS environment variable AWS_ROLE_TO_ASSUME is required for ECR publishing"
+            exit 1
+          fi
+          if [[ -z "${ECR_REGISTRY}" || -z "${ECR_REPOSITORY_PREFIX}" ]]; then
+            echo "::error::AWS environment variables ECR_REGISTRY and ECR_REPOSITORY_PREFIX are required for ECR publishing"
             exit 1
           fi
 
@@ -153,23 +158,41 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      # Build to local Docker daemon so Trivy can scan before any push.
-      - name: Build ${{ matrix.display_name }}
+      - name: Set image names
         env:
           IMAGE_TAG: ${{ needs.plan.outputs.image_tag }}
         run: |
+          echo "LOCAL_TAG=${{ matrix.component }}:local" >> "${GITHUB_ENV}"
+          echo "IMAGE_REF=${ECR_REGISTRY}/${ECR_REPOSITORY_PREFIX}/${{ matrix.repository }}:${IMAGE_TAG}" >> "${GITHUB_ENV}"
+
+      - name: Look for a published ${{ matrix.display_name }}
+        id: published
+        env:
+          IMAGE_TAG: ${{ needs.plan.outputs.image_tag }}
+          REPOSITORY: ${{ matrix.repository }}
+        run: bash .github/scripts/find_published_image.sh
+
+      # Reused images still go through the Trivy gate below.
+      - name: Pull published ${{ matrix.display_name }}
+        if: steps.published.outputs.source != ''
+        env:
+          SOURCE_REF: ${{ steps.published.outputs.source }}
+        run: |
+          docker pull "${SOURCE_REF}"
+          docker tag "${SOURCE_REF}" "${LOCAL_TAG}"
+
+      # Build to local Docker daemon so Trivy can scan before any push.
+      - name: Build ${{ matrix.display_name }}
+        if: steps.published.outputs.source == ''
+        run: |
           set -euo pipefail
-          local_tag="${{ matrix.component }}:local"
-          image_ref="${ECR_REGISTRY}/${ECR_REPOSITORY_PREFIX}/${{ matrix.repository }}:${IMAGE_TAG}"
-          echo "LOCAL_TAG=${local_tag}" >> "${GITHUB_ENV}"
-          echo "IMAGE_REF=${image_ref}" >> "${GITHUB_ENV}"
           # Dependency images use buildx so GHA layer cache can reuse the expensive Rust build across runs.
           docker buildx build \
             --platform "${DOCKER_PLATFORM}" \
             --file "build-src/${{ matrix.dockerfile }}" \
             --cache-from "type=gha,scope=${{ matrix.cache_scope }}" \
             --cache-to "type=gha,scope=${{ matrix.cache_scope }},mode=max" \
-            --tag "${local_tag}" \
+            --tag "${LOCAL_TAG}" \
             --pull \
             --load \
             build-src
@@ -196,6 +219,7 @@ jobs:
 
       # Push only reaches this step if the hard gate scan above passed.
       - name: Push ${{ matrix.display_name }} to ECR
+        if: steps.published.outputs.private_exists != 'true'
         run: |
           set -euo pipefail
           docker tag "${LOCAL_TAG}" "${IMAGE_REF}"
@@ -275,11 +299,15 @@ jobs:
           PUBLIC_AWS_ROLE_TO_ASSUME: ${{ vars.PUBLIC_AWS_ROLE_TO_ASSUME }}
         run: |
           if [[ -z "${AWS_ROLE_TO_ASSUME}" ]]; then
-            echo "::error::Repository variable AWS_ROLE_TO_ASSUME is required for ECR publishing"
+            echo "::error::AWS environment variable AWS_ROLE_TO_ASSUME is required for ECR publishing"
+            exit 1
+          fi
+          if [[ -z "${ECR_REGISTRY}" || -z "${ECR_REPOSITORY_PREFIX}" ]]; then
+            echo "::error::AWS environment variables ECR_REGISTRY and ECR_REPOSITORY_PREFIX are required for ECR publishing"
             exit 1
           fi
           if [[ -z "${PUBLIC_AWS_ROLE_TO_ASSUME}" ]]; then
-            echo "::error::Repository variable PUBLIC_AWS_ROLE_TO_ASSUME is required for public ECR publishing"
+            echo "::error::AWS environment variable PUBLIC_AWS_ROLE_TO_ASSUME is required for public ECR publishing"
             exit 1
           fi
 
@@ -294,7 +322,25 @@ jobs:
           aws ecr get-login-password --region "${AWS_REGION}" \
             | docker login --username AWS --password-stdin "${ECR_REGISTRY}"
 
+      - name: Look for a published ${{ matrix.display_name }}
+        id: published
+        env:
+          IMAGE_TAG: ${{ needs.plan.outputs.image_tag }}
+          REPOSITORY: ${{ matrix.repository }}
+          PUBLIC_REPOSITORY: ${{ matrix.public_repository }}
+        run: bash .github/scripts/find_published_image.sh
+
+      # Reused images still go through the Trivy gate below.
+      - name: Pull published ${{ matrix.display_name }}
+        if: steps.published.outputs.source != ''
+        env:
+          SOURCE_REF: ${{ steps.published.outputs.source }}
+        run: |
+          docker pull "${SOURCE_REF}"
+          docker tag "${SOURCE_REF}" "${{ matrix.local_tag }}"
+
       - name: Pull dependency images
+        if: steps.published.outputs.source == ''
         env:
           DEPENDENCY_TAG: ${{ needs.plan.outputs.dependency_tag }}
         run: |
@@ -306,6 +352,7 @@ jobs:
           docker tag "${ECR_REGISTRY}/${ECR_REPOSITORY_PREFIX}/bridge-rt:${DEPENDENCY_TAG}" bridge-rt:latest
 
       - name: Build ${{ matrix.display_name }}
+        if: steps.published.outputs.source == ''
         run: |
           # App images use plain docker build because they consume the dependency images after
           # they have been pulled into this runner's local daemon; the buildx container driver
@@ -336,55 +383,27 @@ jobs:
           artifact_name: trivy-${{ matrix.component }}-${{ needs.plan.outputs.image_tag }}
           trivyignores: .trivyignore.yaml
 
-      # ECR Public has no tag immutability, and a rebuild is not byte-identical,
-      # so re-pushing would silently move a tag that deployments pin. Short-SHA
-      # tags are therefore write-once. The lookup uses the anonymous registry
-      # API, so it needs no AWS permissions, and it runs before either push.
-      - name: Refuse to overwrite a published ${{ matrix.display_name }} tag
-        env:
-          IMAGE_TAG: ${{ needs.plan.outputs.image_tag }}
-          PUBLIC_REPOSITORY: ${{ matrix.public_repository }}
-        run: |
-          set -euo pipefail
-          repo="${PUBLIC_ECR_NAMESPACE}/${PUBLIC_REPOSITORY}"
-          public_image_ref="${PUBLIC_ECR_REGISTRY}/${repo}:${IMAGE_TAG}"
-          token="$(curl -fsS --retry 3 \
-            "https://${PUBLIC_ECR_REGISTRY}/token/?scope=repository:${repo}:pull" \
-            | jq -r '.token // empty')"
-          if [[ -z "${token}" ]]; then
-            echo "::error::could not get an anonymous pull token for ${repo}"
-            exit 1
-          fi
-          headers="$(mktemp)"
-          status="$(curl -sS --retry 3 -o /dev/null -D "${headers}" -w '%{http_code}' --head \
-            -H "Authorization: Bearer ${token}" \
-            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
-            "https://${PUBLIC_ECR_REGISTRY}/v2/${repo}/manifests/${IMAGE_TAG}")"
-          case "${status}" in
-            404)
-              echo "${public_image_ref} is not published yet"
-              ;;
-            200)
-              existing="$(awk -F': ' 'tolower($1) == "docker-content-digest" { print $2 }' "${headers}" | tr -d '\r')"
-              echo "::error::${public_image_ref} is already published (${existing:-unknown digest}); publish a new commit instead of rebuilding this one"
-              exit 1
-              ;;
-            *)
-              echo "::error::could not check whether ${public_image_ref} exists (HTTP ${status})"
-              exit 1
-              ;;
-          esac
-
       # Push only reaches this step if the hard gate scan above passed.
       - name: Tag and push ${{ matrix.display_name }}
+        if: steps.published.outputs.private_exists != 'true'
         env:
           IMAGE_TAG: ${{ needs.plan.outputs.image_tag }}
+          SOURCE_REF: ${{ steps.published.outputs.source }}
         run: |
+          set -euo pipefail
           image_ref="${ECR_REGISTRY}/${ECR_REPOSITORY_PREFIX}/${{ matrix.repository }}:${IMAGE_TAG}"
+          if [[ -n "${SOURCE_REF}" ]]; then
+            # Registry-to-registry copy keeps the digest identical in both registries.
+            docker buildx imagetools create --prefer-index=false --tag "${image_ref}" "${SOURCE_REF}"
+            exit 0
+          fi
           docker tag "${{ matrix.local_tag }}" "${image_ref}"
           docker push "${image_ref}"
 
+      # ECR Public has no tag immutability, so an existing public tag must never be
+      # pushed again: that would silently move a tag that deployments pin.
       - name: Configure public ECR credentials
+        if: steps.published.outputs.public_exists != 'true'
         env:
           PUBLIC_AWS_ROLE_TO_ASSUME: ${{ vars.PUBLIC_AWS_ROLE_TO_ASSUME }}
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
@@ -393,15 +412,24 @@ jobs:
           aws-region: ${{ env.PUBLIC_ECR_REGION }}
 
       - name: Login to public ECR
+        if: steps.published.outputs.public_exists != 'true'
         run: |
           aws ecr-public get-login-password --region "${PUBLIC_ECR_REGION}" \
             | docker login --username AWS --password-stdin "${PUBLIC_ECR_REGISTRY}"
 
       - name: Tag and push public ${{ matrix.display_name }}
+        if: steps.published.outputs.public_exists != 'true'
         env:
           IMAGE_TAG: ${{ needs.plan.outputs.image_tag }}
+          SOURCE_REF: ${{ steps.published.outputs.source }}
         run: |
+          set -euo pipefail
           public_image_ref="${PUBLIC_ECR_REGISTRY}/${PUBLIC_ECR_NAMESPACE}/${{ matrix.public_repository }}:${IMAGE_TAG}"
+          if [[ -n "${SOURCE_REF}" ]]; then
+            # Registry-to-registry copy keeps the digest identical in both registries.
+            docker buildx imagetools create --prefer-index=false --tag "${public_image_ref}" "${SOURCE_REF}"
+            exit 0
+          fi
           docker tag "${{ matrix.local_tag }}" "${public_image_ref}"
           docker push "${public_image_ref}"
 

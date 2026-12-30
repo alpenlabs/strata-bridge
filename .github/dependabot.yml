@@ -57,6 +57,25 @@ updates:
       prefix: "chore(deps)"
       include: "scope"
 
+  # Base image of the bridge runtime (docker/rt.Dockerfile)
+  - package-ecosystem: "docker"
+    directory: "/docker"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "00:00"
+    ignore:
+      # Stay on the current Ubuntu release; only refresh its digest.
+      - dependency-name: "ubuntu"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+      # Must match the SP1 version used by the workspace, so it is bumped by hand.
+      - dependency-name: "succinctlabs/sp1"
+    commit-message:
+      prefix: "chore(deps)"
+      include: "scope"
+
   # Nix flake
   - package-ecosystem: "nix"
     directory: "/"

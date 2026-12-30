@@ -6,11 +6,9 @@ import os
 
 
 def format_private_image(repository: str, image_tag: str) -> str:
-    return (
-        f"{os.environ['ECR_REGISTRY']}"
-        f"/{os.environ['ECR_REPOSITORY_PREFIX']}"
-        f"/{repository}:{image_tag}"
-    )
+    # The report job has no access to the AWS environment variables that name the
+    # private registry. Each build job's own summary shows the full reference.
+    return f"{repository}:{image_tag}"
 
 
 def format_public_image(repository: str, image_tag: str) -> str:
