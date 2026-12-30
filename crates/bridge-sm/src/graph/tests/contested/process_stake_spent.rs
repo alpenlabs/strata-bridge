@@ -16,7 +16,9 @@ use crate::graph::{
     state::{AbortReason, GraphState, PayoutBlocker},
     tests::{
         TestGraphTxKind, create_sm,
-        mock_states::{all_state_variants, contested_state, with_payout_connector_spent},
+        mock_states::{
+            TEST_GRAPH_SUMMARY, all_state_variants, contested_state, with_payout_connector_spent,
+        },
         test_graph_data, test_graph_sm_cfg, test_stake_outpoint,
     },
 };
@@ -191,7 +193,13 @@ fn outcome_of(initial: &GraphState, result: GSMResult<(GraphState, GSMOutput)>) 
     match result {
         Ok((state, _)) => {
             match state {
-                GraphState::Slashed { .. } => Outcome::Slashed,
+                GraphState::Slashed { contest_txid, .. } => {
+                    assert_eq!(
+                        contest_txid, TEST_GRAPH_SUMMARY.contest,
+                        "the slash from {initial} must record the contest txid"
+                    );
+                    Outcome::Slashed
+                }
                 GraphState::Aborted {
                     reason: AbortReason::StakeSpent { .. },
                     ..
