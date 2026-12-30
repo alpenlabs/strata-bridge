@@ -19,7 +19,6 @@ class RpcClaimPhaseKind(Enum):
     COUNTER_PROOF_POSTED = "counter_proof_posted"
     ALL_NACKD = "all_nackd"
     ACKED = "acked"
-    BLOCKED = "blocked"
 
 
 @dataclass
@@ -78,7 +77,7 @@ class RpcClaimPhaseAcked:
     phase: RpcClaimPhaseKind = field(init=False, default=RpcClaimPhaseKind.ACKED)
 
 
-class RpcPayoutBlocker(Enum):
+class RpcPayoutBlockerKind(Enum):
     """The classified paths that prevent a reimbursement payout."""
 
     ADMIN = "admin"
@@ -87,10 +86,18 @@ class RpcPayoutBlocker(Enum):
 
 
 @dataclass
-class RpcClaimPhaseBlocked:
-    contest_txid: str | None
-    reason: RpcPayoutBlocker
-    phase: RpcClaimPhaseKind = field(init=False, default=RpcClaimPhaseKind.BLOCKED)
+class RpcPayoutBlocker:
+    """What blocked the payout of a reimbursement claim."""
+
+    kind: RpcPayoutBlockerKind
+    txid: str
+
+
+def payout_blocker_from_json(data: dict | None) -> RpcPayoutBlocker | None:
+    """Decode what blocked a payout, if anything did."""
+    if data is None:
+        return None
+    return RpcPayoutBlocker(RpcPayoutBlockerKind(data["kind"]), data["txid"])
 
 
 RpcClaimPhase = (
@@ -101,7 +108,6 @@ RpcClaimPhase = (
     | RpcClaimPhaseCounterProofPosted
     | RpcClaimPhaseAllNackd
     | RpcClaimPhaseAcked
-    | RpcClaimPhaseBlocked
 )
 
 
@@ -129,8 +135,6 @@ def claim_phase_from_json(data: dict) -> RpcClaimPhase:
             return RpcClaimPhaseAllNackd(data["contest_txid"], data["final_nack_txid"])
         case RpcClaimPhaseKind.ACKED:
             return RpcClaimPhaseAcked(data["contest_txid"], data["counterproof_ack_txid"])
-        case RpcClaimPhaseKind.BLOCKED:
-            return RpcClaimPhaseBlocked(data["contest_txid"], RpcPayoutBlocker(data["reason"]))
 
 
 @dataclass
@@ -192,6 +196,7 @@ class RpcReimbursementStatusInProgress:
 
     claim_txid: str
     phase: RpcClaimPhase
+    payout_blocker: RpcPayoutBlocker | None
     status: str = field(init=False, default="in_progress")
 
 
@@ -210,6 +215,7 @@ class RpcReimbursementStatusAborted:
     """Reimbursement claim path was aborted before payout or slashing completed."""
 
     claim_txid: str
+    payout_blocker: RpcPayoutBlocker | None
     status: str = field(init=False, default="aborted")
 
 
@@ -246,14 +252,18 @@ def reimbursement_status_from_json(data: dict) -> RpcReimbursementStatus:
             return RpcReimbursementStatusNotStarted()
         case "in_progress":
             return RpcReimbursementStatusInProgress(
-                data["claim_txid"], claim_phase_from_json(data["phase"])
+                data["claim_txid"],
+                claim_phase_from_json(data["phase"]),
+                payout_blocker_from_json(data["payout_blocker"]),
             )
         case "slashed":
             return RpcReimbursementStatusSlashed(
                 data["claim_txid"], data["contest_txid"], data["slash_txid"]
             )
         case "aborted":
-            return RpcReimbursementStatusAborted(data["claim_txid"])
+            return RpcReimbursementStatusAborted(
+                data["claim_txid"], payout_blocker_from_json(data["payout_blocker"])
+            )
         case "complete":
             return RpcReimbursementStatusComplete(
                 data["claim_txid"],
@@ -281,6 +291,7 @@ class RpcActiveClaim:
     claim_txid: str
     fulfilled: bool
     phase: RpcClaimPhase
+    payout_blocker: RpcPayoutBlocker | None
 
     @classmethod
     def from_json(cls, data: dict) -> "RpcActiveClaim":
@@ -289,6 +300,7 @@ class RpcActiveClaim:
             claim_txid=data["claim_txid"],
             fulfilled=bool(data["fulfilled"]),
             phase=claim_phase_from_json(data["phase"]),
+            payout_blocker=payout_blocker_from_json(data["payout_blocker"]),
         )
 
 

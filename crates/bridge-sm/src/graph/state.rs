@@ -64,6 +64,18 @@ impl AbortReason {
             (None, None) => None,
         }
     }
+
+    /// Returns the txid of the transaction that consumed the payout connector, if it was consumed.
+    pub const fn payout_connector_spending_txid(&self) -> Option<Txid> {
+        match self {
+            Self::PayoutConnectorSpent { spending_txid }
+            | Self::Both {
+                payout_connector_spending_txid: spending_txid,
+                ..
+            } => Some(*spending_txid),
+            Self::StakeSpent { .. } | Self::DepositRequestTakenBack { .. } => None,
+        }
+    }
 }
 
 /// On-chain record of a confirmed counterproof.

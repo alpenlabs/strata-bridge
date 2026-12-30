@@ -17,8 +17,8 @@ use strata_bridge_primitives::{
     types::{DepositIdx, GraphIdx, OperatorIdx},
 };
 use strata_bridge_rpc::types::{
-    RpcBridgeDutyStatus, RpcClaimPhase, RpcCounterproof, RpcPayoutBlocker, RpcPayoutKind,
-    RpcReimbursementStatus, RpcWithdrawalStatus,
+    RpcBridgeDutyStatus, RpcClaimPhase, RpcCounterproof, RpcPayoutBlocker, RpcPayoutBlockerKind,
+    RpcPayoutKind, RpcReimbursementStatus, RpcWithdrawalStatus,
 };
 use strata_bridge_sm::{
     deposit::{
@@ -1011,6 +1011,7 @@ fn reimbursement_status_reports_each_graph_state() {
             RpcReimbursementStatus::InProgress {
                 claim_txid,
                 phase: RpcClaimPhase::Claimed,
+                payout_blocker: None,
             },
         ),
         (
@@ -1033,6 +1034,7 @@ fn reimbursement_status_reports_each_graph_state() {
                 phase: RpcClaimPhase::Contested {
                     contest_txid: graph_summary.contest,
                 },
+                payout_blocker: None,
             },
         ),
         (
@@ -1056,6 +1058,7 @@ fn reimbursement_status_reports_each_graph_state() {
                     contest_txid: graph_summary.contest,
                     bridge_proof_txid,
                 },
+                payout_blocker: None,
             },
         ),
         (
@@ -1078,6 +1081,7 @@ fn reimbursement_status_reports_each_graph_state() {
                     contest_txid: graph_summary.contest,
                     bridge_proof_timeout_txid: graph_summary.bridge_proof_timeout,
                 },
+                payout_blocker: None,
             },
         ),
         (
@@ -1126,6 +1130,7 @@ fn reimbursement_status_reports_each_graph_state() {
                         },
                     ],
                 },
+                payout_blocker: None,
             },
         ),
         (
@@ -1148,6 +1153,7 @@ fn reimbursement_status_reports_each_graph_state() {
                     contest_txid: graph_summary.contest,
                     final_nack_txid: nack_txid,
                 },
+                payout_blocker: None,
             },
         ),
         (
@@ -1171,6 +1177,7 @@ fn reimbursement_status_reports_each_graph_state() {
                     contest_txid: graph_summary.contest,
                     counterproof_ack_txid: graph_summary.counterproofs[0].counterproof_ack,
                 },
+                payout_blocker: None,
             },
         ),
         (
@@ -1221,7 +1228,10 @@ fn reimbursement_status_reports_each_graph_state() {
                 },
                 payout_blocker: None,
             },
-            RpcReimbursementStatus::Aborted { claim_txid },
+            RpcReimbursementStatus::Aborted {
+                claim_txid,
+                payout_blocker: None,
+            },
         ),
         (
             "AbortedWithoutClaim",
@@ -1240,7 +1250,11 @@ fn reimbursement_status_reports_each_graph_state() {
     for (state_name, state, expected_status) in cases {
         let active = active_claim_from_state(OPERATOR_IDX, &state);
         match &expected_status {
-            RpcReimbursementStatus::InProgress { claim_txid, phase } => {
+            RpcReimbursementStatus::InProgress {
+                claim_txid,
+                phase,
+                payout_blocker,
+            } => {
                 let active = active.expect("active claim");
                 assert_eq!(
                     active.claim_txid, *claim_txid,
@@ -1249,6 +1263,10 @@ fn reimbursement_status_reports_each_graph_state() {
                 assert_eq!(
                     &active.phase, phase,
                     "unexpected active claim phase for {state_name}"
+                );
+                assert_eq!(
+                    active.payout_blocker, *payout_blocker,
+                    "unexpected active claim blocker for {state_name}"
                 );
             }
             _ => assert!(
@@ -1272,25 +1290,19 @@ fn reimbursement_status_reports_each_graph_state() {
                 "unexpected wire payout kind for {state_name}"
             );
         }
-        // A recorded payout blocker overrides the active phase. For ACK/timeout
-        // states, the blocker was recorded before entering that state.
-        if matches!(
-            state,
-            GraphState::Claimed { .. }
-                | GraphState::Contested { .. }
-                | GraphState::BridgeProofPosted { .. }
-                | GraphState::CounterProofPosted { .. }
-                | GraphState::BridgeProofTimedout { .. }
-                | GraphState::Acked { .. }
-        ) {
-            for (blocker, reason) in [
-                (PayoutBlocker::Admin, RpcPayoutBlocker::Admin),
-                (PayoutBlocker::Unstaking, RpcPayoutBlocker::Unstaking),
+        // A recorded payout blocker leaves the active phase in place. `AllNackd` cannot record one.
+        if let RpcReimbursementStatus::InProgress { phase, .. } = &expected_status
+            && !matches!(state, GraphState::AllNackd { .. })
+        {
+            for (blocker, kind) in [
+                (PayoutBlocker::Admin, RpcPayoutBlockerKind::Admin),
+                (PayoutBlocker::Unstaking, RpcPayoutBlockerKind::Unstaking),
                 (
                     PayoutBlocker::AdminAndUnstaking,
-                    RpcPayoutBlocker::AdminAndUnstaking,
+                    RpcPayoutBlockerKind::AdminAndUnstaking,
                 ),
             ] {
+                let blocker_txid = generate_txid();
                 let mut blocked = state.clone();
                 match &mut blocked {
                     GraphState::Claimed {
@@ -1323,33 +1335,73 @@ fn reimbursement_status_reports_each_graph_state() {
                         payout_blocker,
                         ..
                     } => {
-                        *payout_connector_spent = Some(generate_txid());
+                        *payout_connector_spent = Some(blocker_txid);
                         *payout_blocker = Some(blocker);
                     }
                     _ => unreachable!(),
                 }
-                let phase = RpcClaimPhase::Blocked {
-                    contest_txid: (!matches!(state, GraphState::Claimed { .. }))
-                        .then_some(graph_summary.contest),
-                    reason,
-                };
+                let payout_blocker = Some(RpcPayoutBlocker {
+                    kind,
+                    txid: blocker_txid,
+                });
                 assert_eq!(
                     reimbursement_status(&blocked),
                     RpcReimbursementStatus::InProgress {
                         claim_txid,
-                        phase: phase.clone()
+                        phase: phase.clone(),
+                        payout_blocker,
                     },
-                    "a {blocker:?} payout blocker must override the {state_name} phase"
+                    "a {blocker:?} payout blocker must be reported beside the {state_name} phase"
                 );
+                let active = active_claim_from_state(OPERATOR_IDX, &blocked).expect("active claim");
                 assert_eq!(
-                    active_claim_from_state(OPERATOR_IDX, &blocked)
-                        .expect("active claim")
-                        .phase,
-                    phase,
-                    "a {blocker:?} payout blocker must override the {state_name} active claim phase"
+                    (&active.phase, active.payout_blocker),
+                    (phase, payout_blocker),
+                    "a {blocker:?} payout blocker must be reported beside the {state_name} active \
+                     claim phase"
                 );
             }
         }
+    }
+}
+
+#[test]
+fn aborted_status_reports_what_blocked_the_payout() {
+    let [claim_txid, blocker_txid, stake_spending_txid] = std::array::from_fn(|_| generate_txid());
+    for reason in [
+        AbortReason::PayoutConnectorSpent {
+            spending_txid: blocker_txid,
+        },
+        AbortReason::Both {
+            payout_connector_spending_txid: blocker_txid,
+            stake_spending_txid,
+        },
+    ] {
+        let status = reimbursement_status(&GraphState::Aborted {
+            claim_txid: Some(claim_txid),
+            reason: reason.clone(),
+            payout_blocker: Some(PayoutBlocker::Unstaking),
+        });
+        assert_eq!(
+            status,
+            RpcReimbursementStatus::Aborted {
+                claim_txid,
+                payout_blocker: Some(RpcPayoutBlocker {
+                    kind: RpcPayoutBlockerKind::Unstaking,
+                    txid: blocker_txid,
+                }),
+            },
+            "an abort with {reason:?} must report the connector spend as the blocking one"
+        );
+        assert_eq!(
+            serde_json::to_value(&status).unwrap(),
+            serde_json::json!({
+                "status": "aborted",
+                "claim_txid": claim_txid,
+                "payout_blocker": {"kind": "unstaking", "txid": blocker_txid},
+            }),
+            "unexpected wire form"
+        );
     }
 }
 
@@ -1445,27 +1497,39 @@ fn counter_proof_posted_phase_lists_each_counterproof() {
 }
 
 #[test]
-fn blocked_claim_phase_reports_reason_with_optional_contest() {
-    for (reason, label) in [
-        (RpcPayoutBlocker::Admin, "admin"),
-        (RpcPayoutBlocker::Unstaking, "unstaking"),
-        (RpcPayoutBlocker::AdminAndUnstaking, "admin_and_unstaking"),
+fn in_progress_status_carries_the_payout_blocker_beside_the_phase() {
+    let [claim_txid, contest_txid, blocker_txid] = std::array::from_fn(|_| generate_txid());
+    for (kind, label) in [
+        (RpcPayoutBlockerKind::Admin, "admin"),
+        (RpcPayoutBlockerKind::Unstaking, "unstaking"),
+        (
+            RpcPayoutBlockerKind::AdminAndUnstaking,
+            "admin_and_unstaking",
+        ),
     ] {
-        for contest_txid in [None, Some(generate_txid())] {
-            let phase = RpcClaimPhase::Blocked {
-                contest_txid,
-                reason,
-            };
-            let wire = serde_json::json!({
-                "phase": "blocked",
-                "contest_txid": contest_txid,
-                "reason": label,
-            });
-            assert_eq!(serde_json::to_value(&phase).unwrap(), wire);
-            assert_eq!(
-                serde_json::from_value::<RpcClaimPhase>(wire).unwrap(),
-                phase
-            );
-        }
+        let status = RpcReimbursementStatus::InProgress {
+            claim_txid,
+            phase: RpcClaimPhase::Contested { contest_txid },
+            payout_blocker: Some(RpcPayoutBlocker {
+                kind,
+                txid: blocker_txid,
+            }),
+        };
+        let wire = serde_json::json!({
+            "status": "in_progress",
+            "claim_txid": claim_txid,
+            "phase": {"phase": "contested", "contest_txid": contest_txid},
+            "payout_blocker": {"kind": label, "txid": blocker_txid},
+        });
+        assert_eq!(
+            serde_json::to_value(&status).unwrap(),
+            wire,
+            "unexpected wire form for {kind:?}"
+        );
+        assert_eq!(
+            serde_json::from_value::<RpcReimbursementStatus>(wire).unwrap(),
+            status,
+            "the wire form must decode to the same status for {kind:?}"
+        );
     }
 }
