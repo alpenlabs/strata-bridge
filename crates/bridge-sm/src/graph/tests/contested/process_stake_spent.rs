@@ -13,10 +13,10 @@ use crate::graph::{
     errors::{GSMError, GSMResult},
     events::StakeSpentEvent,
     machine::{GSMOutput, GraphSM},
-    state::{AbortReason, GraphState},
+    state::{AbortReason, GraphState, PayoutBlocker},
     tests::{
         CLAIM_BLOCK_HEIGHT, TestGraphTxKind, create_sm,
-        mock_states::{all_state_variants, faulty_claimed_state},
+        mock_states::{all_state_variants, faulty_claimed_state, with_payout_connector_spent},
         test_graph_data, test_graph_sm_cfg, test_stake_outpoint,
     },
 };
@@ -60,8 +60,9 @@ enum Outcome {
     Slashed,
     /// Terminal `Aborted` with `reason = StakeSpent { spending_txid }`.
     AbortedStakeSpent,
-    /// Terminal `Aborted` with `reason = Both { ... }` — only reachable when a
-    /// post-`Claimed` state already has `payout_connector_spent` set.
+    /// Terminal `Aborted` with `reason = Both { ... }` and the recorded payout
+    /// blocker — only reachable when a post-`Claimed` state already has
+    /// `payout_connector_spent` set.
     AbortedBoth,
     /// State carries `stake_spent` and we just record the txid.
     RecordsStakeSpent,
@@ -140,11 +141,12 @@ fn expected_outcomes(state: &GraphState) -> StateClassification {
         },
 
         // Only path was slash; non-matching spend means the stake is gone
-        // for some other reason → abort directly.
+        // for some other reason → abort directly, with `Both` if a connector
+        // spend was recorded before.
         GraphState::BridgeProofTimedout { .. } | GraphState::Acked { .. } => StateClassification {
             matching: Outcome::Slashed,
             non_matching: Outcome::AbortedStakeSpent,
-            with_connector_pre_set: None,
+            with_connector_pre_set: Some(Outcome::AbortedBoth),
             replay_same_txid: None,
             replay_other_txid: None,
         },
@@ -185,9 +187,24 @@ fn outcome_of(initial: &GraphState, result: GSMResult<(GraphState, GSMOutput)>) 
                     ..
                 } => Outcome::AbortedStakeSpent,
                 GraphState::Aborted {
-                    reason: AbortReason::Both { .. },
+                    reason:
+                        AbortReason::Both {
+                            payout_connector_spending_txid,
+                            ..
+                        },
+                    payout_blocker,
                     ..
-                } => Outcome::AbortedBoth,
+                } => {
+                    assert_eq!(
+                        (Some(payout_connector_spending_txid), payout_blocker),
+                        (
+                            initial.payout_connector_spent_txid(),
+                            initial.payout_blocker()
+                        ),
+                        "the abort must keep the connector spend recorded by {initial}"
+                    );
+                    Outcome::AbortedBoth
+                }
                 GraphState::Aborted {
                     reason: AbortReason::PayoutConnectorSpent { .. },
                     ..
@@ -251,11 +268,10 @@ fn process_stake_spent_dispatch_table_is_exhaustive() {
         // non-matching spend.
         if let Some(expected) = classification.with_connector_pre_set.clone() {
             let connector_spending_txid = Txid::from_byte_array([0xcd; 32]);
-            let mut state = variant.clone();
-            assert!(
-                state.set_payout_connector_spent(connector_spending_txid, None),
-                "with_connector_pre_set is `Some` but state does not carry the field: \
-                 {variant}"
+            let state = with_payout_connector_spent(
+                variant.clone(),
+                connector_spending_txid,
+                Some(PayoutBlocker::Admin),
             );
             let observed_two_fact = outcome_of(&state, run(state.clone(), non_matching_tx.clone()));
             assert_eq!(

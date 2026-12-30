@@ -48,7 +48,7 @@ use crate::{
             mock_states::{
                 TEST_FULFILLMENT_TXID, TEST_GRAPH_SUMMARY, all_nackd_state, all_state_variants,
                 bridge_proof_posted_state, claimed_state, contested_state,
-                counter_proof_posted_state,
+                counter_proof_posted_state, with_payout_connector_spent,
             },
             test_bridge_proof_tx, test_counterproof_tx, test_deposit_outpoint, test_deposit_params,
             test_graph_sm_cfg, test_graph_sm_ctx,
@@ -209,12 +209,13 @@ fn expected_outcomes(state: &GraphState) -> StateClassification {
 
         // `BridgeProofTimedout` / `Acked`: the only remaining path is
         // slash (independent of the connector), so a connector spend is
-        // irrelevant and the STF rejects.
+        // irrelevant and the STF rejects. A spend recorded before entering
+        // the state is still recognized on replay.
         GraphState::BridgeProofTimedout { .. } | GraphState::Acked { .. } => StateClassification {
             fresh: Outcome::Rejected,
             with_stake_pre_set: None,
-            replay_same_txid: None,
-            replay_other_txid: None,
+            replay_same_txid: Some(Outcome::Duplicate),
+            replay_other_txid: Some(Outcome::Rejected),
         },
 
         // Terminal states: reject all events. `Aborted` with a connector
@@ -285,8 +286,8 @@ fn outcome_of(initial: &GraphState, result: GSMResult<(GraphState, GSMOutput)>) 
 /// For `Aborted::PayoutConnectorSpent` / `Aborted::Both`, the variant's
 /// recorded txid is the txid of the canonical empty-witness
 /// connector-spending tx (see `terminal_states` mock fixture). For
-/// two-fact states, we build a tx with a fixed witness and record its
-/// txid before returning.
+/// states that carry `payout_connector_spent`, we build a tx with a fixed
+/// witness and record its txid before returning.
 fn prepare_replay(variant: GraphState) -> (GraphState, Transaction) {
     if let GraphState::Aborted { reason, .. } = &variant {
         match reason {
@@ -312,14 +313,9 @@ fn prepare_replay(variant: GraphState) -> (GraphState, Transaction) {
         }
     }
 
-    // Two-fact state: build a deterministic tx, record its txid, return both.
+    // Build a deterministic tx, record its txid, return both.
     let tx = unique_connector_spending_tx(0xefef);
-    let txid = tx.compute_txid();
-    let mut state = variant;
-    assert!(
-        state.set_payout_connector_spent(txid, None),
-        "classifier requested replay but state does not carry payout_connector_spent: {state}"
-    );
+    let state = with_payout_connector_spent(variant, tx.compute_txid(), None);
     (state, tx)
 }
 
@@ -606,9 +602,17 @@ fn handles_classified_connector_spends_in_each_graph_state() {
                 // `AllNackd` aborts because its remaining payout path is blocked.
                 // Other accepting states retain the evidence and stay in the same phase.
                 if matches!(state, GraphState::AllNackd { .. }) {
-                    assert!(matches!(sm.state, GraphState::Aborted {
-                        reason: AbortReason::PayoutConnectorSpent { spending_txid }, ..
-                    } if spending_txid == txid));
+                    assert_eq!(
+                        sm.state,
+                        GraphState::Aborted {
+                            claim_txid: state.claim_txid(),
+                            reason: AbortReason::PayoutConnectorSpent {
+                                spending_txid: txid
+                            },
+                            payout_blocker: Some(expected),
+                        },
+                        "{state} must abort with the spend and its payout blocker"
+                    );
                 } else {
                     let mut expected_state = state.clone();
                     assert!(
@@ -876,6 +880,35 @@ fn payout_blocker_survives_active_challenge_transitions() {
             sm.state.payout_blocker(),
             expected,
             "the payout blocker must survive the transition"
+        );
+    }
+}
+
+#[test]
+fn abort_after_stake_spend_records_the_payout_blocker() {
+    let stake_spending_txid = Txid::from_byte_array([0xab; 32]);
+    for (tx, expected) in block_payout_txs()
+        .into_iter()
+        .zip([PayoutBlocker::Admin, PayoutBlocker::Unstaking])
+    {
+        let mut state = contested_state();
+        assert!(
+            state.set_stake_spent(stake_spending_txid),
+            "Contested must carry stake_spent"
+        );
+        let payout_connector_spending_txid = tx.compute_txid();
+        let (state, _) = run(state, tx).expect("the connector spend is accepted");
+        assert_eq!(
+            state,
+            GraphState::Aborted {
+                claim_txid: Some(TEST_GRAPH_SUMMARY.claim),
+                reason: AbortReason::Both {
+                    payout_connector_spending_txid,
+                    stake_spending_txid,
+                },
+                payout_blocker: Some(expected),
+            },
+            "the abort must record both spends and the payout blocker"
         );
     }
 }

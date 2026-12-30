@@ -1507,6 +1507,7 @@ mod tests {
                 2 => GraphState::Aborted {
                     claim_txid: Some(txid),
                     reason: AbortReason::PayoutConnectorSpent { spending_txid: txid },
+                    payout_blocker: Some(PayoutBlocker::Admin),
                 },
                 3 => GraphState::AllNackd {
                     last_block_height: block_height,
@@ -1514,6 +1515,7 @@ mod tests {
                     signatures: Default::default(),
                     claim_txid: txid,
                     contest_txid: generate_txid(),
+                    final_nack_txid: generate_txid(),
                     fulfillment_txid: Some(generate_txid()),
                     contest_block_height: block_height,
                     expected_payout_txid: generate_txid(),
@@ -1527,7 +1529,9 @@ mod tests {
                     expected_slash_txid: generate_txid(),
                     claim_txid: txid,
                     contest_txid: generate_txid(),
+                    counterproof_ack_txid: generate_txid(),
                     fulfillment_txid: Some(generate_txid()),
+                    payout_connector_spent: Some(generate_txid()),
                     payout_blocker: Some(PayoutBlocker::AdminAndUnstaking),
                 },
             };

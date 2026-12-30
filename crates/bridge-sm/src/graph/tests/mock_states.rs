@@ -28,7 +28,7 @@ use super::{
 use crate::graph::{
     config::GraphSMCfg,
     machine::generate_game_graph,
-    state::{AbortReason, CounterproofData, GraphState, PayoutKind},
+    state::{AbortReason, CounterproofData, GraphState, PayoutBlocker, PayoutKind},
     watchtower::watchtower_slot_for_operator,
 };
 
@@ -36,6 +36,8 @@ pub(super) static TEST_GRAPH_SUMMARY: LazyLock<GameGraphSummary> =
     LazyLock::new(test_graph_summary);
 
 pub(super) static TEST_FULFILLMENT_TXID: LazyLock<bitcoin::Txid> = LazyLock::new(generate_txid);
+
+pub(super) static TEST_FINAL_NACK_TXID: LazyLock<bitcoin::Txid> = LazyLock::new(generate_txid);
 
 pub(super) static TEST_BRIDGE_PROOF_TX: LazyLock<bitcoin::Transaction> =
     LazyLock::new(|| generate_tx(1, 1));
@@ -248,6 +250,7 @@ pub(super) fn bridge_proof_timedout_state_with(
         contest_block_height: LATER_BLOCK_HEIGHT,
         expected_slash_txid: TEST_GRAPH_SUMMARY.slash,
         claim_txid: TEST_GRAPH_SUMMARY.claim,
+        payout_connector_spent: None,
         payout_blocker: None,
     }
 }
@@ -433,6 +436,7 @@ pub(super) fn all_nackd_state() -> GraphState {
         signatures: Default::default(),
         claim_txid: graph_summary.claim,
         contest_txid: graph_summary.contest,
+        final_nack_txid: *TEST_FINAL_NACK_TXID,
         fulfillment_txid: Some(*TEST_FULFILLMENT_TXID),
         contest_block_height: LATER_BLOCK_HEIGHT,
         expected_payout_txid: graph_summary.contested_payout,
@@ -453,6 +457,7 @@ pub(super) fn all_nackd_state_with(
         signatures,
         claim_txid: graph_summary.claim,
         contest_txid: graph_summary.contest,
+        final_nack_txid: *TEST_FINAL_NACK_TXID,
         fulfillment_txid: Some(*TEST_FULFILLMENT_TXID),
         contest_block_height,
         expected_payout_txid: graph_summary.contested_payout,
@@ -471,7 +476,9 @@ pub(super) fn acked_state() -> GraphState {
         expected_slash_txid: graph_summary.slash,
         claim_txid: graph_summary.claim,
         contest_txid: graph_summary.contest,
+        counterproof_ack_txid: graph_summary.counterproofs[0].counterproof_ack,
         fulfillment_txid: Some(*TEST_FULFILLMENT_TXID),
+        payout_connector_spent: None,
         payout_blocker: None,
     }
 }
@@ -539,8 +546,40 @@ pub(super) fn terminal_states() -> Vec<GraphState> {
                 )
                 .compute_txid(),
             },
+            payout_blocker: None,
         },
     ]
+}
+
+/// Records a payout connector spend on `state` as if it was observed before `state` was entered.
+///
+/// Unlike [`GraphState::set_payout_connector_spent`], covers the states that only inherit the
+/// record. Panics if `state` does not carry it.
+pub(super) fn with_payout_connector_spent(
+    mut state: GraphState,
+    txid: Txid,
+    blocker: Option<PayoutBlocker>,
+) -> GraphState {
+    if let GraphState::BridgeProofTimedout {
+        payout_connector_spent,
+        payout_blocker,
+        ..
+    }
+    | GraphState::Acked {
+        payout_connector_spent,
+        payout_blocker,
+        ..
+    } = &mut state
+    {
+        *payout_connector_spent = Some(txid);
+        *payout_blocker = blocker;
+    } else {
+        assert!(
+            state.set_payout_connector_spent(txid, blocker),
+            "{state} must carry payout_connector_spent"
+        );
+    }
+    state
 }
 
 /// States that may observe a claim tx.

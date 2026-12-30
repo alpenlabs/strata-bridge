@@ -14,7 +14,11 @@ use crate::graph::{
 fn arb_terminal_state() -> impl Strategy<Value = GraphState> {
     let summary = TEST_GRAPH_SUMMARY.clone();
     let spending_txid = generate_txid();
-    let aborted = move |claim_txid, reason| GraphState::Aborted { claim_txid, reason };
+    let aborted = move |claim_txid, reason| GraphState::Aborted {
+        claim_txid,
+        reason,
+        payout_blocker: None,
+    };
 
     prop_oneof![
         Just(GraphState::Withdrawn {

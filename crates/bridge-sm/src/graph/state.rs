@@ -427,6 +427,11 @@ pub enum GraphState {
         /// The txid of the claim transaction.
         claim_txid: Txid,
 
+        /// Set when the payout connector was consumed by something other than the legitimate
+        /// payout before this state was entered.
+        // NOTE: (@Rajil1213) this field is required purely for monitoring/introspection purposes.
+        payout_connector_spent: Option<Txid>,
+
         /// What blocked the payout in the recorded payout connector spend, if classified.
         // NOTE: (@krsnapaudel) this field is required purely for monitoring/introspection
         // purposes.
@@ -499,6 +504,10 @@ pub enum GraphState {
         // purposes.
         contest_txid: Txid,
 
+        /// The txid of the counterproof NACK transaction that was confirmed last.
+        // NOTE: (@Rajil1213) this field is required purely for monitoring/introspection purposes.
+        final_nack_txid: Txid,
+
         /// The txid of the fulfillment transaction (None in faulty claim cases).
         // NOTE: (@Rajil1213) this field is required purely for monitoring/introspection purposes.
         fulfillment_txid: Option<Txid>,
@@ -537,9 +546,18 @@ pub enum GraphState {
         // purposes.
         contest_txid: Txid,
 
+        /// The txid of the counterproof ACK transaction.
+        // NOTE: (@Rajil1213) this field is required purely for monitoring/introspection purposes.
+        counterproof_ack_txid: Txid,
+
         /// The txid of the fulfillment transaction (None in faulty claim cases).
         // NOTE: (@Rajil1213) this field is required purely for monitoring/introspection purposes.
         fulfillment_txid: Option<Txid>,
+
+        /// Set when the payout connector was consumed by something other than the legitimate
+        /// payout before this state was entered.
+        // NOTE: (@Rajil1213) this field is required purely for monitoring/introspection purposes.
+        payout_connector_spent: Option<Txid>,
 
         /// What blocked the payout in the recorded payout connector spend, if classified.
         // NOTE: (@krsnapaudel) this field is required purely for monitoring/introspection
@@ -584,6 +602,11 @@ pub enum GraphState {
         /// Why the graph was aborted, including the txid(s) of the
         /// triggering on-chain spend(s).
         reason: AbortReason,
+
+        /// What blocked the payout in the payout connector spend that `reason` records, if
+        /// classified.
+        // NOTE: (@Rajil1213) this field is required purely for monitoring/introspection purposes.
+        payout_blocker: Option<PayoutBlocker>,
     },
 }
 
@@ -721,7 +744,15 @@ impl GraphState {
                 payout_connector_spent,
                 ..
             }
+            | GraphState::BridgeProofTimedout {
+                payout_connector_spent,
+                ..
+            }
             | GraphState::CounterProofPosted {
+                payout_connector_spent,
+                ..
+            }
+            | GraphState::Acked {
                 payout_connector_spent,
                 ..
             } => *payout_connector_spent,
@@ -763,7 +794,8 @@ impl GraphState {
             | Self::BridgeProofPosted { payout_blocker, .. }
             | Self::BridgeProofTimedout { payout_blocker, .. }
             | Self::CounterProofPosted { payout_blocker, .. }
-            | Self::Acked { payout_blocker, .. } => *payout_blocker,
+            | Self::Acked { payout_blocker, .. }
+            | Self::Aborted { payout_blocker, .. } => *payout_blocker,
             _ => None,
         }
     }
@@ -813,7 +845,7 @@ impl GraphState {
     }
 
     /// Records `payout_connector_spent` and what, if anything, in that spend blocked the payout.
-    /// Returns `false` if the current state does not carry the field.
+    /// Returns `false` if the current state does not record new spends.
     pub const fn set_payout_connector_spent(
         &mut self,
         txid: Txid,

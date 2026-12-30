@@ -224,7 +224,7 @@ impl GraphSM {
                 contest_block_height,
                 last_bridge_proof_attempt_height: _,
                 stake_spent,
-                payout_connector_spent: _,
+                payout_connector_spent,
                 payout_blocker: _,
             } => {
                 if event.bridge_proof_timeout_txid != graph_summary.bridge_proof_timeout {
@@ -242,6 +242,7 @@ impl GraphSM {
                     self.state = GraphState::Aborted {
                         claim_txid: Some(graph_summary.claim),
                         reason: AbortReason::StakeSpent { spending_txid },
+                        payout_blocker: None,
                     };
                     return Ok(GSMOutput::default());
                 }
@@ -257,6 +258,7 @@ impl GraphSM {
                     contest_block_height,
                     expected_slash_txid,
                     claim_txid,
+                    payout_connector_spent,
                     payout_blocker: self.state.payout_blocker(),
                 };
 
@@ -270,6 +272,7 @@ impl GraphSM {
                 contest_block_height,
                 refuted_bridge_proof_txid,
                 stake_spent,
+                payout_connector_spent,
                 ..
             } if refuted_bridge_proof_txid.is_none() => {
                 if event.bridge_proof_timeout_txid != graph_summary.bridge_proof_timeout {
@@ -284,6 +287,7 @@ impl GraphSM {
                     self.state = GraphState::Aborted {
                         claim_txid: Some(graph_summary.claim),
                         reason: AbortReason::StakeSpent { spending_txid },
+                        payout_blocker: None,
                     };
                     return Ok(GSMOutput::default());
                 }
@@ -299,6 +303,7 @@ impl GraphSM {
                     contest_block_height,
                     expected_slash_txid,
                     claim_txid,
+                    payout_connector_spent,
                     payout_blocker: self.state.payout_blocker(),
                 };
 
@@ -366,7 +371,8 @@ impl GraphSM {
                 if counterproof_nacks.contains_key(&event.counterprover_idx) {
                     return Err(GSMError::duplicate(self.state.clone(), event.into()));
                 }
-                counterproof_nacks.insert(event.counterprover_idx, event.tx.compute_txid());
+                let nack_txid = event.tx.compute_txid();
+                counterproof_nacks.insert(event.counterprover_idx, nack_txid);
 
                 // Transition to AllNackd once every possible counterproof has been nack'd
                 // (all watchtower slots), otherwise stay in CounterProofPosted.
@@ -380,6 +386,7 @@ impl GraphSM {
                         self.state = GraphState::Aborted {
                             claim_txid: Some(graph_summary.claim),
                             reason: AbortReason::PayoutConnectorSpent { spending_txid },
+                            payout_blocker: self.state.payout_blocker(),
                         };
                         return Ok(GSMOutput::new());
                     }
@@ -390,6 +397,7 @@ impl GraphSM {
                         signatures,
                         claim_txid: graph_summary.claim,
                         contest_txid: graph_summary.contest,
+                        final_nack_txid: nack_txid,
                         fulfillment_txid,
                         contest_block_height,
                         expected_payout_txid: graph_summary.contested_payout,
@@ -437,6 +445,7 @@ impl GraphSM {
                 fulfillment_txid,
                 contest_block_height,
                 stake_spent,
+                payout_connector_spent,
                 ..
             } => {
                 let graph_owner_idx = self.context().operator_idx();
@@ -487,6 +496,7 @@ impl GraphSM {
                     self.state = GraphState::Aborted {
                         claim_txid: Some(graph_summary.claim),
                         reason: AbortReason::StakeSpent { spending_txid },
+                        payout_blocker: None,
                     };
                     return Ok(GSMOutput::new());
                 }
@@ -499,7 +509,9 @@ impl GraphSM {
                     expected_slash_txid: graph_summary.slash,
                     claim_txid: graph_summary.claim,
                     contest_txid: graph_summary.contest,
+                    counterproof_ack_txid: event.counterproof_ack_txid,
                     fulfillment_txid,
+                    payout_connector_spent,
                     payout_blocker: self.state.payout_blocker(),
                 };
 
@@ -577,6 +589,20 @@ impl GraphSM {
 
         // Stake spent by a transaction other than this graph's slash.
 
+        // Post-`Claimed` state with the connector already gone: can't get
+        // payout and can't get slashed now, only thing to do is abort.
+        if let Some(payout_connector_spending_txid) = self.state.payout_connector_spent_txid() {
+            self.state = GraphState::Aborted {
+                claim_txid: self.state.claim_txid(),
+                reason: AbortReason::Both {
+                    stake_spending_txid: spend_txid,
+                    payout_connector_spending_txid,
+                },
+                payout_blocker: self.state.payout_blocker(),
+            };
+            return Ok(GSMOutput::new());
+        }
+
         // The only possible path from here was slash, so if the stake has
         // already been spent, abort.
         if matches!(
@@ -588,20 +614,7 @@ impl GraphSM {
                 reason: AbortReason::StakeSpent {
                     spending_txid: spend_txid,
                 },
-            };
-            return Ok(GSMOutput::new());
-        }
-
-        // Post-`Claimed` two-fact state with the connector already gone:
-        // can't get payout and can't get slashed now, only thing to do is
-        // abort.
-        if let Some(payout_connector_spending_txid) = self.state.payout_connector_spent_txid() {
-            self.state = GraphState::Aborted {
-                claim_txid: self.state.claim_txid(),
-                reason: AbortReason::Both {
-                    stake_spending_txid: spend_txid,
-                    payout_connector_spending_txid,
-                },
+                payout_blocker: None,
             };
             return Ok(GSMOutput::new());
         }

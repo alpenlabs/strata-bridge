@@ -215,6 +215,9 @@ impl GraphSM {
             ));
         }
 
+        let blocker =
+            claim_txid.and_then(|claim_txid| classify_payout_blocker(claim_txid, &event.tx));
+
         // Two-fact post-`Claimed` state with the stake already gone:
         // can't get payout and can't get slashed now, only thing to do is
         // abort.
@@ -225,6 +228,7 @@ impl GraphSM {
                     stake_spending_txid,
                     payout_connector_spending_txid: spending_txid,
                 },
+                payout_blocker: blocker,
             };
             return Ok(GSMOutput::new());
         }
@@ -232,8 +236,6 @@ impl GraphSM {
         // Two-fact post-`Claimed` state with neither field set yet: record
         // the connector spend and stay. The GSM will react to a subsequent
         // stake spend.
-        let blocker =
-            claim_txid.and_then(|claim_txid| classify_payout_blocker(claim_txid, &event.tx));
         if self
             .state
             .set_payout_connector_spent(spending_txid, blocker)
@@ -241,7 +243,7 @@ impl GraphSM {
             return Ok(GSMOutput::new());
         }
 
-        // States without a `payout_connector_spent` field:
+        // States that do not record new connector spends:
         // - `AllNackd`: the only remaining payout path uses the connector, so a connector spend
         //   here makes payout impossible — abort directly.
         // - `BridgeProofTimedout` / `Acked`: the only remaining path is slash (independent of the
@@ -254,6 +256,7 @@ impl GraphSM {
                 self.state = GraphState::Aborted {
                     claim_txid: self.state.claim_txid(),
                     reason: AbortReason::PayoutConnectorSpent { spending_txid },
+                    payout_blocker: blocker,
                 };
                 Ok(GSMOutput::new())
             }

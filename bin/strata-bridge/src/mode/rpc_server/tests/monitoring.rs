@@ -1065,6 +1065,7 @@ fn reimbursement_status_reports_each_graph_state() {
                 contest_block_height: contest_height,
                 expected_slash_txid: graph_summary.slash,
                 claim_txid,
+                payout_connector_spent: None,
                 payout_blocker: None,
             },
             RpcReimbursementStatus::InProgress {
@@ -1115,6 +1116,7 @@ fn reimbursement_status_reports_each_graph_state() {
                 signatures: signatures.clone(),
                 claim_txid,
                 contest_txid: graph_summary.contest,
+                final_nack_txid: generate_txid(),
                 fulfillment_txid: Some(fulfillment_txid),
                 contest_block_height: contest_height,
                 expected_payout_txid: graph_summary.contested_payout,
@@ -1137,7 +1139,9 @@ fn reimbursement_status_reports_each_graph_state() {
                 expected_slash_txid: graph_summary.slash,
                 claim_txid,
                 contest_txid: graph_summary.contest,
+                counterproof_ack_txid: graph_summary.counterproofs[0].counterproof_ack,
                 fulfillment_txid: Some(fulfillment_txid),
+                payout_connector_spent: None,
                 payout_blocker: None,
             },
             RpcReimbursementStatus::InProgress {
@@ -1193,6 +1197,7 @@ fn reimbursement_status_reports_each_graph_state() {
                 reason: AbortReason::PayoutConnectorSpent {
                     spending_txid: generate_txid(),
                 },
+                payout_blocker: None,
             },
             RpcReimbursementStatus::Aborted { claim_txid },
         ),
@@ -1203,6 +1208,7 @@ fn reimbursement_status_reports_each_graph_state() {
                 reason: AbortReason::DepositRequestTakenBack {
                     spending_txid: generate_txid(),
                 },
+                payout_blocker: None,
             },
             RpcReimbursementStatus::NotStarted,
         ),

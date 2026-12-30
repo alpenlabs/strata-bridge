@@ -98,6 +98,7 @@ impl GraphSM {
                     reason: AbortReason::DepositRequestTakenBack {
                         spending_txid: takeback_txid,
                     },
+                    payout_blocker: None,
                 };
                 Ok(GSMOutput::new())
             }
