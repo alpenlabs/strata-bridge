@@ -30,7 +30,7 @@ use strata_bridge_exec::{
     fees::{FeeQuoteMemo, FeeTargetPolicy},
     output_handles::OutputHandles,
     retry::ProofRetryConfig,
-    sidecar_hook::{FulfillmentRequests, ParticipationRequests},
+    sidecar_hook::{FulfillmentRequests, ParticipationRequests, SidecarHook},
 };
 use strata_bridge_orchestrator::{
     duty_dispatcher::DutyDispatcher, events_mux::EventsMux, persister::Persister,
@@ -39,6 +39,7 @@ use strata_bridge_orchestrator::{
 use strata_bridge_p2p_service::MessageHandler;
 use strata_bridge_primitives::{operator_table::OperatorTable, types::BitcoinBlockHeight};
 use strata_bridge_proof::BridgeProofHost;
+use strata_bridge_screening_client::ScreeningSidecarConfig;
 use strata_bridge_sm::{
     self, deposit::config::DepositSMCfg, graph::config::GraphSMCfg, stake::config::StakeSMCfg,
 };
@@ -75,6 +76,7 @@ pub(crate) async fn init_orchestrator<M>(
     params: &Params,
     config: &Config,
     fee_limits: FeeLimits,
+    sidecar_hook: Option<Arc<dyn SidecarHook>>,
     operator_table: OperatorTable,
     s2_client: &SecretServiceClient,
     mosaic_client: Arc<M>,
@@ -267,7 +269,7 @@ where
         mosaic_client,
         bridge_proof_host,
         counterproof_host,
-        sidecar_hook: None,
+        sidecar_hook,
         participation_requests,
         fulfillment_requests,
         operator_musig2_pubkey,
@@ -437,7 +439,10 @@ pub(in crate::mode) fn build_sm_config(config: &Config, params: &Params) -> SMCo
         stake: Arc::new(stake_config),
         max_active_deposits: config.max_active_deposits,
         deposit_index_offset: params.protocol.deposit_index_offset,
-        sidecar_hook_enabled: false,
+        sidecar_hook_enabled: matches!(
+            config.screening_sidecar,
+            ScreeningSidecarConfig::Enabled { .. }
+        ),
     }
 }
 
@@ -493,6 +498,19 @@ mod tests {
                 },
             }
         );
+    }
+
+    /// Deposits wait for a decision exactly when the node has a sidecar to ask.
+    #[test]
+    fn sm_config_enables_the_sidecar_hook_with_the_screening_sidecar_section() {
+        let mut config = test_config();
+        assert!(!build_sm_config(&config, &test_params()).sidecar_hook_enabled);
+        config.screening_sidecar = ScreeningSidecarConfig::Enabled {
+            endpoint: "http://127.0.0.1:8099".into(),
+            token_env: None,
+            request_timeout: Duration::from_secs(5),
+        };
+        assert!(build_sm_config(&config, &test_params()).sidecar_hook_enabled);
     }
 
     #[test]

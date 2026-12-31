@@ -1,7 +1,7 @@
 //! The sidecar hook: the bridge's question before this node's own actions.
 //!
-//! The hook is optional: the operator turns it on with a `[sidecar]` section, and without it the
-//! node acts as before. It asks before:
+//! The hook is optional: the operator turns it on with a `[screening_sidecar]` section, and
+//! without it the node takes both actions unasked. It asks before:
 //!
 //! - **Taking part in a deposit.** The deposit state machine emits a duty for a deposit waiting in
 //!   `Registered`. The executor of that duty awaits [`SidecarHook::deposit_participation`] and

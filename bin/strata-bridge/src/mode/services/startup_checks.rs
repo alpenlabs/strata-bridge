@@ -1,8 +1,8 @@
 //! Startup consistency checks.
 //!
-//! The checks over local config ([`verify_timelock_ordering`], [`check_fee_config`]) always run.
-//! The other checks do not run in dev mode.
-use std::fmt::Debug;
+//! The checks over local config ([`verify_timelock_ordering`], [`check_fee_config`],
+//! [`check_screening_sidecar`]) always run. The other checks do not run in dev mode.
+use std::{fmt::Debug, sync::Arc};
 
 use algebra::retry::{Strategy, retry_with};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -22,9 +22,10 @@ use strata_asm_rpc::traits::AsmControlApiClient;
 use strata_bridge_asm_events::config::AsmRpcConfig;
 use strata_bridge_common::params::Params;
 use strata_bridge_counterproof::BridgeCounterproofHost;
-use strata_bridge_exec::fees::FeeSourceConfig;
+use strata_bridge_exec::{fees::FeeSourceConfig, sidecar_hook::SidecarHook};
 use strata_bridge_primitives::types::OperatorIdx;
 use strata_bridge_proof::BridgeProofHost;
+use strata_bridge_screening_client::ScreeningClient;
 use strata_predicate::PredicateKey;
 use tokio::time;
 use tracing::warn;
@@ -234,6 +235,18 @@ pub(in crate::mode) fn verify_timelock_ordering(params: &Params, config: &Config
         .protocol
         .validate_timelock_ordering()
         .context("unsafe params timelocks")
+}
+
+/// Checks the `[screening_sidecar]` config and returns the hook that asks the sidecar, or `None`
+/// when it is disabled. Does not contact the sidecar.
+pub(in crate::mode) fn check_screening_sidecar(
+    params: &Params,
+    config: &Config,
+) -> Result<Option<Arc<dyn SidecarHook>>> {
+    let client =
+        ScreeningClient::from_config(&config.screening_sidecar, params.network, config.dev)
+            .context("invalid screening_sidecar config")?;
+    Ok(client.map(|client| Arc::new(client) as Arc<dyn SidecarHook>))
 }
 
 /// The fee limits of this node, checked against each other.
@@ -474,6 +487,7 @@ mod tests {
     use strata_asm_params::{BridgeInitConfig, SubprotocolInstance};
     use strata_bridge_common::params::TimelockOrderingError;
     use strata_bridge_primitives::operator_set_schedule::{OperatorSetSchedule, ScheduledOperator};
+    use strata_bridge_screening_client::ScreeningSidecarConfig;
     use strata_bridge_test_utils::arbitrary_generator::ArbitraryGenerator;
     use strata_l1_txfmt::MagicBytes;
 
@@ -641,6 +655,22 @@ mod tests {
         let mut config = test_config();
         config.fee_source = FeeSourceConfig::Fixed { fee_rate: u64::MAX };
         assert!(check_fee_config(&config).is_err());
+    }
+
+    #[test]
+    fn an_invalid_screening_sidecar_config_is_rejected() {
+        let mut config = test_config();
+        assert!(
+            check_screening_sidecar(&test_params(), &config)
+                .unwrap()
+                .is_none()
+        );
+        config.screening_sidecar = ScreeningSidecarConfig::Enabled {
+            endpoint: "not a url".into(),
+            token_env: None,
+            request_timeout: time::Duration::from_secs(5),
+        };
+        assert!(check_screening_sidecar(&test_params(), &config).is_err());
     }
 
     #[test]
