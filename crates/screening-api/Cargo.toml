@@ -6,6 +6,10 @@ edition = "2024"
 [lints]
 workspace = true
 
+[features]
+default = []
+client = ["jsonrpsee/client-core"]
+
 [dependencies]
 strata-bridge-primitives.workspace = true
 
@@ -13,6 +17,7 @@ bitcoin.workspace = true
 bitcoin-bosd.workspace = true
 blake3.workspace = true
 hex.workspace = true
+jsonrpsee = { workspace = true, features = ["macros", "server-core"] }
 serde.workspace = true
 serde_json.workspace = true
 serde_with.workspace = true

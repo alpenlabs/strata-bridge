@@ -95,6 +95,9 @@ Each of these crates connects the node to one external process.
 - [`crates/mosaic-client-api`](../crates/mosaic-client-api) (`strata-mosaic-client-api`) and
   [`crates/mosaic-client`](../crates/mosaic-client) (`strata-mosaic-client`): the trait that
   the node codes against, and its JSON-RPC implementation. See [mosaic.md](mosaic.md).
+- [`crates/screening-api`](../crates/screening-api) (`strata-bridge-screening-api`): the types and
+  the wire format that the node shares with a screening service. See
+  [screening-api.md](screening-api.md).
 - [`crates/db`](../crates/db) (`strata-bridge-db`): the FoundationDB layout, the row encodings
   and the client. See [storage.md](storage.md).
 
