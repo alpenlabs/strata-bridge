@@ -535,7 +535,7 @@ mod tests {
 
 #[cfg(test)]
 mod covenant_storage_tests {
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     use btc_tracker::event::{BlockEvent, BlockStatus};
     use strata_bridge_db::fdb::cfg::Config;
@@ -643,9 +643,7 @@ mod covenant_storage_tests {
             amount: *amount,
         };
         let (requests, mut answers) = ParticipationRequests::new();
-        requests
-            .ask(None, *deposit_idx, &request, Duration::ZERO)
-            .await;
+        requests.ask(None, *deposit_idx, &request).await;
         let answer = answers.try_recv().expect("no hook answers at once");
         apply_offchain_event(registry, &UnifiedEvent::ParticipationDecided(answer))
     }

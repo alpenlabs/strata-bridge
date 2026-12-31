@@ -42,7 +42,6 @@ use crate::{
     fees::funding_fee_rate,
     mosaic_setup::ensure_evaluator_setups,
     output_handles::OutputHandles,
-    sidecar_hook,
 };
 
 /// Executes the given deposit duty.
@@ -387,7 +386,6 @@ async fn request_participation(
             output_handles.sidecar_hook.as_deref(),
             deposit_idx,
             &request,
-            sidecar_hook::ANSWER_WAIT,
         )
         .await;
     Ok(())
@@ -571,11 +569,7 @@ async fn request_fulfillment_decision(
     };
     output_handles
         .fulfillment_requests
-        .ask(
-            output_handles.sidecar_hook.as_deref(),
-            &request,
-            sidecar_hook::ANSWER_WAIT,
-        )
+        .ask(output_handles.sidecar_hook.as_deref(), &request)
         .await;
     Ok(())
 }
