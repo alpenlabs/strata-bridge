@@ -8,7 +8,7 @@ use bitcoin::Transaction;
 use bitcoin_bosd::Descriptor;
 use musig2::{PartialSignature, PubNonce};
 use strata_bridge_p2p_types::NagRequestPayload;
-use strata_bridge_primitives::types::{BitcoinBlockHeight, OperatorIdx};
+use strata_bridge_primitives::types::{BitcoinBlockHeight, DepositIdx, OperatorIdx};
 
 use crate::signals::GraphToDeposit;
 
@@ -166,6 +166,44 @@ pub struct ParticipationDecidedEvent {
     pub participate: bool,
 }
 
+/// A decision on paying the withdrawal of a deposit in `Assigned`.
+///
+/// It names only the deposit and the operator. The recipient never changes once it is set, and the
+/// deadline comes from the assignment itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FulfillmentDecidedEvent {
+    /// The operator may pay the withdrawal.
+    Approved {
+        /// The deposit whose withdrawal the decision is about.
+        deposit_idx: DepositIdx,
+        /// The operator that was assigned the withdrawal.
+        assignee: OperatorIdx,
+    },
+    /// The operator must not pay the withdrawal now.
+    Declined {
+        /// The deposit whose withdrawal the decision is about.
+        deposit_idx: DepositIdx,
+        /// The operator that was assigned the withdrawal.
+        assignee: OperatorIdx,
+    },
+}
+
+impl FulfillmentDecidedEvent {
+    /// The deposit whose withdrawal the decision is about.
+    pub const fn deposit_idx(&self) -> DepositIdx {
+        match self {
+            Self::Approved { deposit_idx, .. } | Self::Declined { deposit_idx, .. } => *deposit_idx,
+        }
+    }
+
+    /// The operator that was assigned the withdrawal.
+    pub const fn assignee(&self) -> OperatorIdx {
+        match self {
+            Self::Approved { assignee, .. } | Self::Declined { assignee, .. } => *assignee,
+        }
+    }
+}
+
 /// The external events that affect the Deposit State Machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DepositEvent {
@@ -220,6 +258,8 @@ pub enum DepositEvent {
     NagReceived(NagReceivedEvent),
     /// This node's participation decision on a deposit in `Registered`.
     ParticipationDecided(ParticipationDecidedEvent),
+    /// The decision on paying the withdrawal assigned to this node.
+    FulfillmentDecided(FulfillmentDecidedEvent),
 }
 
 impl std::fmt::Display for DepositEvent {
@@ -245,6 +285,7 @@ impl std::fmt::Display for DepositEvent {
             DepositEvent::NagTick(event) => write!(f, "{}", event),
             DepositEvent::NagReceived(event) => write!(f, "{}", event),
             DepositEvent::ParticipationDecided(event) => write!(f, "{}", event),
+            DepositEvent::FulfillmentDecided(event) => write!(f, "{}", event),
         }
     }
 }
@@ -367,6 +408,21 @@ impl std::fmt::Display for ParticipationDecidedEvent {
     }
 }
 
+impl std::fmt::Display for FulfillmentDecidedEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let decision = match self {
+            Self::Approved { .. } => "approved",
+            Self::Declined { .. } => "declined",
+        };
+        write!(
+            f,
+            "FulfillmentDecided: {decision} for deposit: {}, assignee: {}",
+            self.deposit_idx(),
+            self.assignee()
+        )
+    }
+}
+
 impl std::fmt::Display for NagTickEvent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "NagTick")
@@ -418,3 +474,4 @@ impl_into_deposit_event!(RetryTickEvent, RetryTick);
 impl_into_deposit_event!(NagTickEvent, NagTick);
 impl_into_deposit_event!(NagReceivedEvent, NagReceived);
 impl_into_deposit_event!(ParticipationDecidedEvent, ParticipationDecided);
+impl_into_deposit_event!(FulfillmentDecidedEvent, FulfillmentDecided);
