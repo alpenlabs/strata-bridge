@@ -5,6 +5,7 @@ use musig2::{AggNonce, verify_partial};
 use strata_bridge_connectors::n_of_n::NOfNConnector;
 use strata_bridge_primitives::{key_agg::create_agg_ctx, scripts::taproot::TaprootTweak};
 use strata_bridge_tx_graph::transactions::prelude::{CooperativePayoutData, CooperativePayoutTx};
+use tracing::{info, warn};
 
 use crate::{
     deposit::{
@@ -12,8 +13,9 @@ use crate::{
         duties::DepositDuty,
         errors::{DSMError, DSMResult},
         events::{
-            FulfillmentConfirmedEvent, PayoutConfirmedEvent, PayoutDescriptorReceivedEvent,
-            PayoutNonceReceivedEvent, PayoutPartialReceivedEvent, WithdrawalAssignedEvent,
+            FulfillmentConfirmedEvent, FulfillmentDecidedEvent, PayoutConfirmedEvent,
+            PayoutDescriptorReceivedEvent, PayoutNonceReceivedEvent, PayoutPartialReceivedEvent,
+            WithdrawalAssignedEvent,
         },
         machine::{DSMOutput, DepositSM, has_all_payout_partials},
         state::DepositState,
@@ -136,6 +138,88 @@ impl DepositSM {
         } else {
             Ok(DSMOutput::new())
         }
+    }
+
+    /// Processes the decision on paying the withdrawal assigned to this node.
+    ///
+    /// If the deposit is still [`DepositState::Assigned`] to this node, an approval emits a
+    /// [`DepositDuty::FulfillWithdrawalRequest`] duty for the current assignment, and a decline
+    /// emits nothing. Neither is recorded, so the state does not change and a later decision is
+    /// processed in the same way.
+    ///
+    /// A decision for another assignee is stale and is rejected, and so is one for a deposit with
+    /// no withdrawal to pay. One that arrives after the payment is a duplicate.
+    pub(crate) fn process_fulfillment_decision(
+        &self,
+        cfg: Arc<DepositSMCfg>,
+        decision: FulfillmentDecidedEvent,
+    ) -> DSMResult<DSMOutput> {
+        let (assignee, deadline, recipient_desc) = match self.state() {
+            DepositState::Assigned {
+                assignee,
+                deadline,
+                recipient_desc,
+                ..
+            } => (*assignee, *deadline, recipient_desc),
+
+            // The withdrawal is already paid, so the decision is late or repeated.
+            DepositState::Fulfilled { .. }
+            | DepositState::PayoutDescriptorReceived { .. }
+            | DepositState::PayoutNoncesCollected { .. }
+            | DepositState::CooperativePathFailed { .. }
+            | DepositState::Spent { .. } => {
+                return Err(DSMError::duplicate(self.state().clone(), decision.into()));
+            }
+
+            // Exhaustive so that a new state must be classified. No withdrawal can be paid here:
+            // none is assigned, or the deposit is being swept.
+            DepositState::Registered { .. }
+            | DepositState::Accepted { .. }
+            | DepositState::GraphGenerated { .. }
+            | DepositState::DepositNoncesCollected { .. }
+            | DepositState::DepositPartialsCollected { .. }
+            | DepositState::Deposited { .. }
+            | DepositState::SweepNoncesPending { .. }
+            | DepositState::SweepNoncesCollected { .. }
+            | DepositState::Aborted
+            | DepositState::Skipped(_) => {
+                return Err(DSMError::rejected(
+                    self.state().clone(),
+                    decision.into(),
+                    "no withdrawal to pay in this state",
+                ));
+            }
+        };
+
+        let deposit_idx = self.context().deposit_idx();
+        let is_current = decision.deposit_idx() == deposit_idx && decision.assignee() == assignee;
+        if !is_current || self.context().operator_table().pov_idx() != assignee {
+            return Err(DSMError::rejected(
+                self.state().clone(),
+                decision.into(),
+                "the decision is not for a withdrawal assigned to this node",
+            ));
+        }
+
+        let duties = match decision {
+            FulfillmentDecidedEvent::Approved { .. } => {
+                info!(%deposit_idx, %deadline, "withdrawal fulfillment approved");
+                vec![DepositDuty::FulfillWithdrawalRequest {
+                    deposit_idx,
+                    covenant: self.context().covenant(),
+                    assignee,
+                    watchtowers: self.context().watchtower_idxs(assignee),
+                    deadline,
+                    recipient_desc: recipient_desc.clone(),
+                    cfg,
+                }]
+            }
+            FulfillmentDecidedEvent::Declined { .. } => {
+                warn!(%deposit_idx, %deadline, "withdrawal fulfillment declined; not paying it now");
+                Vec::new()
+            }
+        };
+        Ok(DSMOutput::with_duties(duties).mark_unchanged())
     }
 
     /// Processes the event where the withdrawal fulfillment transaction is published.

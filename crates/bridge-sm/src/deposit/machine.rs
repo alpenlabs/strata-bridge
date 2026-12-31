@@ -142,6 +142,9 @@ impl StateMachine for DepositSM {
             DepositEvent::ParticipationDecided(decision) => {
                 self.process_participation_decided(decision)
             }
+            DepositEvent::FulfillmentDecided(decision) => {
+                self.process_fulfillment_decision(cfg, decision)
+            }
         }
     }
 }
