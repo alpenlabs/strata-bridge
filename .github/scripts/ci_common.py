@@ -88,7 +88,7 @@ def manifest_version(manifest: dict) -> str:
             manifest["published_at"],
         )
     except (KeyError, TypeError) as e:
-        fail(f"manifest.json is not a schema-5 publish manifest ({e!r})")
+        fail(f"manifest.json is not a schema-6 publish manifest ({e!r})")
     if version != expected:
         fail(f"manifest version {version!r} does not match its fields ({expected!r})")
     return version

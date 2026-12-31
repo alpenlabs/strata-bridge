@@ -5,6 +5,11 @@ the path to the resulting ELF.
 
 ## Build inputs (release builds only)
 
+`BRIDGE_PROOF_MOHO_VK_PATH` is always required. The Moho state the guests anchor to comes
+from one of two sources:
+
+**ASM genesis** (default): rebuilt from ASM params, with an empty export state.
+
 | Env var                            | Format      | Stub fallback under `SKIP_PARAMS=1` |
 |------------------------------------|-------------|-------------------------------------|
 | `BRIDGE_PROOF_ASM_PARAMS_PATH`     | JSON file   | `stub/asm-params.json`              |
@@ -12,9 +17,43 @@ the path to the resulting ELF.
 | `BRIDGE_PROOF_MOHO_VK_PATH`        | JSON file   | `stub/moho-vk.json`                 |
 | `BRIDGE_PROOF_ASM_GENESIS_SPEC_ID` | ASM spec ID | none, always required               |
 
-If either env var is unset on a release build and `SKIP_PARAMS` is not set, the build
-script panics with a message naming the missing variable and the `SKIP_PARAMS=1`
-escape hatch.
+**Existing Moho state**: anchors at a block the chain already reached, so the bridge does
+not have to verify Moho proofs from ASM genesis. Selected by setting
+`BRIDGE_PROOF_MOHO_GENESIS_PATH`.
+
+| Env var                          | Format    | Stub fallback under `SKIP_PARAMS=1` |
+|----------------------------------|-----------|-------------------------------------|
+| `BRIDGE_PROOF_MOHO_GENESIS_PATH` | JSON file | none, rejected under `SKIP_PARAMS`  |
+| `BRIDGE_PROOF_MOHO_VK_PATH`      | JSON file | `stub/moho-vk.json`                 |
+
+Empty variables count as unset, and setting `BRIDGE_PROOF_MOHO_GENESIS_PATH` together with
+any ASM-genesis input is an error. The Moho prover must start its recursive chain at the anchor
+block, or no proof it produces verifies against the guests; no Moho prover does that yet.
+
+Pick an anchor block buried deep enough that it cannot be reorged out: if it leaves the
+canonical chain, both guests stay unusable until they are rebuilt and redeployed.
+
+If a required env var is unset on a release build and `SKIP_PARAMS` is not set, the build
+script panics with a message naming the missing variable.
+
+### `moho-genesis.json` format
+
+The anchor block, in the same form as `genesis.anchor.block` in `asm-params.json` (`blkid`
+as `bitcoin-cli getblockhash` prints it), and the `MohoState` committed at it, as ASM's
+`getMohoState` RPC returns it for that block hash:
+
+```json
+{
+  "block": { "height": 900000, "blkid": "<block hash>" },
+  "moho_state": {
+    "inner_state": "0x…",
+    "next_predicate": "…",
+    "export_state": { "containers": [ … ] }
+  }
+}
+```
+
+`moho_state` may instead be the hex of the state's SSZ bytes, with an optional `0x` prefix.
 
 ### `moho-vk.json` format
 
@@ -57,7 +96,7 @@ is a no-op for this crate and does not pull in the SP1 toolchain.
 
 In release the script:
 
-1. Calls `strata_bridge_proof::load_genesis_from_paths` to derive a
+1. Calls `strata_bridge_proof::load_genesis_from_source` to derive a
    `BridgeProofGenesis` on the host and SSZ-encodes it to
    `guest-bridge-proof/build/genesis.bin`. The guest embeds this via
    `include_bytes!` and decodes it with `BridgeProofGenesis::from_ssz_bytes`.

@@ -32,8 +32,12 @@ on:
         required: true
         type: string
       asm_genesis_spec_id:
-        description: ASM spec the chain's genesis anchor was built under (the asm-runner's execution.genesis_spec_id). Baked into both guests.
-        required: true
+        description: ASM spec the chain's genesis anchor was built under (the asm-runner's execution.genesis_spec_id). Anchors both guests at ASM genesis. Set this or moho_genesis_url, not both.
+        required: false
+        type: string
+      moho_genesis_url:
+        description: HTTPS URL to fetch moho-genesis.json from (raw URL). Anchors both guests at that existing Moho state instead of ASM genesis. Set this or asm_genesis_spec_id, not both.
+        required: false
         type: string
       ref:
         description: strata-bridge git ref to build. Defaults to the branch selected in the UI.
@@ -64,8 +68,12 @@ on:
         required: true
         type: string
       asm_genesis_spec_id:
-        description: ASM spec the chain's genesis anchor was built under (the asm-runner's execution.genesis_spec_id).
-        required: true
+        description: ASM spec the chain's genesis anchor was built under (the asm-runner's execution.genesis_spec_id). Set this or moho_genesis_url, not both.
+        required: false
+        type: string
+      moho_genesis_url:
+        description: HTTPS URL to fetch moho-genesis.json from (raw URL), to anchor at an existing Moho state. Set this or asm_genesis_spec_id, not both.
+        required: false
         type: string
       ref:
         description: strata-bridge git ref to build. Defaults to the caller's ref.
@@ -128,6 +136,7 @@ jobs:
           INPUT_MOHO_TAG: ${{ inputs.moho_tag }}
           INPUT_ASM_PARAMS_URL: ${{ inputs.asm_params_url }}
           INPUT_ASM_GENESIS_SPEC_ID: ${{ inputs.asm_genesis_spec_id }}
+          INPUT_MOHO_GENESIS_URL: ${{ inputs.moho_genesis_url }}
           INPUT_REF: ${{ inputs.ref }}
         run: python3 .github/scripts/guest_publish.py validate
 
@@ -149,13 +158,14 @@ jobs:
       - name: Install protoc
         uses: arduino/setup-protoc@c65c819552d16ad3c9b72d9dfd5ba5237b9c906b # v3.0.0
 
-      - name: Fetch asm/moho ELFs and predicates, asm-params
+      - name: Fetch asm/moho ELFs and predicates, asm-params, moho-genesis
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ASM_NETWORK: ${{ inputs.asm_network }}
           ASM_TAG: ${{ inputs.asm_tag }}
           MOHO_TAG: ${{ inputs.moho_tag }}
           ASM_PARAMS_URL: ${{ inputs.asm_params_url }}
+          MOHO_GENESIS_URL: ${{ inputs.moho_genesis_url }}
           OUTPUT_DIR: ${{ runner.temp }}/bridge-genesis
         run: python3 .github/scripts/guest_publish.py fetch
 
@@ -177,15 +187,23 @@ jobs:
             echo "$guest predicate matches $guest.elf"
           done
 
+      # build.rs rejects inputs for both genesis sources, so export only the chosen one's.
       - name: Build SP1 bridge-proof and counterproof guests
         env:
-          BRIDGE_PROOF_ASM_PARAMS_PATH: ${{ runner.temp }}/bridge-genesis/asm-params.json
-          BRIDGE_PROOF_ASM_VK_PATH: ${{ runner.temp }}/bridge-genesis/asm-vk.json
-          BRIDGE_PROOF_MOHO_VK_PATH: ${{ runner.temp }}/bridge-genesis/moho-vk.json
-          BRIDGE_PROOF_ASM_GENESIS_SPEC_ID: ${{ inputs.asm_genesis_spec_id }}
+          INPUTS_DIR: ${{ runner.temp }}/bridge-genesis
+          ASM_GENESIS_SPEC_ID: ${{ inputs.asm_genesis_spec_id }}
+          MOHO_GENESIS_URL: ${{ inputs.moho_genesis_url }}
         run: |
           set -euo pipefail
           unset SKIP_PARAMS
+          export BRIDGE_PROOF_MOHO_VK_PATH="$INPUTS_DIR/moho-vk.json"
+          if [ -n "$MOHO_GENESIS_URL" ]; then
+            export BRIDGE_PROOF_MOHO_GENESIS_PATH="$INPUTS_DIR/moho-genesis.json"
+          else
+            export BRIDGE_PROOF_ASM_PARAMS_PATH="$INPUTS_DIR/asm-params.json"
+            export BRIDGE_PROOF_ASM_VK_PATH="$INPUTS_DIR/asm-vk.json"
+            export BRIDGE_PROOF_ASM_GENESIS_SPEC_ID="$ASM_GENESIS_SPEC_ID"
+          fi
           cargo build --locked -p strata-bridge-sp1-guest-builder --release --features docker-build
 
       - name: Verify artifacts and emit traceability summary
@@ -195,6 +213,7 @@ jobs:
           DEPLOY_ENV: ${{ inputs.env }}
           ASM_PARAMS_URL: ${{ inputs.asm_params_url }}
           ASM_GENESIS_SPEC_ID: ${{ inputs.asm_genesis_spec_id }}
+          MOHO_GENESIS_URL: ${{ inputs.moho_genesis_url }}
           BRIDGE_REF: ${{ inputs.ref || github.ref }}
           BRIDGE_SHA: ${{ steps.resolve-sha.outputs.sha }}
         run: python3 .github/scripts/guest_publish.py summarize

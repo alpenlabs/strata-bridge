@@ -1,16 +1,15 @@
 //! Build script for the SP1 `guest-bridge-proof` and `guest-counterproof` ELFs.
 //!
 //! Active only in `--release` **and** with the `build-elf` feature enabled.
-//! For `guest-bridge-proof`, reads `BRIDGE_PROOF_ASM_PARAMS_PATH`,
-//! `BRIDGE_PROOF_ASM_VK_PATH`, and `BRIDGE_PROOF_MOHO_VK_PATH` (or `stub/`
-//! files under `SKIP_PARAMS=1`) plus the required `BRIDGE_PROOF_ASM_GENESIS_SPEC_ID`,
-//! writes the SSZ-encoded `BridgeProofGenesis` to `guest-bridge-proof/build/genesis.bin`,
-//! and compiles the SP1 guest ELF directly into `<crate>/elfs/bridge-proof.elf` (referenced at
-//! runtime via [`strata_bridge_sp1_guest_builder::BRIDGE_PROOF_ELF_PATH`]). The bridge-proof
-//! ELF's Groth16 verifying key is then derived and threaded into the
-//! `guest-counterproof` build as the `bridge_proof_vk` trust anchor, so the
-//! counterproof can actually verify (and refute) embedded bridge-proof
-//! receipts.
+//! For `guest-bridge-proof`, reads `BRIDGE_PROOF_MOHO_VK_PATH` and the genesis source
+//! `strata_bridge_proof::genesis_source_from_env` picks (the `stub/` ASM genesis under
+//! `SKIP_PARAMS=1`, which still requires `BRIDGE_PROOF_ASM_GENESIS_SPEC_ID`). It writes the
+//! SSZ-encoded `BridgeProofGenesis` to `guest-bridge-proof/build/genesis.bin`, and compiles the SP1
+//! guest ELF directly into `<crate>/elfs/bridge-proof.elf` (referenced at runtime via
+//! [`strata_bridge_sp1_guest_builder::BRIDGE_PROOF_ELF_PATH`]). The bridge-proof ELF's Groth16
+//! verifying key is then derived and threaded into the `guest-counterproof` build as the
+//! `bridge_proof_vk` trust anchor, so the counterproof can actually verify (and refute) embedded
+//! bridge-proof receipts.
 //!
 //! In `dev` profile, or whenever `build-elf` is inactive, the script is a
 //! no-op — and the heavy SP1 host stack stays out of the build-dependency
@@ -32,11 +31,12 @@ mod release {
 
     use sp1_build::{build_program_with_args, BuildArgs};
     use ssz::Encode;
-    use strata_bridge_counterproof::load_genesis_from_paths as load_counterproof_genesis_from_paths;
+    use strata_bridge_counterproof::load_genesis_from_source as load_counterproof_genesis_from_source;
     use strata_bridge_proof::{
-        asm_genesis_spec_id_from_env,
-        load_genesis_from_paths as load_bridge_proof_genesis_from_paths, SpecId,
-        ASM_GENESIS_SPEC_ID_ENV, ASM_PARAMS_PATH_ENV, ASM_VK_PATH_ENV, MOHO_VK_PATH_ENV,
+        asm_genesis_spec_id_from_env, genesis_source_from_env,
+        load_genesis_from_source as load_bridge_proof_genesis_from_source, GenesisSource,
+        ASM_GENESIS_SPEC_ID_ENV, ASM_PARAMS_PATH_ENV, ASM_VK_PATH_ENV, MOHO_GENESIS_PATH_ENV,
+        MOHO_VK_PATH_ENV,
     };
     use strata_bridge_proof_common::host::{
         sp1_groth16_predicate_key, sp1_groth16_predicate_string_from_key, sp1_program_vkey_hash,
@@ -64,6 +64,7 @@ mod release {
         println!("cargo:rerun-if-env-changed={ASM_VK_PATH_ENV}");
         println!("cargo:rerun-if-env-changed={MOHO_VK_PATH_ENV}");
         println!("cargo:rerun-if-env-changed={ASM_GENESIS_SPEC_ID_ENV}");
+        println!("cargo:rerun-if-env-changed={MOHO_GENESIS_PATH_ENV}");
 
         // Mirror sp1-build's own skip predicates so `SP1_SKIP_PROGRAM_BUILD=true` and
         // `cargo clippy --release` work without provisioning input JSONs.
@@ -78,15 +79,9 @@ mod release {
 
         // 1) Build the bridge-proof guest first; its Groth16 VK is an input to the counterproof's
         //    genesis.
-        let (asm_params_path, asm_vk_path, moho_vk_path) = resolve_genesis_inputs();
-        let asm_genesis_spec_id = asm_genesis_spec_id_from_env();
-        println!("cargo:warning=bridge guests baking in ASM genesis spec {asm_genesis_spec_id}");
-        write_bridge_proof_genesis(
-            &asm_params_path,
-            &asm_vk_path,
-            &moho_vk_path,
-            asm_genesis_spec_id,
-        );
+        let (source, moho_vk_path) = resolve_genesis_inputs();
+        println!("cargo:warning=bridge guests baking in genesis source {source:?}");
+        write_bridge_proof_genesis(&source, &moho_vk_path);
         build_guest(BRIDGE_PROOF_GUEST_DIR, BRIDGE_PROOF_ELF_NAME);
         let bridge_proof_vk = emit_predicate(
             BRIDGE_PROOF_ELF_NAME,
@@ -97,13 +92,7 @@ mod release {
         // 2) Bake that VK into the counterproof guest's embedded genesis, then build. The
         //    counterproof derives its Moho anchors from the same inputs as the bridge-proof ELF it
         //    verifies, so both stay in lockstep (and SKIP_PARAMS is honored end-to-end).
-        write_counterproof_genesis(
-            bridge_proof_vk,
-            &asm_params_path,
-            &asm_vk_path,
-            &moho_vk_path,
-            asm_genesis_spec_id,
-        );
+        write_counterproof_genesis(bridge_proof_vk, &source, &moho_vk_path);
         build_guest(COUNTERPROOF_GUEST_DIR, COUNTERPROOF_ELF_NAME);
         let _ = emit_predicate(
             COUNTERPROOF_ELF_NAME,
@@ -112,40 +101,52 @@ mod release {
         );
     }
 
-    /// Resolves the three genesis input paths, honoring `SKIP_PARAMS` (stub fallback), and emits a
-    /// `rerun-if-changed` for each. Shared by both genesis writers so they bake anchors derived
-    /// from identical inputs.
-    fn resolve_genesis_inputs() -> (PathBuf, PathBuf, PathBuf) {
+    /// Resolves the genesis source and the Moho VK path, honoring `SKIP_PARAMS` (stub fallback),
+    /// and emits a `rerun-if-changed` for each input file. Shared by both genesis writers so they
+    /// bake anchors derived from identical inputs.
+    fn resolve_genesis_inputs() -> (GenesisSource, PathBuf) {
         let skip = std::env::var_os(SKIP_PARAMS_ENV).is_some();
-        let asm_params_path = resolve_input(ASM_PARAMS_PATH_ENV, STUB_ASM_PARAMS, skip);
-        let asm_vk_path = resolve_input(ASM_VK_PATH_ENV, STUB_ASM_VK, skip);
+        let source = if skip {
+            assert!(
+                std::env::var_os(MOHO_GENESIS_PATH_ENV).is_none_or(|path| path.is_empty()),
+                "{SKIP_PARAMS_ENV} builds from the ASM-genesis stubs; unset {MOHO_GENESIS_PATH_ENV}"
+            );
+            GenesisSource::AsmParams {
+                asm_params_path: PathBuf::from(STUB_ASM_PARAMS),
+                asm_vk_path: PathBuf::from(STUB_ASM_VK),
+                spec_id: asm_genesis_spec_id_from_env(),
+            }
+        } else {
+            genesis_source_from_env()
+        };
         let moho_vk_path = resolve_input(MOHO_VK_PATH_ENV, STUB_MOHO_VK, skip);
 
-        println!("cargo:rerun-if-changed={}", asm_params_path.display());
-        println!("cargo:rerun-if-changed={}", asm_vk_path.display());
+        match &source {
+            GenesisSource::AsmParams {
+                asm_params_path,
+                asm_vk_path,
+                ..
+            } => {
+                println!("cargo:rerun-if-changed={}", asm_params_path.display());
+                println!("cargo:rerun-if-changed={}", asm_vk_path.display());
+            }
+            GenesisSource::MohoState { moho_genesis_path } => {
+                println!("cargo:rerun-if-changed={}", moho_genesis_path.display());
+            }
+        }
         println!("cargo:rerun-if-changed={}", moho_vk_path.display());
 
-        (asm_params_path, asm_vk_path, moho_vk_path)
+        (source, moho_vk_path)
     }
 
-    fn write_bridge_proof_genesis(
-        asm_params_path: &Path,
-        asm_vk_path: &Path,
-        moho_vk_path: &Path,
-        asm_genesis_spec_id: SpecId,
-    ) {
+    fn write_bridge_proof_genesis(source: &GenesisSource, moho_vk_path: &Path) {
         let build_out_dir = Path::new(BRIDGE_PROOF_GUEST_DIR).join("build");
         let genesis_out_file = build_out_dir.join("genesis.bin");
 
         fs::create_dir_all(&build_out_dir)
             .unwrap_or_else(|e| panic!("create {}: {e}", build_out_dir.display()));
 
-        let genesis = load_bridge_proof_genesis_from_paths(
-            asm_params_path,
-            asm_vk_path,
-            moho_vk_path,
-            asm_genesis_spec_id,
-        );
+        let genesis = load_bridge_proof_genesis_from_source(source, moho_vk_path);
         // Surface the genesis baked into this ELF; it pins the trust anchors the guest verifies
         // against.
         println!("cargo:warning=bridge-proof ELF baking in genesis: {genesis:?}");
@@ -155,10 +156,8 @@ mod release {
 
     fn write_counterproof_genesis(
         bridge_proof_vk: PredicateKey,
-        asm_params_path: &Path,
-        asm_vk_path: &Path,
+        source: &GenesisSource,
         moho_vk_path: &Path,
-        asm_genesis_spec_id: SpecId,
     ) {
         let build_out_dir = Path::new(COUNTERPROOF_GUEST_DIR).join("build");
         let genesis_out_file = build_out_dir.join("genesis.bin");
@@ -166,13 +165,7 @@ mod release {
         fs::create_dir_all(&build_out_dir)
             .unwrap_or_else(|e| panic!("create {}: {e}", build_out_dir.display()));
 
-        let genesis = load_counterproof_genesis_from_paths(
-            bridge_proof_vk,
-            asm_params_path,
-            asm_vk_path,
-            moho_vk_path,
-            asm_genesis_spec_id,
-        );
+        let genesis = load_counterproof_genesis_from_source(bridge_proof_vk, source, moho_vk_path);
         println!("cargo:warning=counterproof ELF baking in genesis: {genesis:?}");
         fs::write(&genesis_out_file, genesis.as_ssz_bytes())
             .unwrap_or_else(|e| panic!("write {}: {e}", genesis_out_file.display()));

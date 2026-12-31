@@ -36,8 +36,12 @@ on:
         required: true
         type: string
       asm_genesis_spec_id:
-        description: ASM spec the chain's genesis anchor was built under (the asm-runner's execution.genesis_spec_id). Baked into both guests.
-        required: true
+        description: ASM spec the chain's genesis anchor was built under (the asm-runner's execution.genesis_spec_id). Anchors both guests at ASM genesis. Set this or moho_genesis_url, not both.
+        required: false
+        type: string
+      moho_genesis_url:
+        description: HTTPS URL to fetch moho-genesis.json from (raw URL). Anchors both guests at that existing Moho state instead of ASM genesis. Set this or asm_genesis_spec_id, not both.
+        required: false
         type: string
       ref:
         description: strata-bridge git ref to build. Defaults to the branch selected in the UI.
@@ -72,6 +76,7 @@ jobs:
       moho_tag: ${{ inputs.moho_tag }}
       asm_params_url: ${{ inputs.asm_params_url }}
       asm_genesis_spec_id: ${{ inputs.asm_genesis_spec_id }}
+      moho_genesis_url: ${{ inputs.moho_genesis_url }}
       ref: ${{ inputs.ref }}
 
   circuit-gen:
