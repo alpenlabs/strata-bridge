@@ -1,7 +1,7 @@
 //! Unit Tests for process_assignment
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
 
     use bitcoin::{Txid, hashes::Hash};
 
@@ -14,7 +14,7 @@ mod tests {
     };
 
     /// tests correct transition from Deposited to Assigned state when Assignment event
-    /// is received and POV operator is the assignee (should emit FulfillWithdrawalRequest duty).
+    /// is received and POV operator is the assignee (should emit RequestFulfillmentDecision duty).
     #[test]
     fn test_assignment_from_deposited_pov_is_assignee() {
         let desc = random_p2tr_desc();
@@ -36,11 +36,9 @@ mod tests {
                 deadline: LATER_BLOCK_HEIGHT,
                 recipient_desc: desc.clone(),
             },
-            expected_duties: vec![DepositDuty::FulfillWithdrawalRequest {
+            expected_duties: vec![DepositDuty::RequestFulfillmentDecision {
                 deposit_idx: TEST_DEPOSIT_IDX,
-                covenant: test_sm_ctx().covenant(),
                 assignee: TEST_POV_IDX,
-                watchtowers: BTreeSet::from([1, 2]),
                 deadline: LATER_BLOCK_HEIGHT,
                 recipient_desc: desc,
                 cfg: test_deposit_sm_cfg(),
@@ -78,7 +76,7 @@ mod tests {
     }
 
     /// tests correct re-assignment from Assigned state when Assignment event is received
-    /// and POV operator is the new assignee (should emit FulfillWithdrawalRequest duty).
+    /// and POV operator is the new assignee (should emit RequestFulfillmentDecision duty).
     #[test]
     fn test_reassignment_to_pov() {
         let desc = random_p2tr_desc();
@@ -103,11 +101,9 @@ mod tests {
                 deadline: REASSIGNMENT_DEADLINE,
                 recipient_desc: desc.clone(),
             },
-            expected_duties: vec![DepositDuty::FulfillWithdrawalRequest {
+            expected_duties: vec![DepositDuty::RequestFulfillmentDecision {
                 deposit_idx: TEST_DEPOSIT_IDX,
-                covenant: test_sm_ctx().covenant(),
                 assignee: TEST_POV_IDX,
-                watchtowers: BTreeSet::from([1, 2]),
                 deadline: REASSIGNMENT_DEADLINE,
                 recipient_desc: desc,
                 cfg: test_deposit_sm_cfg(),

@@ -680,8 +680,11 @@ impl SMRegistry {
                         // would reimburse a fulfillment.
                         if cross_sm_context.unstaking_preimage().is_some() {
                             out.duties.retain(|duty| {
-                                let is_fulfillment =
-                                    matches!(duty, DepositDuty::FulfillWithdrawalRequest { .. });
+                                let is_fulfillment = matches!(
+                                    duty,
+                                    DepositDuty::RequestFulfillmentDecision { .. }
+                                        | DepositDuty::FulfillWithdrawalRequest { .. }
+                                );
                                 if is_fulfillment {
                                     warn!(
                                         deposit_idx = %idx,
@@ -917,7 +920,7 @@ mod tests {
     use std::{
         num::NonZero,
         sync::Arc,
-        time::{SystemTime, UNIX_EPOCH},
+        time::{Duration, SystemTime, UNIX_EPOCH},
     };
 
     use bitcoin::{
@@ -959,11 +962,12 @@ mod tests {
     use crate::{
         applicator::Applicator,
         events_classifier::onchain,
+        events_mux::UnifiedEvent,
         persister::{PersistError, Persister},
         pipeline::process_block,
         sm_types::OperatorKey,
         testing::{
-            DrtBuilder, INITIAL_BLOCK_HEIGHT, N_TEST_OPERATORS, TEST_POV_IDX,
+            DrtBuilder, INITIAL_BLOCK_HEIGHT, N_TEST_OPERATORS, TEST_POV_IDX, apply_offchain_event,
             insert_confirmed_stake, insert_deposit_activated_at, insert_deposit_with_graphs,
             insert_test_membership, make_confirmed_stake_sm, mock_bitcoin_rpc, test_empty_registry,
             test_extended_operator_table, test_fdb_config, test_membership_table,
@@ -1069,8 +1073,11 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn fulfillment_assignment_and_retry_keep_the_deposits_fee_and_magic_bytes() {
+    /// Without a hook every request is approved, so an assignment and a retry both end in a
+    /// payment, under the configuration stored with the deposit.
+    #[tokio::test]
+    async fn fulfillment_assignment_and_retry_keep_the_deposits_fee_and_magic_bytes() {
+        use strata_bridge_exec::sidecar_hook::{FulfillmentRequests, WithdrawalFulfillmentRequest};
         use strata_bridge_sm::{
             deposit::{
                 duties::DepositDuty,
@@ -1112,15 +1119,39 @@ mod tests {
                 panic!("assignment and retry must apply");
             };
             let [
+                UnifiedDuty::Deposit(DepositDuty::RequestFulfillmentDecision {
+                    deposit_idx,
+                    assignee,
+                    deadline,
+                    recipient_desc,
+                    cfg,
+                }),
+            ] = output.duties.as_slice()
+            else {
+                panic!("expected one decision request, got {:?}", output.duties);
+            };
+            let request = WithdrawalFulfillmentRequest::new(
+                *deposit_idx,
+                *assignee,
+                *deadline,
+                recipient_desc.clone(),
+                cfg,
+            );
+            let (requests, mut decisions) = FulfillmentRequests::new();
+            requests.ask(None, &request, Duration::ZERO).await;
+            let decision = decisions.try_recv().expect("no hook approves at once");
+            let batch =
+                apply_offchain_event(&mut registry, &UnifiedEvent::FulfillmentDecided(decision));
+            let [
                 UnifiedDuty::Deposit(DepositDuty::FulfillWithdrawalRequest {
                     deposit_idx,
                     recipient_desc,
                     cfg,
                     ..
                 }),
-            ] = output.duties.as_slice()
+            ] = batch.duties.as_slice()
             else {
-                panic!("expected one fulfillment duty, got {:?}", output.duties);
+                panic!("expected one fulfillment duty, got {:?}", batch.duties);
             };
             assert_eq!(*cfg, stored);
             let tx = WithdrawalFulfillmentTx::new(
@@ -1663,7 +1694,7 @@ mod tests {
     }
 
     /// Anyone holding the POV's unstaking preimage can burn the claim that would reimburse a
-    /// fulfillment, so the registry drops the fulfillment duty after assignment and on retry.
+    /// fulfillment, so the registry drops the request to pay it after assignment and on retry.
     #[test]
     fn process_event_drops_fulfillment_after_pov_preimage_reveal() {
         use strata_bridge_sm::deposit::events::{RetryTickEvent, WithdrawalAssignedEvent};
@@ -1705,6 +1736,69 @@ mod tests {
             ),
             "the assignment is still recorded"
         );
+    }
+
+    /// The preimage is revealed after the request went out and before its approval arrives, so the
+    /// approval, which still matches the assignment, pays nothing.
+    #[test]
+    fn a_preimage_revealed_during_the_wait_for_an_approval_means_no_payment() {
+        use strata_bridge_sm::deposit::events::{FulfillmentDecidedEvent, WithdrawalAssignedEvent};
+        use strata_bridge_test_utils::bridge_fixtures::random_p2tr_desc;
+
+        for is_revealed in [false, true] {
+            let mut registry = test_populated_registry(1);
+            let table = test_operator_table(N_TEST_OPERATORS, TEST_POV_IDX);
+            insert_confirmed_stake(&mut registry, TEST_POV_IDX, table, generate_txid());
+            registry.deposits.get_mut(&0).unwrap().state = DepositState::Deposited {
+                last_block_height: INITIAL_BLOCK_HEIGHT,
+            };
+            let apply = |registry: &mut SMRegistry, event: DepositEvent| {
+                let ProcessOutcome::Applied(output) = registry
+                    .process_event(&SMId::Deposit(0), event.into())
+                    .unwrap()
+                else {
+                    panic!("assignment and approval must apply");
+                };
+                output.duties
+            };
+
+            let duties = apply(
+                &mut registry,
+                DepositEvent::WithdrawalAssigned(WithdrawalAssignedEvent {
+                    assignee: TEST_POV_IDX,
+                    deadline: INITIAL_BLOCK_HEIGHT + 100,
+                    recipient_desc: random_p2tr_desc(),
+                }),
+            );
+            assert!(matches!(
+                duties.as_slice(),
+                [UnifiedDuty::Deposit(
+                    DepositDuty::RequestFulfillmentDecision { .. }
+                )]
+            ));
+
+            if is_revealed {
+                let deposit = registry.get_deposit(&0).unwrap().context();
+                let key = StakeKey::new(deposit.covenant(), TEST_POV_IDX);
+                reveal(&mut registry, &key, [0x42; 32]);
+            }
+
+            let duties = apply(
+                &mut registry,
+                DepositEvent::FulfillmentDecided(FulfillmentDecidedEvent::Approved {
+                    deposit_idx: 0,
+                    assignee: TEST_POV_IDX,
+                }),
+            );
+            let pays = matches!(
+                duties.as_slice(),
+                [UnifiedDuty::Deposit(
+                    DepositDuty::FulfillWithdrawalRequest { .. }
+                )]
+            );
+            assert_eq!(pays, !is_revealed, "{duties:?}");
+            assert_eq!(duties.is_empty(), is_revealed, "{duties:?}");
+        }
     }
 
     // ===== process_event error tests =====

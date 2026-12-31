@@ -116,6 +116,16 @@ mod tests {
                 false,
             ),
             (
+                DepositDuty::RequestFulfillmentDecision {
+                    deposit_idx: TEST_DEPOSIT_IDX,
+                    assignee: TEST_POV_IDX,
+                    deadline: LATER_BLOCK_HEIGHT,
+                    recipient_desc: desc.clone(),
+                    cfg: test_deposit_sm_cfg(),
+                },
+                true,
+            ),
+            (
                 DepositDuty::FulfillWithdrawalRequest {
                     deposit_idx: TEST_DEPOSIT_IDX,
                     covenant: test_sm_ctx().covenant(),

@@ -357,9 +357,9 @@ impl Pipeline {
             .expect("membership is initialized before any duty is dispatched");
         for duty in duties {
             // While safe harbour is active no withdrawal advances and no new deposit is taken on:
-            // the withdrawal-path duties and participation requests are dropped here, which also
-            // covers the graph SMs and the switch-over window before a deposit enters the sweep
-            // flow.
+            // the withdrawal-path duties, decision requests included, and participation requests
+            // are dropped here, which also covers the graph SMs and the switch-over window before a
+            // deposit enters the sweep flow.
             // Defensive duties (contest, counterproof, slash, unstaking burn) always dispatch
             if safe_harbour_active && duty.should_suppress_under_safe_harbour() {
                 info!(?duty, "safe harbour active; suppressing duty");
@@ -518,10 +518,14 @@ mod tests {
     use strata_bridge_p2p_types::{
         GossipsubMsg, NagRequest, NagRequestPayload, UnsignedGossipsubMsg,
     };
-    use strata_bridge_sm::deposit::state::DepositState;
+    use strata_bridge_sm::deposit::{events::FulfillmentDecidedEvent, state::DepositState};
+    use strata_bridge_test_utils::bridge_fixtures::{TEST_POV_IDX, random_p2tr_desc};
 
     use super::*;
-    use crate::testing::{test_populated_registry, test_safe_harbour_address};
+    use crate::testing::{
+        INITIAL_BLOCK_HEIGHT, apply_offchain_event, test_populated_registry,
+        test_safe_harbour_address,
+    };
 
     fn nag_request() -> UnsignedGossipsubMsg {
         UnsignedGossipsubMsg::NagRequestExchange(NagRequest {
@@ -566,6 +570,38 @@ mod tests {
             !tracker.into_batches().is_empty(),
             "scan-seeded transitions must be tracked for persistence"
         );
+    }
+
+    /// The deposit is swept while the executor waits for the answer, so the approval pays nothing.
+    #[test]
+    fn a_sweep_during_the_wait_for_an_approval_means_no_payment() {
+        let populated = test_populated_registry(1);
+        let mut deposit = populated.get_deposit(&0).unwrap().clone();
+        deposit.state = DepositState::Assigned {
+            last_block_height: INITIAL_BLOCK_HEIGHT,
+            assignee: TEST_POV_IDX,
+            deadline: INITIAL_BLOCK_HEIGHT + 100,
+            recipient_desc: random_p2tr_desc(),
+        };
+        let mut registry = SMRegistry::new(populated.cfg().clone());
+        registry.insert_deposit(0, deposit).unwrap();
+
+        registry.activate_safe_harbour(test_safe_harbour_address());
+        let mut applicator = Applicator::new(&mut registry, None);
+        apply_safe_harbour_scan(&mut applicator).unwrap();
+        applicator.finish();
+        let swept = registry.get_deposit(&0).unwrap().state().clone();
+        assert!(matches!(swept, DepositState::SweepNoncesPending { .. }));
+
+        let batch = apply_offchain_event(
+            &mut registry,
+            &UnifiedEvent::FulfillmentDecided(FulfillmentDecidedEvent::Approved {
+                deposit_idx: 0,
+                assignee: TEST_POV_IDX,
+            }),
+        );
+        assert!(batch.duties.is_empty(), "{:?}", batch.duties);
+        assert_eq!(*registry.get_deposit(&0).unwrap().state(), swept);
     }
 
     #[test]

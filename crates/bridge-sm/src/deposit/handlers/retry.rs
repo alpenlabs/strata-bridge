@@ -29,11 +29,9 @@ impl DepositSM {
                 recipient_desc,
                 ..
             } if self.context().operator_table().pov_idx() == *assignee => {
-                vec![DepositDuty::FulfillWithdrawalRequest {
+                vec![DepositDuty::RequestFulfillmentDecision {
                     deposit_idx: self.context().deposit_idx(),
-                    covenant: self.context().covenant(),
                     assignee: *assignee,
-                    watchtowers: self.context().watchtower_idxs(*assignee),
                     deadline: *deadline,
                     recipient_desc: recipient_desc.clone(),
                     cfg: cfg.clone(),
