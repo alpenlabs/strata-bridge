@@ -17,7 +17,12 @@ use std::{
 };
 
 use bitcoin::{Amount, OutPoint};
-use strata_bridge_primitives::{covenant::CovenantId, types::DepositIdx};
+use bitcoin_bosd::Descriptor;
+use strata_bridge_primitives::{
+    covenant::CovenantId,
+    types::{BitcoinBlockHeight, DepositIdx, OperatorIdx},
+};
+use strata_bridge_sm::deposit::{config::DepositSMCfg, events::FulfillmentDecidedEvent};
 use tokio::sync::mpsc;
 use tracing::{debug, info};
 
@@ -53,6 +58,47 @@ pub struct ParticipationAnswer {
     pub decision: ParticipationDecision,
 }
 
+/// A withdrawal this node is assigned to pay.
+///
+/// Built from the fields of the duty that asks, so a changed assignment (new assignee or
+/// deadline) is a different request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WithdrawalFulfillmentRequest {
+    /// The deposit whose withdrawal is being paid.
+    pub deposit_idx: DepositIdx,
+    /// The block height by which this node must pay.
+    pub deadline: BitcoinBlockHeight,
+    /// Where the payment goes.
+    pub recipient_desc: Descriptor,
+    /// The deposit amount; the user receives it minus the operator fee.
+    pub amount: Amount,
+    /// The operator assigned to serve the withdrawal: this node.
+    pub assignee: OperatorIdx,
+    /// The operator fee this node deducts from the payment, from the deposit's configuration.
+    pub operator_fee: Amount,
+}
+
+impl WithdrawalFulfillmentRequest {
+    /// Builds the request from the fields of the duty that asks. The amount and fee come from the
+    /// deposit configuration frozen in the duty.
+    pub const fn new(
+        deposit_idx: DepositIdx,
+        assignee: OperatorIdx,
+        deadline: BitcoinBlockHeight,
+        recipient_desc: Descriptor,
+        deposit_cfg: &DepositSMCfg,
+    ) -> Self {
+        Self {
+            deposit_idx,
+            deadline,
+            recipient_desc,
+            amount: deposit_cfg.deposit_amount(),
+            assignee,
+            operator_fee: deposit_cfg.operator_fee(),
+        }
+    }
+}
+
 /// How often a hook asks the sidecar again while the sidecar or its screening provider is
 /// unreachable. The action stays held meanwhile.
 pub const SIDECAR_RETRY_INTERVAL: Duration = Duration::from_secs(2);
@@ -67,11 +113,11 @@ const ANSWER_POLL: Duration = Duration::from_millis(500);
 
 /// The bridge-defined question to an external service before this node's own actions.
 ///
-/// It answers from memory and must not block; it returns `None` while there is no decision, and
-/// the action then waits. An implementation that needs I/O starts it in the background and
-/// returns `None` meanwhile. Asking again for a request it is already evaluating must not start
-/// a second evaluation. While the service is unreachable, it keeps returning `None` and asks
-/// again every [`SIDECAR_RETRY_INTERVAL`].
+/// Both methods answer from memory and must not block; they return `None` while there is no
+/// decision, and the action then waits. An implementation that needs I/O starts it in the
+/// background and returns `None` meanwhile. Asking again for a request it is already evaluating
+/// must not start a second evaluation. While the service is unreachable, it keeps returning
+/// `None` and asks again every [`SIDECAR_RETRY_INTERVAL`].
 ///
 /// A deposit decision acts only on a deposit still in `Registered` and is persisted, so a late or
 /// repeated answer cannot revive a deposit that was taken back or already decided.
@@ -81,6 +127,12 @@ pub trait SidecarHook: fmt::Debug + Send + Sync {
         &self,
         request: &DepositParticipationRequest,
     ) -> Option<ParticipationDecision>;
+
+    /// Returns the decision on paying `request`, or `None` if there is none yet.
+    fn withdrawal_fulfillment(
+        &self,
+        request: &WithdrawalFulfillmentRequest,
+    ) -> Option<FulfillmentDecidedEvent>;
 }
 
 /// Calls `ask` until it returns an answer, for up to `wait`.
@@ -235,6 +287,13 @@ mod tests {
             let asks = self.asks.fetch_add(1, Ordering::SeqCst) + 1;
             let answer = self.answer.expect("this hook panics");
             (asks >= self.answer_on).then_some(answer)
+        }
+
+        fn withdrawal_fulfillment(
+            &self,
+            _request: &WithdrawalFulfillmentRequest,
+        ) -> Option<FulfillmentDecidedEvent> {
+            None
         }
     }
 
