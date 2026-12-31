@@ -81,7 +81,6 @@ mod tests {
             (
                 DepositDuty::RequestParticipation {
                     deposit_idx: TEST_DEPOSIT_IDX,
-                    covenant: test_sm_ctx().covenant(),
                     deposit_request_outpoint: OutPoint::default(),
                     amount: test_deposit_sm_cfg().deposit_amount(),
                 },

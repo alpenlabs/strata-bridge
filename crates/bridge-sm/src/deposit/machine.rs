@@ -250,7 +250,6 @@ impl DepositSM {
     pub(crate) fn participation_request(&self) -> DepositDuty {
         DepositDuty::RequestParticipation {
             deposit_idx: self.context().deposit_idx(),
-            covenant: self.context().covenant(),
             deposit_request_outpoint: self.context().deposit_request_outpoint(),
             // The deposit's own configuration, which fixed its amount at registration.
             amount: self.cfg().deposit_amount(),

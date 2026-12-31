@@ -14,6 +14,10 @@
 //!   event ([`FulfillmentDecidedEvent`]). The state machine decides whether to pay. After a
 //!   decline, or without an answer, it emits the duty again on the next assignment update or retry
 //!   tick.
+//!
+//! The questions and the answer are types of the screening API: [`DepositRequest`],
+//! [`WithdrawalRequest`] and [`Decision`]. A hook does not know the state machine: the executor
+//! turns its answer into the event.
 
 use std::{
     collections::BTreeSet,
@@ -22,28 +26,11 @@ use std::{
     time::Duration,
 };
 
-use bitcoin::{Amount, OutPoint};
-use bitcoin_bosd::Descriptor;
-use strata_bridge_primitives::{
-    covenant::CovenantId,
-    types::{BitcoinBlockHeight, DepositIdx, OperatorIdx},
-};
-use strata_bridge_sm::deposit::{config::DepositSMCfg, events::FulfillmentDecidedEvent};
+use strata_bridge_primitives::types::{BitcoinBlockHeight, DepositIdx};
+use strata_bridge_screening_api::{Decision, DepositRequest, WithdrawalRequest};
+use strata_bridge_sm::deposit::events::FulfillmentDecidedEvent;
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
-
-/// A deposit request this node is asked to take part in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DepositParticipationRequest {
-    /// The deposit index allocated to the request.
-    pub deposit_idx: DepositIdx,
-    /// The covenant the deposit was registered under.
-    pub covenant: CovenantId,
-    /// The deposit request output.
-    pub deposit_request_outpoint: OutPoint,
-    /// The amount the deposit locks in the bridge.
-    pub amount: Amount,
-}
 
 /// A decision on taking part in a deposit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,47 +51,6 @@ pub struct ParticipationAnswer {
     pub decision: ParticipationDecision,
 }
 
-/// A withdrawal this node is assigned to pay.
-///
-/// Built from the fields of the duty that asks, so a changed assignment (new assignee or
-/// deadline) is a different request.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WithdrawalFulfillmentRequest {
-    /// The deposit whose withdrawal is being paid.
-    pub deposit_idx: DepositIdx,
-    /// The block height by which this node must pay.
-    pub deadline: BitcoinBlockHeight,
-    /// Where the payment goes.
-    pub recipient_desc: Descriptor,
-    /// The deposit amount; the user receives it minus the operator fee.
-    pub amount: Amount,
-    /// The operator assigned to serve the withdrawal: this node.
-    pub assignee: OperatorIdx,
-    /// The operator fee this node deducts from the payment, from the deposit's configuration.
-    pub operator_fee: Amount,
-}
-
-impl WithdrawalFulfillmentRequest {
-    /// Builds the request from the fields of the duty that asks. The amount and fee come from the
-    /// deposit configuration frozen in the duty.
-    pub const fn new(
-        deposit_idx: DepositIdx,
-        assignee: OperatorIdx,
-        deadline: BitcoinBlockHeight,
-        recipient_desc: Descriptor,
-        deposit_cfg: &DepositSMCfg,
-    ) -> Self {
-        Self {
-            deposit_idx,
-            deadline,
-            recipient_desc,
-            amount: deposit_cfg.deposit_amount(),
-            assignee,
-            operator_fee: deposit_cfg.operator_fee(),
-        }
-    }
-}
-
 /// How often a hook asks the sidecar again while the sidecar or its screening provider is
 /// unreachable. The action stays held meanwhile.
 pub const SIDECAR_RETRY_INTERVAL: Duration = Duration::from_secs(2);
@@ -119,40 +65,33 @@ const ANSWER_POLL: Duration = Duration::from_millis(500);
 
 /// The bridge-defined question to an external service before this node's own actions.
 ///
-/// Both methods answer from memory and must not block; they return `None` while there is no
-/// decision, and the action then waits. An implementation that needs I/O starts it in the
-/// background and returns `None` meanwhile. Asking again for a request it is already evaluating
-/// must not start a second evaluation. While the service is unreachable, it keeps returning
-/// `None` and asks again every [`SIDECAR_RETRY_INTERVAL`].
+/// Both methods answer from memory and must not block; they return [`Decision::Defer`] while there
+/// is no decision, and the action then waits. An implementation that needs I/O starts it in the
+/// background and defers meanwhile. Asking again for a request it is already evaluating must not
+/// start a second evaluation. While the service is unreachable, it keeps deferring and asks again
+/// every [`SIDECAR_RETRY_INTERVAL`].
 ///
 /// A deposit decision acts only on a deposit still in `Registered` and is persisted, so a late or
 /// repeated answer cannot revive a deposit that was taken back or already decided. A withdrawal
 /// decision acts only while the deposit is assigned to the operator it names, and is not persisted.
 pub trait SidecarHook: fmt::Debug + Send + Sync {
-    /// Returns the decision on taking part in `request`, or `None` if there is none yet.
-    fn deposit_participation(
-        &self,
-        request: &DepositParticipationRequest,
-    ) -> Option<ParticipationDecision>;
+    /// Decides whether this node takes part in `request`.
+    fn deposit_participation(&self, request: &DepositRequest) -> Decision;
 
-    /// Returns the decision on paying `request`, or `None` if there is none yet.
-    fn withdrawal_fulfillment(
-        &self,
-        request: &WithdrawalFulfillmentRequest,
-    ) -> Option<FulfillmentDecidedEvent>;
+    /// Decides whether this node pays `request`.
+    fn withdrawal_fulfillment(&self, request: &WithdrawalRequest) -> Decision;
 }
 
-/// Calls `ask` until it returns an answer, for up to `wait`.
+/// Calls `ask` until it decides, for up to `wait`, and returns [`Decision::Defer`] if it never
+/// does.
 ///
 /// The first call lets the hook start an evaluation. It is always made, even if `wait` is zero.
-async fn wait_for_answer<T>(wait: Duration, ask: impl Fn() -> Option<T>) -> Option<T> {
+async fn wait_for_decision(wait: Duration, ask: impl Fn() -> Decision) -> Decision {
     let give_up = tokio::time::Instant::now() + wait;
     loop {
-        if let Some(answer) = ask() {
-            return Some(answer);
-        }
-        if tokio::time::Instant::now() >= give_up {
-            return None;
+        let decision = ask();
+        if decision != Decision::Defer || tokio::time::Instant::now() >= give_up {
+            return decision;
         }
         tokio::time::sleep(ANSWER_POLL).await;
     }
@@ -181,34 +120,39 @@ impl ParticipationRequests {
         (requests, answers_rx)
     }
 
-    /// Asks `hook` about `request`, waits up to `wait` for the decision, and publishes it.
+    /// Asks `hook` about `request`, waits up to `wait` for the decision, and publishes it for
+    /// `deposit_idx`, the index this node allocated to the request.
     ///
     /// Without a hook this node takes part in every deposit, so the answer is
     /// [`ParticipationDecision::Participate`]. Without a decision nothing is published.
     pub async fn ask(
         &self,
         hook: Option<&dyn SidecarHook>,
-        request: &DepositParticipationRequest,
+        deposit_idx: DepositIdx,
+        request: &DepositRequest,
         wait: Duration,
     ) {
-        let deposit_idx = request.deposit_idx;
         let decision = match hook {
-            None => Some(ParticipationDecision::Participate),
+            None => Decision::Proceed,
             Some(hook) => {
                 let Some(_waiting) = self.waiting.start(deposit_idx) else {
                     debug!(%deposit_idx, "already waiting for a decision on this deposit");
                     return;
                 };
-                wait_for_answer(wait, || hook.deposit_participation(request)).await
+                wait_for_decision(wait, || hook.deposit_participation(request)).await
             }
         };
-        let Some(decision) = decision else {
-            info!(
-                %deposit_idx,
-                ?wait,
-                "sidecar hook has not answered for this deposit; it stays registered"
-            );
-            return;
+        let decision = match decision {
+            Decision::Proceed => ParticipationDecision::Participate,
+            Decision::Decline => ParticipationDecision::Decline,
+            Decision::Defer => {
+                info!(
+                    %deposit_idx,
+                    ?wait,
+                    "sidecar hook has not decided on this deposit; it stays registered"
+                );
+                return;
+            }
         };
         let answer = ParticipationAnswer {
             deposit_idx,
@@ -254,31 +198,43 @@ impl FulfillmentRequests {
     pub async fn ask(
         &self,
         hook: Option<&dyn SidecarHook>,
-        request: &WithdrawalFulfillmentRequest,
+        request: &WithdrawalRequest,
         wait: Duration,
     ) {
-        let (deposit_idx, deadline) = (request.deposit_idx, request.deadline);
+        let WithdrawalRequest {
+            deposit_idx,
+            assignee,
+            deadline,
+            ..
+        } = *request;
         let decision = match hook {
-            None => Some(FulfillmentDecidedEvent::Approved {
-                deposit_idx,
-                assignee: request.assignee,
-            }),
+            None => Decision::Proceed,
             Some(hook) => {
                 let Some(_waiting) = self.waiting.start((deposit_idx, deadline)) else {
                     debug!(%deposit_idx, %deadline, "already waiting for a decision on this withdrawal");
                     return;
                 };
-                wait_for_answer(wait, || hook.withdrawal_fulfillment(request)).await
+                wait_for_decision(wait, || hook.withdrawal_fulfillment(request)).await
             }
         };
-        let Some(decision) = decision else {
-            warn!(
-                %deposit_idx,
-                %deadline,
-                ?wait,
-                "sidecar hook has not answered for this withdrawal; not paying it now"
-            );
-            return;
+        let decision = match decision {
+            Decision::Proceed => FulfillmentDecidedEvent::Approved {
+                deposit_idx,
+                assignee,
+            },
+            Decision::Decline => FulfillmentDecidedEvent::Declined {
+                deposit_idx,
+                assignee,
+            },
+            Decision::Defer => {
+                warn!(
+                    %deposit_idx,
+                    %deadline,
+                    ?wait,
+                    "sidecar hook has not decided on this withdrawal; not paying it now"
+                );
+                return;
+            }
         };
         if self.decisions.send(decision).is_err() {
             debug!(%deposit_idx, "the event loop has stopped; dropping the decision");
@@ -334,8 +290,10 @@ mod tests {
         sync::atomic::{AtomicUsize, Ordering},
     };
 
+    use bitcoin::{Amount, OutPoint};
+    use bitcoin_bosd::Descriptor;
     use futures::FutureExt;
-    use strata_bridge_test_utils::bridge_fixtures::{TEST_POV_IDX, test_operator_table};
+    use strata_bridge_test_utils::bridge_fixtures::TEST_POV_IDX;
 
     use super::*;
 
@@ -344,12 +302,12 @@ mod tests {
     #[derive(Debug)]
     struct LateHook {
         answer_on: usize,
-        answer: Option<ParticipationDecision>,
+        answer: Option<Decision>,
         asks: AtomicUsize,
     }
 
     impl LateHook {
-        fn new(answer_on: usize, answer: ParticipationDecision) -> Self {
+        fn new(answer_on: usize, answer: Decision) -> Self {
             Self {
                 answer_on,
                 answer: Some(answer),
@@ -363,29 +321,26 @@ mod tests {
     }
 
     impl SidecarHook for LateHook {
-        fn deposit_participation(
-            &self,
-            _request: &DepositParticipationRequest,
-        ) -> Option<ParticipationDecision> {
+        fn deposit_participation(&self, _request: &DepositRequest) -> Decision {
             let asks = self.asks.fetch_add(1, Ordering::SeqCst) + 1;
             let answer = self.answer.expect("this hook panics");
-            (asks >= self.answer_on).then_some(answer)
+            if asks >= self.answer_on {
+                answer
+            } else {
+                Decision::Defer
+            }
         }
 
-        fn withdrawal_fulfillment(
-            &self,
-            _request: &WithdrawalFulfillmentRequest,
-        ) -> Option<FulfillmentDecidedEvent> {
-            None
+        fn withdrawal_fulfillment(&self, _request: &WithdrawalRequest) -> Decision {
+            Decision::Defer
         }
     }
 
-    fn request(deposit_idx: DepositIdx) -> DepositParticipationRequest {
-        let table = test_operator_table(3, TEST_POV_IDX);
-        DepositParticipationRequest {
-            deposit_idx,
-            covenant: CovenantId::from_operator_table(&table, 100).unwrap(),
-            deposit_request_outpoint: OutPoint::default(),
+    fn request() -> DepositRequest {
+        let OutPoint { txid, vout } = OutPoint::default();
+        DepositRequest {
+            drt_txid: txid,
+            drt_vout: vout,
             amount: Amount::from_sat(1_000_000),
         }
     }
@@ -393,7 +348,7 @@ mod tests {
     #[tokio::test]
     async fn without_a_hook_this_node_takes_part_at_once() {
         let (requests, mut answers) = ParticipationRequests::new();
-        requests.ask(None, &request(7), Duration::ZERO).await;
+        requests.ask(None, 7, &request(), Duration::ZERO).await;
         assert_eq!(
             answers.try_recv(),
             Ok(ParticipationAnswer {
@@ -405,13 +360,13 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_decision_is_sent_once_it_arrives() {
-        for decision in [
-            ParticipationDecision::Participate,
-            ParticipationDecision::Decline,
+        for (answer, decision) in [
+            (Decision::Proceed, ParticipationDecision::Participate),
+            (Decision::Decline, ParticipationDecision::Decline),
         ] {
-            let hook = LateHook::new(4, decision);
+            let hook = LateHook::new(4, answer);
             let (requests, mut answers) = ParticipationRequests::new();
-            requests.ask(Some(&hook), &request(7), ANSWER_WAIT).await;
+            requests.ask(Some(&hook), 7, &request(), ANSWER_WAIT).await;
             assert_eq!(
                 answers.try_recv(),
                 Ok(ParticipationAnswer {
@@ -425,27 +380,29 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn no_answer_sends_nothing_and_a_later_duty_asks_again() {
-        let hook = LateHook::new(usize::MAX, ParticipationDecision::Participate);
+        let hook = LateHook::new(usize::MAX, Decision::Proceed);
         let (requests, mut answers) = ParticipationRequests::new();
         let started = tokio::time::Instant::now();
-        requests.ask(Some(&hook), &request(7), ANSWER_WAIT).await;
+        requests.ask(Some(&hook), 7, &request(), ANSWER_WAIT).await;
         assert!(started.elapsed() >= ANSWER_WAIT);
         assert!(answers.try_recv().is_err());
 
         let asks = hook.asks();
-        requests.ask(Some(&hook), &request(7), Duration::ZERO).await;
+        requests
+            .ask(Some(&hook), 7, &request(), Duration::ZERO)
+            .await;
         assert_eq!(hook.asks(), asks + 1);
     }
 
     #[tokio::test(start_paused = true)]
     async fn overlapping_requests_for_one_deposit_wait_and_answer_once() {
-        let hook = LateHook::new(4, ParticipationDecision::Participate);
+        let hook = LateHook::new(4, Decision::Proceed);
         let (requests, mut answers) = ParticipationRequests::new();
-        let deposit = request(7);
+        let deposit = request();
         tokio::join!(
-            requests.ask(Some(&hook), &deposit, ANSWER_WAIT),
-            requests.ask(Some(&hook), &deposit, ANSWER_WAIT),
-            requests.ask(Some(&hook), &deposit, ANSWER_WAIT),
+            requests.ask(Some(&hook), 7, &deposit, ANSWER_WAIT),
+            requests.ask(Some(&hook), 7, &deposit, ANSWER_WAIT),
+            requests.ask(Some(&hook), 7, &deposit, ANSWER_WAIT),
         );
         assert_eq!(hook.asks(), 4, "only the first request asks the hook");
         assert!(answers.try_recv().is_ok());
@@ -454,13 +411,13 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn deposits_do_not_wait_for_each_other() {
-        let hook = LateHook::new(1, ParticipationDecision::Participate);
-        let silent = LateHook::new(usize::MAX, ParticipationDecision::Participate);
+        let hook = LateHook::new(1, Decision::Proceed);
+        let silent = LateHook::new(usize::MAX, Decision::Proceed);
         let (requests, mut answers) = ParticipationRequests::new();
-        let (held, other) = (request(7), request(8));
+        let deposit = request();
         tokio::join!(
-            requests.ask(Some(&silent), &held, ANSWER_WAIT),
-            requests.ask(Some(&hook), &other, ANSWER_WAIT),
+            requests.ask(Some(&silent), 7, &deposit, ANSWER_WAIT),
+            requests.ask(Some(&hook), 8, &deposit, ANSWER_WAIT),
         );
         assert_eq!(answers.try_recv().map(|answer| answer.deposit_idx), Ok(8));
         assert!(answers.try_recv().is_err());
@@ -470,17 +427,17 @@ mod tests {
     async fn a_panicking_hook_does_not_block_the_next_request() {
         let panicking = LateHook {
             answer: None,
-            ..LateHook::new(1, ParticipationDecision::Participate)
+            ..LateHook::new(1, Decision::Proceed)
         };
         let (requests, mut answers) = ParticipationRequests::new();
-        let deposit = request(7);
-        let outcome = AssertUnwindSafe(requests.ask(Some(&panicking), &deposit, Duration::ZERO))
+        let deposit = request();
+        let outcome = AssertUnwindSafe(requests.ask(Some(&panicking), 7, &deposit, Duration::ZERO))
             .catch_unwind()
             .await;
         assert!(outcome.is_err());
 
-        let hook = LateHook::new(1, ParticipationDecision::Participate);
-        requests.ask(Some(&hook), &deposit, Duration::ZERO).await;
+        let hook = LateHook::new(1, Decision::Proceed);
+        requests.ask(Some(&hook), 7, &deposit, Duration::ZERO).await;
         assert!(answers.try_recv().is_ok());
     }
 
@@ -489,15 +446,12 @@ mod tests {
     #[derive(Debug)]
     struct WithdrawalHook {
         answer_on: usize,
-        answers: Vec<(BitcoinBlockHeight, FulfillmentDecidedEvent)>,
-        asked: Mutex<Vec<WithdrawalFulfillmentRequest>>,
+        answers: Vec<(BitcoinBlockHeight, Decision)>,
+        asked: Mutex<Vec<WithdrawalRequest>>,
     }
 
     impl WithdrawalHook {
-        fn new(
-            answer_on: usize,
-            answers: impl Into<Vec<(BitcoinBlockHeight, FulfillmentDecidedEvent)>>,
-        ) -> Self {
+        fn new(answer_on: usize, answers: impl Into<Vec<(BitcoinBlockHeight, Decision)>>) -> Self {
             Self {
                 answer_on,
                 answers: answers.into(),
@@ -511,37 +465,31 @@ mod tests {
     }
 
     impl SidecarHook for WithdrawalHook {
-        fn deposit_participation(
-            &self,
-            _request: &DepositParticipationRequest,
-        ) -> Option<ParticipationDecision> {
-            None
+        fn deposit_participation(&self, _request: &DepositRequest) -> Decision {
+            Decision::Defer
         }
 
-        fn withdrawal_fulfillment(
-            &self,
-            request: &WithdrawalFulfillmentRequest,
-        ) -> Option<FulfillmentDecidedEvent> {
+        fn withdrawal_fulfillment(&self, request: &WithdrawalRequest) -> Decision {
             let mut asked = self.asked.lock().unwrap();
             asked.push(request.clone());
-            let (_, decision) = self
-                .answers
+            self.answers
                 .iter()
-                .find(|(deadline, _)| *deadline == request.deadline)?;
-            (asked.len() >= self.answer_on).then_some(*decision)
+                .find(|(deadline, _)| *deadline == request.deadline)
+                .filter(|_| asked.len() >= self.answer_on)
+                .map_or(Decision::Defer, |(_, decision)| *decision)
         }
     }
 
     const DEADLINE: BitcoinBlockHeight = 500;
 
-    fn withdrawal(deadline: BitcoinBlockHeight) -> WithdrawalFulfillmentRequest {
-        WithdrawalFulfillmentRequest {
+    fn withdrawal(deadline: BitcoinBlockHeight) -> WithdrawalRequest {
+        WithdrawalRequest {
             deposit_idx: 7,
-            deadline,
-            recipient_desc: Descriptor::new_op_return(&[7; 20]).unwrap(),
-            amount: Amount::from_sat(1_000_000),
             assignee: TEST_POV_IDX,
+            deadline,
+            amount: Amount::from_sat(1_000_000),
             operator_fee: Amount::from_sat(1_000),
+            destination: Descriptor::new_op_return(&[7; 20]).unwrap(),
         }
     }
 
@@ -566,8 +514,8 @@ mod tests {
     /// The executor passes on whatever the hook decided; the state machine acts on it.
     #[tokio::test(start_paused = true)]
     async fn an_approval_and_a_decline_are_both_published() {
-        for decision in [APPROVED, DECLINED] {
-            let hook = WithdrawalHook::new(4, [(DEADLINE, decision)]);
+        for (answer, decision) in [(Decision::Proceed, APPROVED), (Decision::Decline, DECLINED)] {
+            let hook = WithdrawalHook::new(4, [(DEADLINE, answer)]);
             let (requests, mut decisions) = FulfillmentRequests::new();
             let request = withdrawal(DEADLINE);
             requests.ask(Some(&hook), &request, ANSWER_WAIT).await;
@@ -581,14 +529,17 @@ mod tests {
     /// publishes nothing.
     #[tokio::test(start_paused = true)]
     async fn a_later_duty_asks_again_after_a_decline_or_silence() {
-        for (answers, published) in [(vec![(DEADLINE, DECLINED)], Some(DECLINED)), (vec![], None)] {
+        for (answers, published) in [
+            (vec![(DEADLINE, Decision::Decline)], Some(DECLINED)),
+            (vec![], None),
+        ] {
             let hook = WithdrawalHook::new(1, answers);
             let (requests, mut decisions) = FulfillmentRequests::new();
             let request = withdrawal(DEADLINE);
             requests.ask(Some(&hook), &request, ANSWER_WAIT).await;
             assert_eq!(decisions.try_recv().ok(), published);
 
-            let approving = WithdrawalHook::new(1, [(DEADLINE, APPROVED)]);
+            let approving = WithdrawalHook::new(1, [(DEADLINE, Decision::Proceed)]);
             requests
                 .ask(Some(&approving), &request, Duration::ZERO)
                 .await;
@@ -599,7 +550,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn overlapping_requests_for_one_assignment_wait_and_answer_once() {
-        let hook = WithdrawalHook::new(4, [(DEADLINE, APPROVED)]);
+        let hook = WithdrawalHook::new(4, [(DEADLINE, Decision::Proceed)]);
         let (requests, mut decisions) = FulfillmentRequests::new();
         let request = withdrawal(DEADLINE);
         tokio::join!(
@@ -615,7 +566,7 @@ mod tests {
     /// about.
     #[tokio::test(start_paused = true)]
     async fn a_wait_on_an_old_assignment_does_not_hold_back_the_new_one() {
-        let hook = WithdrawalHook::new(1, [(DEADLINE + 1, APPROVED)]);
+        let hook = WithdrawalHook::new(1, [(DEADLINE + 1, Decision::Proceed)]);
         let (requests, mut decisions) = FulfillmentRequests::new();
         let (old, new) = (withdrawal(DEADLINE), withdrawal(DEADLINE + 1));
         tokio::join!(
@@ -630,6 +581,6 @@ mod tests {
     async fn a_stopped_event_loop_is_not_an_error() {
         let (requests, answers) = ParticipationRequests::new();
         drop(answers);
-        requests.ask(None, &request(7), Duration::ZERO).await;
+        requests.ask(None, 7, &request(), Duration::ZERO).await;
     }
 }

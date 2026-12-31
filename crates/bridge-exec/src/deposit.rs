@@ -24,6 +24,7 @@ use strata_bridge_primitives::{
     scripts::taproot::TaprootTweak,
     types::{BitcoinBlockHeight, DepositIdx, GraphIdx, OperatorIdx},
 };
+use strata_bridge_screening_api::{DepositRequest, WithdrawalRequest};
 use strata_bridge_sm::deposit::{
     config::DepositSMCfg,
     duties::{DepositDuty, NagDuty},
@@ -41,7 +42,7 @@ use crate::{
     fees::funding_fee_rate,
     mosaic_setup::ensure_evaluator_setups,
     output_handles::OutputHandles,
-    sidecar_hook::{self, DepositParticipationRequest, WithdrawalFulfillmentRequest},
+    sidecar_hook,
 };
 
 /// Executes the given deposit duty.
@@ -53,14 +54,12 @@ pub async fn execute_deposit_duty(
     match duty {
         DepositDuty::RequestParticipation {
             deposit_idx,
-            covenant,
             deposit_request_outpoint,
             amount,
         } => {
             request_participation(
                 &output_handles,
                 *deposit_idx,
-                *covenant,
                 *deposit_request_outpoint,
                 *amount,
             )
@@ -372,22 +371,21 @@ pub async fn execute_deposit_duty(
 async fn request_participation(
     output_handles: &OutputHandles,
     deposit_idx: DepositIdx,
-    covenant: CovenantId,
     deposit_request_outpoint: OutPoint,
     amount: Amount,
 ) -> Result<(), ExecutorError> {
     info!(%deposit_idx, %deposit_request_outpoint, %amount, "requesting participation decision");
 
-    let request = DepositParticipationRequest {
-        deposit_idx,
-        covenant,
-        deposit_request_outpoint,
+    let request = DepositRequest {
+        drt_txid: deposit_request_outpoint.txid,
+        drt_vout: deposit_request_outpoint.vout,
         amount,
     };
     output_handles
         .participation_requests
         .ask(
             output_handles.sidecar_hook.as_deref(),
+            deposit_idx,
             &request,
             sidecar_hook::ANSWER_WAIT,
         )
@@ -563,13 +561,14 @@ async fn request_fulfillment_decision(
     }
 
     info!(%deposit_idx, %deadline, dest=%recipient_desc, "requesting withdrawal fulfillment decision");
-    let request = WithdrawalFulfillmentRequest::new(
+    let request = WithdrawalRequest {
         deposit_idx,
         assignee,
         deadline,
-        recipient_desc,
-        deposit_cfg,
-    );
+        amount: deposit_cfg.deposit_amount(),
+        operator_fee: deposit_cfg.operator_fee(),
+        destination: recipient_desc,
+    };
     output_handles
         .fulfillment_requests
         .ask(
