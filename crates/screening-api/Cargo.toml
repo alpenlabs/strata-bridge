@@ -11,4 +11,8 @@ strata-bridge-primitives.workspace = true
 
 bitcoin.workspace = true
 bitcoin-bosd.workspace = true
+blake3.workspace = true
 hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_with.workspace = true

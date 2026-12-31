@@ -1,6 +1,6 @@
 //! The question the bridge asks: one [`Action`], wrapped in an [`AssessmentRequest`].
 
-use std::fmt;
+use std::{fmt, str::FromStr};
 
 use bitcoin::{Amount, Txid};
 use bitcoin_bosd::Descriptor;
@@ -60,7 +60,7 @@ pub enum Action {
     WithdrawalRequest(WithdrawalRequest),
 }
 
-/// One question to the screening service.
+/// One question to the screening service. The [`wire`](crate::wire) module defines its encoding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssessmentRequest {
     /// The protocol version; [`PROTOCOL_VERSION`] for requests built with [`Self::new`].
@@ -76,6 +76,15 @@ impl AssessmentRequest {
             version: PROTOCOL_VERSION,
             action,
         }
+    }
+
+    /// The request's identity: the blake3 hash of its wire encoding.
+    ///
+    /// Every field takes part, so no two different requests share an ID. Changing the encoding
+    /// changes every ID, and is a protocol change.
+    pub fn id(&self) -> RequestId {
+        let bytes = serde_json::to_vec(self).expect("a wire request holds only JSON-safe fields");
+        RequestId::from_bytes(blake3::hash(&bytes).into())
     }
 }
 
@@ -104,5 +113,15 @@ impl fmt::Display for RequestId {
 impl fmt::Debug for RequestId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "RequestId({self})")
+    }
+}
+
+impl FromStr for RequestId {
+    type Err = hex::FromHexError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let mut bytes = [0; 32];
+        hex::decode_to_slice(s, &mut bytes)?;
+        Ok(Self(bytes))
     }
 }

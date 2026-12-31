@@ -12655,7 +12655,11 @@ version = "0.1.0"
 dependencies = [
  "bitcoin",
  "bitcoin-bosd 0.14.0",
+ "blake3",
  "hex",
+ "serde",
+ "serde_json",
+ "serde_with",
  "strata-bridge-primitives",
 ]
 

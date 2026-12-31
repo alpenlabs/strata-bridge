@@ -8,9 +8,24 @@
 //!   or a [`WithdrawalRequest`] assigned to this node to pay.
 //! - [`Assessment`] answers with a [`Decision`] (`Proceed`, `Decline` or `Defer`), bound to the
 //!   [`RequestId`] of that request, and valid only for a bounded time.
+//!
+//! These types say what is exchanged. The [`wire`] module alone says how it is encoded.
+//!
+//! # Rules both sides rely on
+//!
+//! - **Silence is never a decision.** The bridge acts only on a `Proceed` or `Decline` that passes
+//!   [`Assessment::valid_for`]. No answer, a transport error, a malformed, stale or mismatched
+//!   answer, and `Defer` all leave the action waiting, and the bridge asks again later.
+//! - **`Defer` is not an error.** A healthy service that cannot decide yet (a lookup is slow, data
+//!   has not arrived, a manual review is queued) answers `Defer`.
+//! - **Deployment settings stay in configuration.** Which network each side runs on, which policy
+//!   the service applies, and how the two are paired are set and checked at deployment, not carried
+//!   on the wire. The only compatibility field is [`PROTOCOL_VERSION`].
 
 mod assessment;
 mod request;
+
+pub mod wire;
 
 pub use assessment::{Assessment, Decision, unix_ms};
 pub use request::{
