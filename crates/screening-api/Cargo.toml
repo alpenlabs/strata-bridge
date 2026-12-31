@@ -1,0 +1,14 @@
+[package]
+name = "strata-bridge-screening-api"
+version = "0.1.0"
+edition = "2024"
+
+[lints]
+workspace = true
+
+[dependencies]
+strata-bridge-primitives.workspace = true
+
+bitcoin.workspace = true
+bitcoin-bosd.workspace = true
+hex.workspace = true

@@ -20,6 +20,7 @@ members = [
   "crates/p2p-types",
   "crates/primitives",
   "crates/rpc",
+  "crates/screening-api",
   "crates/secret-service-client",
   "crates/secret-service-proto",
   "crates/secret-service-server",
@@ -80,6 +81,7 @@ strata-bridge-primitives = { path = "crates/primitives" }
 strata-bridge-proof = { path = "crates/proofs/bridge-proof", default-features = false }
 strata-bridge-proof-common = { path = "crates/proofs/common" }
 strata-bridge-rpc = { path = "crates/rpc" }
+strata-bridge-screening-api = { path = "crates/screening-api" }
 strata-bridge-sm = { path = "crates/bridge-sm" }
 strata-bridge-sp1-guest-builder = { path = "guest-builder/sp1" }
 strata-bridge-test-utils = { path = "crates/test-utils" }
