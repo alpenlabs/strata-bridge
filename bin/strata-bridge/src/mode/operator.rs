@@ -56,6 +56,7 @@ pub(crate) async fn bootstrap(
     // misconfigured node fails fast
     startup_checks::verify_timelock_ordering(&params, &config)?;
     let fee_limits = startup_checks::check_fee_config(&config)?;
+    let sidecar_hook = startup_checks::check_screening_sidecar(&params, &config)?;
 
     debug!("initializing asm rpc client");
     let asm_rpc_client = init_asm_rpc_client(&config.asm_rpc);
@@ -200,6 +201,7 @@ pub(crate) async fn bootstrap(
         &params,
         &config,
         fee_limits,
+        sidecar_hook,
         operator_table,
         &s2_client,
         mosaic_client,

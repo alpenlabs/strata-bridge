@@ -12242,6 +12242,7 @@ dependencies = [
  "strata-bridge-primitives",
  "strata-bridge-proof",
  "strata-bridge-rpc",
+ "strata-bridge-screening-client",
  "strata-bridge-sm",
  "strata-bridge-test-utils",
  "strata-bridge-tx-graph",
@@ -12664,6 +12665,26 @@ dependencies = [
  "serde_json",
  "serde_with",
  "strata-bridge-primitives",
+]
+
+[[package]]
+name = "strata-bridge-screening-client"
+version = "0.1.0"
+dependencies = [
+ "algebra",
+ "anyhow",
+ "async-trait",
+ "bitcoin",
+ "bitcoin-bosd 0.14.0",
+ "jsonrpsee",
+ "serde",
+ "strata-bridge-exec",
+ "strata-bridge-screening-api",
+ "thiserror 2.0.18",
+ "tokio",
+ "toml 0.8.23",
+ "tracing",
+ "url",
 ]
 
 [[package]]

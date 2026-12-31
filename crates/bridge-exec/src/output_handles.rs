@@ -73,7 +73,8 @@ pub struct OutputHandles {
     /// Host used to generate bridge counterproofs.
     pub counterproof_host: BridgeCounterproofHost,
 
-    /// The sidecar hook that decides whether this node acts, if `[sidecar]` is set in the config.
+    /// The sidecar hook that decides whether this node acts, if `[screening_sidecar]` is enabled
+    /// in the config.
     pub sidecar_hook: Option<Arc<dyn SidecarHook>>,
 
     /// Asks whether this node takes part in a deposit, and publishes the decision as a local

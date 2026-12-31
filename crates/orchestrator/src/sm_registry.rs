@@ -920,7 +920,7 @@ mod tests {
     use std::{
         num::NonZero,
         sync::Arc,
-        time::{Duration, SystemTime, UNIX_EPOCH},
+        time::{SystemTime, UNIX_EPOCH},
     };
 
     use bitcoin::{
@@ -1141,7 +1141,7 @@ mod tests {
                 destination: recipient_desc.clone(),
             };
             let (requests, mut decisions) = FulfillmentRequests::new();
-            requests.ask(None, &request, Duration::ZERO).await;
+            requests.ask(None, &request).await;
             let decision = decisions.try_recv().expect("no hook approves at once");
             let batch =
                 apply_offchain_event(&mut registry, &UnifiedEvent::FulfillmentDecided(decision));

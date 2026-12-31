@@ -1,0 +1,27 @@
+[package]
+name = "strata-bridge-screening-client"
+version = "0.1.0"
+edition = "2024"
+
+[lints]
+workspace = true
+
+[dependencies]
+strata-bridge-exec.workspace = true
+strata-bridge-screening-api = { workspace = true, features = ["client"] }
+
+algebra.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+bitcoin.workspace = true
+jsonrpsee = { workspace = true, features = ["http-client"] }
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+bitcoin-bosd.workspace = true
+jsonrpsee = { workspace = true, features = ["server"] }
+tokio.workspace = true
+toml.workspace = true

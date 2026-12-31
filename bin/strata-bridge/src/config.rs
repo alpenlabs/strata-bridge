@@ -23,6 +23,7 @@ use strata_bridge_exec::{
 use strata_bridge_p2p_service::GossipsubScoringPreset;
 use strata_bridge_primitives::types::OperatorIdx;
 pub(crate) use strata_bridge_proof::ProofBackendConfig;
+use strata_bridge_screening_client::ScreeningSidecarConfig;
 
 /// Default cadence for the CPFP bump-check timer — see [`Config::cpfp_bump_check_interval`]. The
 /// default must exceed [`QUOTE_TTL`], so that each tick of an idle node reads a new quote.
@@ -150,6 +151,14 @@ pub(crate) struct Config {
     /// where `estimatesmartfee` is unreliable should configure the mempool-explorer variant.
     #[serde(default)]
     pub fee_source: FeeSourceConfig,
+
+    /// The screening sidecar this node asks before taking part in a deposit request or paying a
+    /// withdrawal. With it set, a new deposit under the cap waits in `Registered`, with its graphs
+    /// waiting, until the sidecar decides. Disabled by default: such a deposit is then accepted
+    /// when it is registered. If the section is removed, deposits still in `Registered` are
+    /// accepted without screening on the first new block after the node starts.
+    #[serde(default)]
+    pub screening_sidecar: ScreeningSidecarConfig,
 
     /// Configuration required to connector to a _local_ instance of the secret service server.
     pub secret_service_client: SecretServiceConfig,
