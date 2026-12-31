@@ -98,6 +98,9 @@ Each of these crates connects the node to one external process.
 - [`crates/screening-api`](../crates/screening-api) (`strata-bridge-screening-api`): the types and
   the wire format that the node shares with a screening service. See
   [screening-api.md](screening-api.md).
+- [`crates/screening-client`](../crates/screening-client) (`strata-bridge-screening-client`): the
+  client that asks the operator's screening sidecar over that API. See
+  [screening-sidecar.md](screening-sidecar.md).
 - [`crates/db`](../crates/db) (`strata-bridge-db`): the FoundationDB layout, the row encodings
   and the client. See [storage.md](storage.md).
 

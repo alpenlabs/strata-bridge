@@ -37,7 +37,8 @@ Protocol objects:
 Integrations:
 
 - [Peer-to-peer layer](p2p.md), [ASM integration](asm.md), [Mosaic integration](mosaic.md),
-  [Secret service](secret-service.md), [Storage](storage.md), [Screening API](screening-api.md).
+  [Secret service](secret-service.md), [Storage](storage.md), [Screening API](screening-api.md),
+  [Screening sidecar](screening-sidecar.md).
 
 Contributing:
 

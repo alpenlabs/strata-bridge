@@ -326,13 +326,13 @@ ends.
 Executors never carry a confirmation back to a state machine. The machines learn what happened
 on chain from buried blocks, which arrive through the same tracker. They have no other source.
 
-A participation decision reaches a deposit as an ordinary event too. A deposit in `Registered`
-emits a duty that asks whether this node takes part in it. It does so when it is registered, and
-again on every new block. The retry tick does not repeat this duty. The decision arrives as a
+A participation decision reaches a deposit as an ordinary event too. A deposit in `Registered` emits
+a duty that asks whether this node takes part in it. It does so when it is registered, and again on
+every new block. The retry tick does not repeat this duty. The decision arrives as a
 `ParticipationDecided` event, and the state machine does not depend on who produced it. Today it
-comes from this node's executor, which asks the sidecar if one is configured and publishes the
-decision on a local channel that the multiplexer reads. A late or repeated decision finds the
-deposit already decided and changes nothing.
+comes from this node's executor, which asks the [screening sidecar](screening-sidecar.md) if one is
+configured and publishes the decision on a local channel that the multiplexer reads. A late or
+repeated decision finds the deposit already decided and changes nothing.
 
 Fees and the planning of CPFP children are in [wallet.md](wallet.md). The driver and its
 package state machine are in [tx-driver.md](tx-driver.md). The executor catalogue is in
