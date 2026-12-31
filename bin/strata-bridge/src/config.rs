@@ -12,6 +12,7 @@ use std::{
 
 use bitcoin::{BlockHash, secp256k1::PublicKey};
 use libp2p::Multiaddr;
+use moho_types::MohoStateCommitment;
 use serde::{Deserialize, Serialize};
 use strata_bridge_asm_events::config::AsmRpcConfig;
 pub(crate) use strata_bridge_counterproof::ProofBackendConfig as CounterproofBackendConfig;
@@ -194,6 +195,9 @@ pub(crate) struct Config {
     #[serde(default)]
     pub proof_call_retry: ProofRetryConfig,
 
+    /// Whether, and against which Moho state, startup checks ASM's prover genesis.
+    pub asm_prover_genesis: AsmProverGenesisConfig,
+
     /// Developer/experimentation mode. When `true`, the startup consistency checks are skipped.
     #[serde(default)]
     pub dev: bool,
@@ -206,6 +210,35 @@ pub(crate) struct Config {
     /// Configuration for process-level metrics exporters.
     #[serde(default)]
     pub metrics: MetricsConfig,
+}
+
+/// The startup check of ASM's prover genesis. Either variant has to be written out: an absent key
+/// is a config error.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AsmProverGenesisConfig {
+    /// Startup fails unless ASM holds this Moho state.
+    Expected(ExpectedAsmProverGenesis),
+
+    /// Startup does not check ASM's prover genesis.
+    Unchecked,
+}
+
+/// The Moho state that ASM proving starts from, and the Bitcoin block it was committed at.
+///
+/// The bridge-proof and counterproof ELFs bake this state in as their genesis, so the values here
+/// must be the ones those ELFs were built with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ExpectedAsmProverGenesis {
+    /// Height of the Bitcoin block the state was committed at.
+    pub height: u64,
+
+    /// Hash of the block at [`Self::height`].
+    pub block_hash: BlockHash,
+
+    /// Commitment to the Moho state at that block, as 32 hex-encoded bytes.
+    pub moho_state_commitment: MohoStateCommitment,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -631,6 +664,7 @@ pub(crate) const BASE_TOML: &str = r#"
             counterproof_delay_blocks = 6
             max_fee_rate = 10 # sats/vbyte
             max_active_deposits = 2
+            asm_prover_genesis = "unchecked"
 
             [secret_service_client]
             server_addr = "localhost:1234"
@@ -789,6 +823,36 @@ mod tests {
         let config = toml::from_str::<Config>(&without_cap).unwrap();
 
         assert_eq!(config.max_active_deposits, None);
+    }
+
+    #[test]
+    fn asm_prover_genesis_must_be_written_out() {
+        assert_eq!(
+            test_config().asm_prover_genesis,
+            AsmProverGenesisConfig::Unchecked
+        );
+
+        let base = format!("{BASE_TOML}\n{OPERATOR_WALLET_TOML}");
+        let unchecked = "asm_prover_genesis = \"unchecked\"\n";
+        let absent = base.replace(unchecked, "");
+        assert!(
+            toml::from_str::<Config>(&absent).is_err(),
+            "an absent key must not mean unchecked"
+        );
+
+        let hash = "07".repeat(32);
+        let expected = format!(
+            "{absent}\n[asm_prover_genesis.expected]\nheight = 100\nblock_hash = \
+             \"{hash}\"\nmoho_state_commitment = \"0x{hash}\"\n"
+        );
+        let AsmProverGenesisConfig::Expected(genesis) = toml::from_str::<Config>(&expected)
+            .unwrap()
+            .asm_prover_genesis
+        else {
+            panic!("the expected table must parse as the expected variant");
+        };
+        assert_eq!(genesis.height, 100);
+        assert_eq!(genesis.moho_state_commitment.inner(), &[7; 32]);
     }
 
     #[test]

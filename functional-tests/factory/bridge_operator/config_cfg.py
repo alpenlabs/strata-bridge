@@ -154,6 +154,7 @@ class BridgeOperatorConfig:
     counterproof_delay_blocks: int
     max_fee_rate: int
     max_active_deposits: int | None
+    asm_prover_genesis: str | dict
     dev: bool
     allow_unsafe_timelocks: bool
     secret_service_client: SecretServiceClientConfig

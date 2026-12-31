@@ -87,6 +87,8 @@ pub(crate) async fn bootstrap(
     verify_btc_network(&btc_rpc_client, params.network).await?;
     if !config.dev {
         startup_checks::verify_bitcoin_node(&btc_rpc_client).await?;
+        startup_checks::verify_asm_prover_genesis(&config, &asm_rpc_client, &btc_rpc_client)
+            .await?;
     }
     let cur_height = btc_rpc_client.get_block_count().await?;
     info!(%cur_height, network = %params.network, "bitcoin client initialized and synced");

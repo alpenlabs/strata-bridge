@@ -6,10 +6,11 @@ use std::fmt::Debug;
 
 use algebra::retry::{Strategy, retry_with};
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use bitcoin::{Address, Amount, FeeRate, Script, secp256k1::SECP256K1};
+use bitcoin::{Address, Amount, BlockHash, FeeRate, Script, secp256k1::SECP256K1};
 use bitcoin_bosd::Descriptor;
 use bitcoind_async_client::{Client as BitcoinClient, traits::Reader};
-use jsonrpsee::http_client::HttpClient;
+use jsonrpsee::{core::ClientError, http_client::HttpClient};
+use moho_types::MohoState;
 use mosaic_rpc_api::MosaicRpcClient;
 use mosaic_rpc_types::RpcCircuitInfoEntry;
 use operator_wallet::{OperatorWallet, REPLACEMENT_INCREMENT_SAT_PER_VB, SqliteStore};
@@ -18,7 +19,7 @@ use secret_service_client::SecretServiceClient;
 use secret_service_proto::v2::traits::{SchnorrSigner, SecretService};
 use serde::Deserialize;
 use strata_asm_params::{AsmGenesisParams, AsmParams};
-use strata_asm_rpc::traits::AsmControlApiClient;
+use strata_asm_rpc::traits::{AsmControlApiClient, AsmMohoApiClient};
 use strata_bridge_asm_events::config::AsmRpcConfig;
 use strata_bridge_common::params::Params;
 use strata_bridge_counterproof::BridgeCounterproofHost;
@@ -27,9 +28,9 @@ use strata_bridge_primitives::types::OperatorIdx;
 use strata_bridge_proof::BridgeProofHost;
 use strata_predicate::PredicateKey;
 use tokio::time;
-use tracing::warn;
+use tracing::{info, warn};
 
-use crate::config::{Config, MosaicConfig};
+use crate::config::{AsmProverGenesisConfig, Config, ExpectedAsmProverGenesis, MosaicConfig};
 
 /// Oldest Bitcoin Core the bridge runs against, in `getnetworkinfo.version` form. The RPC client
 /// parses v30 response shapes, and v30 raised the `OP_RETURN` size that the bridge proof needs.
@@ -298,23 +299,108 @@ pub(in crate::mode) fn check_fee_config(config: &Config) -> Result<FeeLimits> {
 }
 
 async fn fetch_asm_params(client: &HttpClient, config: &AsmRpcConfig) -> Result<AsmParams> {
+    call_asm(client, config, "params", |client| async move {
+        client.get_params().await
+    })
+    .await
+}
+
+/// Makes one ASM RPC call under the timeout and retries of `config`; `what` names it in logs.
+async fn call_asm<T, F, Fut>(
+    client: &HttpClient,
+    config: &AsmRpcConfig,
+    what: &'static str,
+    call: F,
+) -> Result<T>
+where
+    T: Send + 'static,
+    F: Fn(HttpClient) -> Fut + Send + 'static,
+    Fut: Future<Output = Result<T, ClientError>> + Send + 'static,
+{
     let timeout = config.request_timeout;
     let client = client.clone();
     retry_with(config.retry_strategy(), move || {
-        let client = client.clone();
+        let attempt = call(client.clone());
         async move {
-            match time::timeout(timeout, client.get_params()).await {
-                Ok(Ok(params)) => Ok(params),
+            match time::timeout(timeout, attempt).await {
+                Ok(Ok(value)) => Ok(value),
                 Ok(Err(err)) => Err(anyhow::Error::from(err)),
                 Err(_) => Err(anyhow!("request timed out after {timeout:?}")),
             }
             .map_err(|err| {
-                warn!(%err, "failed to fetch ASM params");
+                warn!(%err, what, "failed to fetch from ASM");
                 err
             })
         }
     })
     .await
+}
+
+/// ASM holds the configured prover genesis: the Moho state the proof guests are anchored at.
+/// Does nothing when the config says `unchecked`.
+pub(in crate::mode) async fn verify_asm_prover_genesis(
+    config: &Config,
+    asm_rpc_client: &HttpClient,
+    btc_client: &BitcoinClient,
+) -> Result<()> {
+    let expected = match &config.asm_prover_genesis {
+        AsmProverGenesisConfig::Expected(expected) => expected,
+        AsmProverGenesisConfig::Unchecked => {
+            warn!("asm_prover_genesis is unchecked; skipping the ASM prover genesis check");
+            return Ok(());
+        }
+    };
+
+    let node_block_hash = btc_client
+        .get_block_hash(expected.height)
+        .await
+        .with_context(|| format!("fetching the block at height {}", expected.height))?;
+    let block_hash = expected.block_hash;
+    let moho_state = call_asm(
+        asm_rpc_client,
+        &config.asm_rpc,
+        "moho state",
+        move |client| async move { client.get_moho_state(block_hash).await },
+    )
+    .await
+    .context("fetching the Moho state at asm_prover_genesis from ASM")?;
+
+    check_asm_prover_genesis(expected, node_block_hash, moho_state.as_ref())
+        .context("asm_prover_genesis mismatch")?;
+    info!(
+        height = expected.height,
+        %block_hash,
+        "ASM holds the configured prover genesis"
+    );
+    Ok(())
+}
+
+fn check_asm_prover_genesis(
+    expected: &ExpectedAsmProverGenesis,
+    node_block_hash: BlockHash,
+    moho_state: Option<&MohoState>,
+) -> Result<()> {
+    ensure!(
+        node_block_hash == expected.block_hash,
+        "block_hash {} is not the block at height {}: the bitcoin node reports {node_block_hash}",
+        expected.block_hash,
+        expected.height,
+    );
+    let Some(moho_state) = moho_state else {
+        bail!(
+            "ASM has no Moho state at block {} (height {}); it has not processed that block yet",
+            expected.block_hash,
+            expected.height,
+        );
+    };
+    let seen = moho_state.compute_commitment();
+    ensure!(
+        seen == expected.moho_state_commitment,
+        "moho_state_commitment {} does not match the {seen} that ASM holds at block {}",
+        expected.moho_state_commitment,
+        expected.block_hash,
+    );
+    Ok(())
 }
 
 async fn fetch_mosaic_circuit_defs(
@@ -469,7 +555,8 @@ fn ensure_eq<T: PartialEq + Debug>(label: &str, bridge_value: T, peer_value: T) 
 
 #[cfg(test)]
 mod tests {
-    use bitcoin::ScriptBuf;
+    use bitcoin::{ScriptBuf, hashes::Hash};
+    use moho_types::{ExportState, InnerStateCommitment};
     use mosaic_rpc_types::{RpcByte32, RpcCircuitInfo};
     use strata_asm_params::{BridgeInitConfig, SubprotocolInstance};
     use strata_bridge_common::params::TimelockOrderingError;
@@ -706,6 +793,50 @@ mod tests {
                 num_input_wires: 0,
                 num_output_wires: 0,
             },
+        }
+    }
+
+    fn moho_state(inner: u8) -> MohoState {
+        MohoState::new(
+            InnerStateCommitment::from([inner; 32]),
+            PredicateKey::always_accept(),
+            ExportState::new(vec![]).expect("empty export state is valid"),
+        )
+    }
+
+    fn prover_genesis(state: &MohoState) -> ExpectedAsmProverGenesis {
+        ExpectedAsmProverGenesis {
+            height: 100,
+            block_hash: BlockHash::from_byte_array([7; 32]),
+            moho_state_commitment: state.compute_commitment(),
+        }
+    }
+
+    #[test]
+    fn prover_genesis_that_asm_holds_passes() {
+        let state = moho_state(1);
+        let expected = prover_genesis(&state);
+        check_asm_prover_genesis(&expected, expected.block_hash, Some(&state))
+            .expect("the state ASM holds matches");
+    }
+
+    #[test]
+    fn prover_genesis_mismatches_fail() {
+        let state = moho_state(1);
+        let expected = prover_genesis(&state);
+        let other_block = BlockHash::from_byte_array([8; 32]);
+        let other_state = moho_state(2);
+
+        let cases = [
+            ("is not the block at height", other_block, Some(&state)),
+            ("has no Moho state", expected.block_hash, None),
+            ("does not match", expected.block_hash, Some(&other_state)),
+        ];
+        for (needle, node_block_hash, seen) in cases {
+            let err = check_asm_prover_genesis(&expected, node_block_hash, seen)
+                .expect_err("mismatch must fail")
+                .to_string();
+            assert!(err.contains(needle), "expected `{needle}`, got: {err}");
         }
     }
 

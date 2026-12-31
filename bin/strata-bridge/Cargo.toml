@@ -51,6 +51,7 @@ jsonrpsee = { workspace = true, features = ["client", "server"] }
 libp2p.workspace = true
 libp2p-identity.workspace = true
 metrics.workspace = true
+moho-types = { workspace = true, features = ["serde"] }
 rustls-pemfile.workspace = true
 secp256k1.workspace = true
 serde.workspace = true
