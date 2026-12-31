@@ -12650,6 +12650,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "strata-bridge-screening-api"
+version = "0.1.0"
+dependencies = [
+ "bitcoin",
+ "bitcoin-bosd 0.14.0",
+ "hex",
+ "strata-bridge-primitives",
+]
+
+[[package]]
 name = "strata-bridge-sm"
 version = "0.1.0"
 dependencies = [
