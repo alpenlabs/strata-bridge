@@ -57,6 +57,9 @@ pub fn route(event: &UnifiedEvent, registry: &SMRegistry) -> Vec<SMId> {
 
         // The deposit's own state machine decides whether the decision still applies.
         UnifiedEvent::ParticipationDecided(answer) => route_deposit(registry, answer.deposit_idx),
+        UnifiedEvent::FulfillmentDecided(decision) => {
+            route_deposit(registry, decision.deposit_idx())
+        }
 
         UnifiedEvent::OuroborosMessage(msg) => route_gossipsub_msg(registry, &msg.publish),
         UnifiedEvent::GossipMessage(gossipsub_msg) => {
@@ -166,8 +169,10 @@ mod tests {
         NagRequest, NagRequestPayload, PartialSignature, PayoutDescriptor, PubNonce,
     };
     use strata_bridge_primitives::types::{GraphIdx, P2POperatorPubKey};
+    use strata_bridge_sm::deposit::events::FulfillmentDecidedEvent;
     use strata_bridge_test_utils::{
         arbitrary_generator::ArbitraryGenerator,
+        bridge_fixtures::TEST_POV_IDX,
         musig2::{generate_partial_signature, generate_pubnonce},
     };
 
@@ -270,6 +275,20 @@ mod tests {
             UnifiedEvent::ParticipationDecided(ParticipationAnswer {
                 deposit_idx,
                 decision: ParticipationDecision::Participate,
+            })
+        };
+
+        assert_eq!(route(&decided(1), &registry), vec![SMId::Deposit(1)]);
+        assert!(route(&decided(99), &registry).is_empty());
+    }
+
+    #[test]
+    fn route_fulfillment_decided_reaches_only_its_deposit() {
+        let registry = test_populated_registry(2);
+        let decided = |deposit_idx| {
+            UnifiedEvent::FulfillmentDecided(FulfillmentDecidedEvent::Declined {
+                deposit_idx,
+                assignee: TEST_POV_IDX,
             })
         };
 

@@ -15,7 +15,7 @@ use strata_bridge_proof::BridgeProofHost;
 use strata_mosaic_client_api::MosaicClientApi;
 use tokio::sync::{Mutex, RwLock};
 
-use crate::sidecar_hook::{ParticipationRequests, SidecarHook};
+use crate::sidecar_hook::{FulfillmentRequests, ParticipationRequests, SidecarHook};
 
 /// The handles for external services that need to be accessed by the executors.
 ///
@@ -80,6 +80,10 @@ pub struct OutputHandles {
     /// event.
     pub participation_requests: ParticipationRequests,
 
+    /// Asks whether this node pays a withdrawal assigned to it, and publishes the decision as a
+    /// local event.
+    pub fulfillment_requests: FulfillmentRequests,
+
     /// X-only key of this operator's musig2 signer: its btc key in the operator table.
     pub operator_musig2_pubkey: XOnlyPublicKey,
 
@@ -105,6 +109,7 @@ impl fmt::Debug for OutputHandles {
             .field("counterproof_host", &"<BridgeCounterproofHost>")
             .field("sidecar_hook", &self.sidecar_hook)
             .field("participation_requests", &self.participation_requests)
+            .field("fulfillment_requests", &self.fulfillment_requests)
             .finish()
     }
 }

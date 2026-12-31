@@ -13,7 +13,9 @@ use strata_bridge_primitives::{
     types::{OperatorIdx, P2POperatorPubKey},
 };
 use strata_bridge_sm::{
-    deposit::events::{self as DepositEvents, DepositEvent, RetryTickEvent},
+    deposit::events::{
+        self as DepositEvents, DepositEvent, FulfillmentDecidedEvent, RetryTickEvent,
+    },
     graph::events::{self as GraphEvents, AdaptorsVerifiedEvent, GraphEvent},
     stake::events::{self as StakeEvents, StakeEvent},
 };
@@ -71,6 +73,10 @@ pub(crate) fn classify(
 
         UnifiedEvent::ParticipationDecided(answer) => classify_participation_decided(sm_id, answer),
 
+        UnifiedEvent::FulfillmentDecided(decision) => {
+            classify_fulfillment_decided(sm_id, *decision)
+        }
+
         // Safe harbour is not deposit-scoped; it is handled by the pipeline/registry directly and
         // never routed to an SM, so there is nothing to classify.
         UnifiedEvent::Block(_) | UnifiedEvent::Shutdown | UnifiedEvent::SafeHarbour(_) => None,
@@ -92,6 +98,17 @@ fn classify_participation_decided(sm_id: &SMId, answer: &ParticipationAnswer) ->
         },
     };
     Some(DepositEvent::ParticipationDecided(event).into())
+}
+
+/// Classifies the decision on paying a withdrawal for the deposit it is about.
+fn classify_fulfillment_decided(
+    sm_id: &SMId,
+    decision: FulfillmentDecidedEvent,
+) -> Option<SMEvent> {
+    if *sm_id != SMId::Deposit(decision.deposit_idx()) {
+        return None;
+    }
+    Some(DepositEvent::FulfillmentDecided(decision).into())
 }
 
 /// Classifies a routed event while preserving intentional recipient filtering as a separate
@@ -853,6 +870,29 @@ mod tests {
                 *classified,
                 DepositEvent::ParticipationDecided(ref decided) if decided.participate == expected
             ));
+            assert!(classify(&SMId::Deposit(1), &event, &registry).is_none());
+        }
+    }
+
+    #[test]
+    fn classify_fulfillment_decided_reaches_only_its_deposit() {
+        let registry = test_populated_registry(2);
+        for decision in [
+            FulfillmentDecidedEvent::Approved {
+                deposit_idx: 0,
+                assignee: 2,
+            },
+            FulfillmentDecidedEvent::Declined {
+                deposit_idx: 0,
+                assignee: 2,
+            },
+        ] {
+            let event = UnifiedEvent::FulfillmentDecided(decision);
+            let Some(SMEvent::Deposit(classified)) = classify(&SMId::Deposit(0), &event, &registry)
+            else {
+                panic!("expected a deposit event");
+            };
+            assert_eq!(*classified, DepositEvent::FulfillmentDecided(decision));
             assert!(classify(&SMId::Deposit(1), &event, &registry).is_none());
         }
     }
