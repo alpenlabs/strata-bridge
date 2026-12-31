@@ -1,7 +1,7 @@
 //! Unit tests for process_retry_tick.
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeMap;
 
     use musig2::AggNonce;
 
@@ -32,7 +32,7 @@ mod tests {
     }
 
     #[test]
-    fn test_retry_tick_emits_fulfill_withdrawal_request_in_assigned_when_pov_is_assignee() {
+    fn test_retry_tick_emits_request_fulfillment_decision_in_assigned_when_pov_is_assignee() {
         let recipient_desc = random_p2tr_desc();
 
         test_handler_output(DepositHandlerOutput {
@@ -43,11 +43,9 @@ mod tests {
                 recipient_desc: recipient_desc.clone(),
             },
             event: DepositEvent::RetryTick(RetryTickEvent),
-            expected_duties: vec![DepositDuty::FulfillWithdrawalRequest {
+            expected_duties: vec![DepositDuty::RequestFulfillmentDecision {
                 deposit_idx: TEST_DEPOSIT_IDX,
-                covenant: test_sm_ctx().covenant(),
                 assignee: TEST_POV_IDX,
-                watchtowers: BTreeSet::from([1, 2]),
                 deadline: LATER_BLOCK_HEIGHT,
                 recipient_desc,
                 cfg: test_deposit_sm_cfg(),

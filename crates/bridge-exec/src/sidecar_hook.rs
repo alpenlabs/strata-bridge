@@ -8,6 +8,12 @@
 //!   to [`ANSWER_WAIT`], and publishes the decision as a local event ([`ParticipationAnswer`]). The
 //!   state machine does not depend on who produced that event. Without an answer nothing is
 //!   published, and the state machine emits the duty again on the next new block.
+//! - **Paying a withdrawal assigned to this node.** The deposit state machine emits a duty while it
+//!   is `Assigned` to this node. The executor of that duty asks
+//!   [`SidecarHook::withdrawal_fulfillment`] in the same way, and publishes the decision as a local
+//!   event ([`FulfillmentDecidedEvent`]). The state machine decides whether to pay. After a
+//!   decline, or without an answer, it emits the duty again on the next assignment update or retry
+//!   tick.
 
 use std::{
     collections::BTreeSet,
@@ -120,7 +126,8 @@ const ANSWER_POLL: Duration = Duration::from_millis(500);
 /// `None` and asks again every [`SIDECAR_RETRY_INTERVAL`].
 ///
 /// A deposit decision acts only on a deposit still in `Registered` and is persisted, so a late or
-/// repeated answer cannot revive a deposit that was taken back or already decided.
+/// repeated answer cannot revive a deposit that was taken back or already decided. A withdrawal
+/// decision acts only while the deposit is assigned to the operator it names, and is not persisted.
 pub trait SidecarHook: fmt::Debug + Send + Sync {
     /// Returns the decision on taking part in `request`, or `None` if there is none yet.
     fn deposit_participation(

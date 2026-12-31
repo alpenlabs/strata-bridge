@@ -27,7 +27,7 @@ impl DepositSM {
     /// Processes the event assigning an operator to fulfill the withdrawal request.
     ///
     /// Transitions to [`DepositState::Assigned`] and emits a
-    /// [`DepositDuty::FulfillWithdrawalRequest`] duty if the local operator is the assignee.
+    /// [`DepositDuty::RequestFulfillmentDecision`] duty if the local operator is the assignee.
     pub(crate) fn process_assignment(
         &mut self,
         cfg: Arc<DepositSMCfg>,
@@ -121,15 +121,13 @@ impl DepositSM {
             deadline: assignment.deadline,
             recipient_desc: assignment.recipient_desc.clone(),
         };
-        // Dispatch the duty to fulfill the assignment if the assignee is the pov operator,
-        // otherwise no duties or signals need to be dispatched.
+        // Ask whether to pay the assignment if the assignee is the pov operator, otherwise no
+        // duties or signals need to be dispatched. The payment follows the approval.
         if self.context.operator_table().pov_idx() == assignment.assignee {
             Ok(DSMOutput::with_duties(vec![
-                DepositDuty::FulfillWithdrawalRequest {
+                DepositDuty::RequestFulfillmentDecision {
                     deposit_idx: self.context.deposit_idx(),
-                    covenant: self.context.covenant(),
                     assignee: assignment.assignee,
-                    watchtowers: self.context.watchtower_idxs(assignment.assignee),
                     deadline: assignment.deadline,
                     recipient_desc: assignment.recipient_desc,
                     cfg,

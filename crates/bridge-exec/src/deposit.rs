@@ -41,7 +41,7 @@ use crate::{
     fees::funding_fee_rate,
     mosaic_setup::ensure_evaluator_setups,
     output_handles::OutputHandles,
-    sidecar_hook::{self, DepositParticipationRequest},
+    sidecar_hook::{self, DepositParticipationRequest, WithdrawalFulfillmentRequest},
 };
 
 /// Executes the given deposit duty.
@@ -107,6 +107,24 @@ pub async fn execute_deposit_duty(
         DepositDuty::PublishDeposit {
             signed_deposit_transaction,
         } => publish_deposit(&output_handles, signed_deposit_transaction.clone()).await,
+        DepositDuty::RequestFulfillmentDecision {
+            deposit_idx,
+            assignee,
+            deadline,
+            recipient_desc,
+            cfg: deposit_cfg,
+        } => {
+            request_fulfillment_decision(
+                &cfg,
+                deposit_cfg,
+                &output_handles,
+                recipient_desc.clone(),
+                *deposit_idx,
+                *assignee,
+                *deadline,
+            )
+            .await
+        }
         DepositDuty::FulfillWithdrawalRequest {
             deposit_idx,
             covenant,
@@ -517,6 +535,50 @@ async fn publish_deposit(
         CpfpKind::None,
     )
     .await
+}
+
+/// Asks whether this node pays the withdrawal, and publishes the decision as a local event. Without
+/// an answer it publishes nothing.
+///
+/// A payment that is already in the mempool is driven without asking: it is public, and no answer
+/// can take it back. After a restart only this duty is emitted again, so without this step a
+/// decline would leave the live payment without its fee bumps. A closed fulfillment window also
+/// ends here, since no answer can lead to a payment.
+async fn request_fulfillment_decision(
+    cfg: &ExecutionConfig,
+    deposit_cfg: &DepositSMCfg,
+    output_handles: &OutputHandles,
+    recipient_desc: Descriptor,
+    deposit_idx: DepositIdx,
+    assignee: OperatorIdx,
+    deadline: BitcoinBlockHeight,
+) -> Result<(), ExecutorError> {
+    let unfunded_tx = unfunded_fulfillment_tx(deposit_idx, recipient_desc.clone(), deposit_cfg);
+    if redrive_live_fulfillment(output_handles, deposit_idx, &unfunded_tx.output).await? {
+        return Ok(());
+    }
+
+    if fulfillment_window_closed_at_tip(cfg, output_handles, deposit_idx, deadline).await? {
+        return Ok(());
+    }
+
+    info!(%deposit_idx, %deadline, dest=%recipient_desc, "requesting withdrawal fulfillment decision");
+    let request = WithdrawalFulfillmentRequest::new(
+        deposit_idx,
+        assignee,
+        deadline,
+        recipient_desc,
+        deposit_cfg,
+    );
+    output_handles
+        .fulfillment_requests
+        .ask(
+            output_handles.sidecar_hook.as_deref(),
+            &request,
+            sidecar_hook::ANSWER_WAIT,
+        )
+        .await;
+    Ok(())
 }
 
 /// Fulfills a user's withdrawal request by fronting funds to the user.

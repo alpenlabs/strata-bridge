@@ -208,7 +208,23 @@ pub enum DepositDuty {
         /// The fully signed deposit transaction ready to be broadcast.
         signed_deposit_transaction: Transaction,
     },
+    /// Ask whether this node pays a withdrawal assigned to it. The answer arrives as a
+    /// [`FulfillmentDecided`](crate::deposit::events::DepositEvent::FulfillmentDecided) event.
+    RequestFulfillmentDecision {
+        /// The index of the deposit.
+        deposit_idx: DepositIdx,
+        /// The operator assigned to fulfill the withdrawal.
+        assignee: OperatorIdx,
+        /// Block height deadline for fulfillment.
+        deadline: BitcoinBlockHeight,
+        /// The user's descriptor where funds are to be sent by the operator.
+        recipient_desc: Descriptor,
+        /// The configuration of the deposit that emitted this duty.
+        cfg: Arc<DepositSMCfg>,
+    },
     /// Front the user by sending funds to the provided descriptor within the given deadline.
+    ///
+    /// Emitted only once the withdrawal is approved.
     FulfillWithdrawalRequest {
         /// The index of the deposit.
         deposit_idx: DepositIdx,
@@ -332,15 +348,16 @@ pub enum DepositDuty {
 
 impl DepositDuty {
     /// Whether to suppress this duty at dispatch while the safe harbour is active: true for the
-    /// duties that front a user or advance the cooperative payout towards spending the deposit
-    /// UTXO, so no withdrawal advances while deposits are being swept, and for the participation
-    /// request, since a deposit still waiting for that decision is aborted.
+    /// duties that front a user, ask whether to, or advance the cooperative payout towards spending
+    /// the deposit UTXO, so no withdrawal advances while deposits are being swept, and for the
+    /// participation request, since a deposit still waiting for that decision is aborted.
     ///
     /// Everything else — deposit setup (in-flight deposits must finish before they can be swept)
     /// and the sweep duties themselves — is never suppressed.
     pub const fn should_suppress_under_safe_harbour(&self) -> bool {
         match self {
             DepositDuty::RequestParticipation { .. }
+            | DepositDuty::RequestFulfillmentDecision { .. }
             | DepositDuty::FulfillWithdrawalRequest { .. }
             | DepositDuty::RequestPayoutNonces { .. }
             | DepositDuty::PublishPayoutNonce { .. }
@@ -389,6 +406,16 @@ impl std::fmt::Display for DepositDuty {
                 format!(
                     "PublishDeposit (txn: {})",
                     signed_deposit_transaction.compute_txid()
+                )
+            }
+            DepositDuty::RequestFulfillmentDecision {
+                deposit_idx,
+                deadline,
+                ..
+            } => {
+                format!(
+                    "RequestFulfillmentDecision (deposit_idx: {}, deadline: {})",
+                    deposit_idx, deadline
                 )
             }
             DepositDuty::FulfillWithdrawalRequest { .. } => "FulfillWithdrawalRequest".to_string(),

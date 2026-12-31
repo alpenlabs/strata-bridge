@@ -277,6 +277,7 @@ const fn deposit_duty_kind(duty: &DepositDuty) -> &'static str {
         DepositDuty::PublishDepositNonce { .. } => "publish_deposit_nonce",
         DepositDuty::PublishDepositPartial { .. } => "publish_deposit_partial",
         DepositDuty::PublishDeposit { .. } => "publish_deposit",
+        DepositDuty::RequestFulfillmentDecision { .. } => "request_fulfillment_decision",
         DepositDuty::FulfillWithdrawalRequest { .. } => "fulfill_withdrawal_request",
         DepositDuty::RequestPayoutNonces { .. } => "request_payout_nonces",
         DepositDuty::PublishPayoutNonce { .. } => "publish_payout_nonce",

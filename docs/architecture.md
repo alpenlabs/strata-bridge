@@ -118,8 +118,9 @@ decision. Four rules explain it.
   its own state before anything else.
 - Shutdown is observed only between events, so an event in progress always completes.
 - Chain facts come before anything derived from them.
-- A participation decision only gates the node's own actions, so it comes after every
-  observation. A takeback or a safe-harbour activation that is already queued lands first.
+- A participation or fulfillment decision only gates the node's own actions, so it comes after
+  every observation. A takeback, a reassignment or a safe-harbour activation that is already
+  queued lands first.
 
 | Priority | Source | Event |
 | --- | --- | --- |
@@ -130,8 +131,9 @@ decision. Four rules explain it.
 | 5 | Gossip from peers, after signature verification | `GossipMessage` |
 | 6 | Mosaic adaptor verification | `MosaicEvent` |
 | 7 | This node's participation decisions, from a local channel | `ParticipationDecided` |
-| 8 | Nag timer | `NagTick` |
-| 9 | Retry timer | `RetryTick` |
+| 8 | This node's fulfillment decisions, from a local channel | `FulfillmentDecided` |
+| 9 | Nag timer | `NagTick` |
+| 10 | Retry timer | `RetryTick` |
 
 Each event then goes through the same stages.
 
@@ -294,7 +296,8 @@ sequenceDiagram
 
 The dispatcher spawns each duty as a detached task and contains its panics. It never retries.
 A retry happens when the state machine emits the same duty again: on the next new block for a
-participation request, and on the next retry tick for the others.
+participation request, and on the next retry tick for the others. A withdrawal is paid again only
+through a new approval, which the retry tick asks for.
 
 The same duty can therefore run more than once, so every executor must be idempotent.
 
