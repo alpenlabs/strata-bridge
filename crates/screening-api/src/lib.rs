@@ -4,12 +4,22 @@
 //! its own actions. The bridge asks; the service answers. This crate holds the only types both
 //! sides share, so either side can be built and reviewed without the other.
 //!
+//! ```text
+//! bridge                                          service
+//!   │  screening_assess(AssessmentRequest)           │
+//!   │ ─────────────────────────────────────────────► │
+//!   │                                   Assessment   │
+//!   │ ◄───────────────────────────────────────────── │
+//! ```
+//!
 //! - [`AssessmentRequest`] carries one [`Action`]: a [`DepositRequest`] this node may take part in,
 //!   or a [`WithdrawalRequest`] assigned to this node to pay.
 //! - [`Assessment`] answers with a [`Decision`] (`Proceed`, `Decline` or `Defer`), bound to the
 //!   [`RequestId`] of that request, and valid only for a bounded time.
 //!
-//! These types say what is exchanged. The [`wire`] module alone says how it is encoded.
+//! These types say what is exchanged. The [`wire`] module alone says how it is encoded, and
+//! [`rpc`] declares the JSON-RPC method, whose client side is behind the `client` feature. See also
+//! `docs/screening-api.md`.
 //!
 //! # Rules both sides rely on
 //!
@@ -25,6 +35,7 @@
 mod assessment;
 mod request;
 
+pub mod rpc;
 pub mod wire;
 
 pub use assessment::{Assessment, Decision, unix_ms};
