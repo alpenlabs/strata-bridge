@@ -119,7 +119,6 @@ fn only_a_new_block_asks_again_and_only_while_registered() {
             duties_at_block(&mut sm, block_height),
             vec![DepositDuty::RequestParticipation {
                 deposit_idx: TEST_DEPOSIT_IDX,
-                covenant: sm.context().covenant(),
                 deposit_request_outpoint: sm.context().deposit_request_outpoint(),
                 amount: sm.cfg().deposit_amount(),
             }]
@@ -293,7 +292,6 @@ fn a_new_deposit_starts_registered_and_is_accepted_with_the_same_transaction() {
         duty,
         Some(DepositDuty::RequestParticipation {
             deposit_idx: TEST_DEPOSIT_IDX,
-            covenant,
             deposit_request_outpoint: OutPoint::default(),
             amount: waiting.cfg().deposit_amount(),
         }),

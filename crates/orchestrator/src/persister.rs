@@ -539,8 +539,9 @@ mod covenant_storage_tests {
 
     use btc_tracker::event::{BlockEvent, BlockStatus};
     use strata_bridge_db::fdb::cfg::Config;
-    use strata_bridge_exec::sidecar_hook::{DepositParticipationRequest, ParticipationRequests};
+    use strata_bridge_exec::sidecar_hook::ParticipationRequests;
     use strata_bridge_primitives::types::BitcoinBlockHeight;
+    use strata_bridge_screening_api::DepositRequest;
     use strata_bridge_sm::{
         deposit::{duties::DepositDuty, state::DepositState},
         graph::state::GraphState,
@@ -629,7 +630,6 @@ mod covenant_storage_tests {
         let [
             UnifiedDuty::Deposit(DepositDuty::RequestParticipation {
                 deposit_idx,
-                covenant,
                 deposit_request_outpoint,
                 amount,
             }),
@@ -637,14 +637,15 @@ mod covenant_storage_tests {
         else {
             panic!("expected one participation request, got {:?}", block.duties);
         };
-        let request = DepositParticipationRequest {
-            deposit_idx: *deposit_idx,
-            covenant: *covenant,
-            deposit_request_outpoint: *deposit_request_outpoint,
+        let request = DepositRequest {
+            drt_txid: deposit_request_outpoint.txid,
+            drt_vout: deposit_request_outpoint.vout,
             amount: *amount,
         };
         let (requests, mut answers) = ParticipationRequests::new();
-        requests.ask(None, &request, Duration::ZERO).await;
+        requests
+            .ask(None, *deposit_idx, &request, Duration::ZERO)
+            .await;
         let answer = answers.try_recv().expect("no hook answers at once");
         apply_offchain_event(registry, &UnifiedEvent::ParticipationDecided(answer))
     }

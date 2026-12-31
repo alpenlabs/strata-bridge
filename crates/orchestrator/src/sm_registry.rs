@@ -1077,7 +1077,8 @@ mod tests {
     /// payment, under the configuration stored with the deposit.
     #[tokio::test]
     async fn fulfillment_assignment_and_retry_keep_the_deposits_fee_and_magic_bytes() {
-        use strata_bridge_exec::sidecar_hook::{FulfillmentRequests, WithdrawalFulfillmentRequest};
+        use strata_bridge_exec::sidecar_hook::FulfillmentRequests;
+        use strata_bridge_screening_api::WithdrawalRequest;
         use strata_bridge_sm::{
             deposit::{
                 duties::DepositDuty,
@@ -1125,18 +1126,20 @@ mod tests {
                     deadline,
                     recipient_desc,
                     cfg,
+                    ..
                 }),
             ] = output.duties.as_slice()
             else {
                 panic!("expected one decision request, got {:?}", output.duties);
             };
-            let request = WithdrawalFulfillmentRequest::new(
-                *deposit_idx,
-                *assignee,
-                *deadline,
-                recipient_desc.clone(),
-                cfg,
-            );
+            let request = WithdrawalRequest {
+                deposit_idx: *deposit_idx,
+                assignee: *assignee,
+                deadline: *deadline,
+                amount: cfg.deposit_amount(),
+                operator_fee: cfg.operator_fee(),
+                destination: recipient_desc.clone(),
+            };
             let (requests, mut decisions) = FulfillmentRequests::new();
             requests.ask(None, &request, Duration::ZERO).await;
             let decision = decisions.try_recv().expect("no hook approves at once");

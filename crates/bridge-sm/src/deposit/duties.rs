@@ -166,8 +166,6 @@ pub enum DepositDuty {
     RequestParticipation {
         /// The index of the deposit.
         deposit_idx: DepositIdx,
-        /// The covenant the deposit was registered under.
-        covenant: CovenantId,
         /// The deposit request output.
         deposit_request_outpoint: OutPoint,
         /// The amount the deposit locks in the bridge.

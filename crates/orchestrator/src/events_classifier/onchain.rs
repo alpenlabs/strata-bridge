@@ -854,7 +854,6 @@ mod tests {
         let [
             UnifiedDuty::Deposit(DepositDuty::RequestParticipation {
                 deposit_idx: 0,
-                covenant,
                 deposit_request_outpoint,
                 amount,
             }),
@@ -862,7 +861,6 @@ mod tests {
         else {
             panic!("expected one participation request, got {duties:?}");
         };
-        assert_eq!(*covenant, block_covenant_for(&operator_table).covenant);
         assert_eq!(
             *deposit_request_outpoint,
             OutPoint::new(drt.compute_txid(), DRT_OUTPUT_INDEX as u32)
