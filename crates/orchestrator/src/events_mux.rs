@@ -13,6 +13,7 @@ use strata_bridge_exec::sidecar_hook::ParticipationAnswer;
 use strata_bridge_p2p_service::message_handler::OuroborosMessage;
 use strata_bridge_p2p_types::GossipsubMsg;
 use strata_bridge_primitives::subscription::Subscription;
+use strata_bridge_sm::deposit::events::FulfillmentDecidedEvent;
 use strata_mosaic_client_api::MosaicEvent;
 use strata_p2p::{
     events::GossipEvent,
@@ -43,6 +44,8 @@ pub enum UnifiedEvent {
     MosaicEvent(MosaicEvent),
     /// Priority 4c: A decision on whether this node takes part in a deposit.
     ParticipationDecided(ParticipationAnswer),
+    /// Priority 4d: A decision on whether this node pays a withdrawal assigned to it.
+    FulfillmentDecided(FulfillmentDecidedEvent),
     /// Priority 5a: Periodic tick for nagging peers for missing messages.
     NagTick,
     /// Priority 5b: Periodic tick for retrying failed duties.
@@ -89,6 +92,9 @@ pub struct EventsMux {
 
     /// Decisions on whether this node takes part in a deposit, published as local events.
     pub participation_rx: tokio::sync::mpsc::UnboundedReceiver<ParticipationAnswer>,
+
+    /// Decisions on whether this node pays a withdrawal assigned to it, published as local events.
+    pub fulfillment_rx: tokio::sync::mpsc::UnboundedReceiver<FulfillmentDecidedEvent>,
 
     /// Timer for nagging peers about missing messages.
     pub nag_tick: tokio::time::Interval,
@@ -176,10 +182,12 @@ impl EventsMux {
 
                 Some(evt) = self.mosaic_event_sub.next() => return UnifiedEvent::MosaicEvent(evt),
 
-                // Next, this node's participation decisions. They only gate its own actions, so
-                // they follow every observation: a takeback or safe-harbour update already queued
+                // Next, this node's own decisions: whether it takes part in a deposit, and whether
+                // it pays a withdrawal. They only gate its own actions, so they follow every
+                // observation: a takeback, a reassignment or a safe-harbour update already queued
                 // lands first. They precede the periodic ticks, which can be an hour apart.
                 Some(answer) = self.participation_rx.recv() => return UnifiedEvent::ParticipationDecided(answer),
+                Some(decision) = self.fulfillment_rx.recv() => return UnifiedEvent::FulfillmentDecided(decision),
 
                 // Then, we handle the periodic nag tick for nagging peers about missing messages.
                 // We do this toward the last because it's less urgent and prevents flooding the network
@@ -250,10 +258,11 @@ mod tests {
 
     use super::*;
 
-    /// A participation decision only gates this node's own action. A takeback in a queued block or
-    /// a queued safe-harbour activation is therefore handled first, and a due tick last.
+    /// This node's decisions only gate its own actions. A takeback in a queued block, a queued
+    /// reassignment or a queued safe-harbour activation is therefore handled first, and a due tick
+    /// last.
     #[tokio::test]
-    async fn a_participation_decision_follows_queued_observations_and_precedes_the_ticks() {
+    async fn local_decisions_follow_queued_observations_and_precede_the_ticks() {
         let p2p = bootstrap(&Configuration {
             keypair: Keypair::generate(),
             idle_connection_timeout: None,
@@ -287,6 +296,7 @@ mod tests {
         let (asm_tx, asm_rx) = mpsc::unbounded_channel();
         let (_mosaic_tx, mosaic_rx) = mpsc::unbounded_channel();
         let (participation_tx, participation_rx) = mpsc::unbounded_channel();
+        let (fulfillment_tx, fulfillment_rx) = mpsc::unbounded_channel();
         let hour = Duration::from_secs(3600);
         let mut mux = EventsMux {
             ouroboros_msg_rx,
@@ -297,6 +307,7 @@ mod tests {
             req_resp_handle: p2p.req_resp_handle,
             mosaic_event_sub: Subscription::from_receiver(mosaic_rx),
             participation_rx,
+            fulfillment_rx,
             nag_tick: interval_at(Instant::now(), hour),
             retry_tick: interval_at(Instant::now(), hour),
             pending_asm_events: VecDeque::new(),
@@ -307,6 +318,11 @@ mod tests {
             decision: ParticipationDecision::Participate,
         };
         participation_tx.send(answer).unwrap();
+        let fulfillment = FulfillmentDecidedEvent::Approved {
+            deposit_idx: 1,
+            assignee: 0,
+        };
+        fulfillment_tx.send(fulfillment).unwrap();
         let mut safe_harbour = SafeHarbor::new(safe_harbour_address());
         safe_harbour.set_activated(true);
         asm_tx
@@ -329,6 +345,10 @@ mod tests {
         assert!(matches!(
             mux.next().await,
             UnifiedEvent::ParticipationDecided(decided) if decided == answer
+        ));
+        assert!(matches!(
+            mux.next().await,
+            UnifiedEvent::FulfillmentDecided(decided) if decided == fulfillment
         ));
         assert!(matches!(mux.next().await, UnifiedEvent::NagTick));
         assert!(matches!(mux.next().await, UnifiedEvent::RetryTick));
