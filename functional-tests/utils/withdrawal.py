@@ -237,9 +237,9 @@ def mine_until_bridge_proof_posted(
 
     Every owner attempt anchors at `anchor_height` (the contest block plus `proof_delay_blocks`)
     and fires only on a newly buried block, which on-demand mining stops producing once the
-    mempool drains. So this waits for the ASM runner's Moho proof at the anchor, then mines just
-    enough for the owner to attempt with it: up to the anchor's burial if no attempt has fired,
-    otherwise `proof_retry_blocks` more. It mines again only after an attempt has had
+    mempool drains. So this waits for a Moho proof of the ASM runner that covers the anchor, then
+    mines just enough for the owner to attempt with it: up to the anchor's burial if no attempt
+    has fired, otherwise `proof_retry_blocks` more. It mines again only after an attempt has had
     `attempt_timeout` seconds to post.
 
     `proof_retry_blocks` must exceed `bury_depth`, or the blocks burying the posted proof also
@@ -257,12 +257,12 @@ def mine_until_bridge_proof_posted(
     mine_to(anchor_height)
     anchor_hash = bitcoin_rpc.proxy.getblockhash(anchor_height)
     wait_until(
-        lambda: asm_rpc.strata_asm_getMohoProof(anchor_hash) is not None,
+        lambda: asm_rpc.strata_asm_getLatestMohoProofCovering(anchor_hash) is not None,
         timeout=timeout,
         step=10,
-        error_msg=f"No Moho proof at bridge proof anchor {anchor_height} ({anchor_hash})",
+        error_msg=f"No Moho proof covers bridge proof anchor {anchor_height} ({anchor_hash})",
     )
-    logging.info(f"Moho proof available at bridge proof anchor {anchor_height}")
+    logging.info(f"Moho proof covers bridge proof anchor {anchor_height}")
 
     first_attempt_height = anchor_height + bury_depth
     while not _claim_in_phase(bridge_rpc, deposit_idx, RpcClaimPhaseKind.BRIDGE_PROOF_POSTED):
