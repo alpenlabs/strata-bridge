@@ -74,9 +74,9 @@ class SP1HeavierChainCounterproofTest(StrataTestBase):
        wallet-funded ones included, because none of them spends the checkpoint.
     5. Restart the watchtowers and mine (checkpoint excluded) only until each has created its
        counterproof duty, then freeze the tip: the proof verifies but its claim unlock is absent
-       from their (heavier) canonical chain, so once the Moho prover catches up to the static
-       anchor each publishes a heavier-chain counterproof. Mining resumes once every counterproof
-       is broadcast.
+       from their (heavier) canonical chain, so once a Moho proof covers the end of the
+       counterproof delay each publishes a heavier-chain counterproof. Mining resumes once every
+       counterproof is broadcast.
     6. After the NACK timelock, a counterprover auto-publishes the ACK; verify the ACK's shape
        and that op-0 is slashed, with the checkpoint never re-confirmed.
     """
@@ -84,10 +84,10 @@ class SP1HeavierChainCounterproofTest(StrataTestBase):
     BURY_DEPTH = 1
 
     # Creating the counterproof duty is block-driven (op-1's ASM pipeline only advances as new
-    # blocks bury older ones), so mine until the duty exists. Then FREEZE: the counterproof
-    # anchors at a now-static block height and the sequential SP1 Moho prover (~2 min/block on
-    # the network) catches up to it, while op-1 re-evaluates on its ~120s timer even with no new
-    # blocks. A moving tip would keep the anchor ahead of the prover, so it could never be proven.
+    # blocks bury older ones), so mine until the duty exists. Then FREEZE: the sequential
+    # SP1 Moho prover (~2 min/block on the network) needs time to cover the end of the counterproof
+    # delay, and mining on would spend the contest timelocks meanwhile. op-1 re-evaluates on its
+    # ~120s timer even with no new blocks.
     DUTY_MINE_INTERVAL_SECS = 60
     # Post-detection mining. The slash only publishes once the chain is contested_payout_timelock
     # (120) blocks past the contest, so mine fast to reach it within the bounded slash wait. Safe
@@ -322,9 +322,9 @@ class SP1HeavierChainCounterproofTest(StrataTestBase):
         finally:
             duty_miner.stop()
 
-        # Tip frozen: the counterproof anchors at a static block height, so the sequential SP1
-        # Moho prover catches up to it and op-1's next ~120s retry succeeds. The wait runs long
-        # because the asm-runner must re-prove fork B up to the anchor under real proving.
+        # Tip frozen: once the sequential SP1 Moho prover covers the end of the counterproof
+        # delay, op-1's next ~120s retry succeeds. The wait runs long because the asm-runner
+        # must re-prove fork B up to that block under real proving.
         for i in watchtower_idxs:
             wait_until_logs_match(
                 watchtower_log_offsets[i],

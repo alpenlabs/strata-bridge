@@ -456,9 +456,9 @@ impl GraphSM {
 /// If the POV operator owns the graph, the delay past the contest has elapsed and the last attempt
 /// is at least the retry interval old, returns a [`GraphDuty::GenerateAndPublishBridgeProof`].
 ///
-/// Every attempt is anchored at `contest_block_height + proof_delay_blocks`, so a retry anchors at
-/// the same height as the first attempt. With a delay of `0` this fires on, and anchors at, the
-/// contest block.
+/// Every attempt asks for a proof that covers `contest_block_height + proof_delay_blocks`, so a
+/// retry asks for the same height as the first attempt. With a delay of `0` this fires on, and asks
+/// for, the contest block.
 pub(super) fn check_bridge_proof_attempt(
     cfg: &GraphSMCfg,
     graph_ctx: &GraphSMCtx,
