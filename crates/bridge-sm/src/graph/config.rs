@@ -37,7 +37,7 @@ pub struct GraphSMCfg {
     /// Predicate key used to verify bridge counterproof.
     pub counterproof_predicate: PredicateKey,
 
-    /// Blocks past the contest block at which the owner anchors every bridge proof attempt.
+    /// Blocks past the contest block that every bridge proof attempt of the owner must cover.
     pub proof_delay_blocks: u16,
 
     /// Blocks between the owner's bridge proof attempts until one confirms.

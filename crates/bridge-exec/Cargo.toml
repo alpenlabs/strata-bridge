@@ -30,6 +30,7 @@ strata-asm-proto-bridge.workspace = true
 strata-asm-proto-bridge-txs.workspace = true
 strata-asm-prover-rpc = { workspace = true, features = ["client"] }
 strata-asm-rpc = { workspace = true, features = ["client"] }
+strata-btc-types.workspace = true
 strata-identifiers.workspace = true
 strata-mosaic-client-api.workspace = true
 zkaleido.workspace = true

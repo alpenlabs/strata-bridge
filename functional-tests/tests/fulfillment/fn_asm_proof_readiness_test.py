@@ -8,7 +8,7 @@ from envs import BridgeNetworkEnv
 from envs.base_test import StrataTestBase
 from factory.bridge_operator.config_cfg import BridgeConfigParams
 from factory.bridge_operator.params_cfg import BridgeProtocolParams
-from rpc.asm_types import AsmWorkerStatus, AssignmentEntry
+from rpc.asm_types import AsmWorkerStatus, AssignmentEntry, L1BlockCommitment
 from rpc.types import RpcDepositStatusComplete
 from utils.bridge import bridge_rpc_url, get_bridge_nodes_and_rpcs
 from utils.deposit import (
@@ -39,10 +39,10 @@ def operator_claim_unlock_leaf(deposit_idx: int, operator_xonly_pk: bytes) -> by
 class AsmProofReadinessTest(StrataTestBase):
     """
     Test that, once fulfillments are processed, the asm-runner has all three
-    inputs the bridge proof needs available at the same block:
+    inputs the bridge proof needs available at the anchor of a Moho proof that covers them:
 
+    - `MohoProof`             via `strata_asm_getLatestMohoProofCovering`
     - `MohoState`             via `strata_asm_getMohoState`
-    - `MohoProof`             via `strata_asm_getMohoProof`
     - per-leaf MMR inclusion  via `strata_asm_getExportEntryMMRProof`
       for each fulfilled `OperatorClaimUnlock` leaf
 
@@ -52,8 +52,9 @@ class AsmProofReadinessTest(StrataTestBase):
     3. Snapshot `(deposit_idx → assignee)` from the assignments — those are the
        inputs the bridge handler will hash into each `OperatorClaimUnlock` leaf
     4. Wait until both assignments clear (both fulfillments processed by ASM)
-    5. For each leaf, fetch the MMR proof and assert it is non-empty
-    6. Fetch `MohoState` and `MohoProof` at the same block and assert non-empty
+    5. Wait for a Moho proof that covers the block and take its anchor
+    6. For each leaf, fetch the MMR proof at the anchor and assert it is non-empty
+    7. Fetch `MohoState` at the anchor and assert non-empty
     """
 
     def __init__(self, ctx: flexitest.InitContext):
@@ -169,6 +170,26 @@ class AsmProofReadinessTest(StrataTestBase):
             error_msg=f"ASM did not reach height {target_height}",
         )
 
+        # --- The Moho proof is recursive on top of the ASM proof; wait for one that covers
+        # the block. Its anchor can be a later block, and the other inputs are read there. ---
+        def covering_moho_proof():
+            return asm_rpc.strata_asm_getLatestMohoProofCovering(target_block_hash)
+
+        wait_until(
+            lambda: covering_moho_proof() is not None,
+            timeout=600,
+            step=2,
+            error_msg=f"No Moho proof covers {target_block_hash}",
+        )
+        entry = covering_moho_proof()
+        assert entry is not None, f"Moho proof covering {target_block_hash} disappeared"
+        anchor = L1BlockCommitment.from_dict(entry["anchor"])
+        assert anchor.height >= target_height, (
+            f"Moho proof anchor {anchor.height} is below the covered height {target_height}"
+        )
+        anchor_hash = anchor.blkid
+        self.logger.info(f"MohoProof covering {target_block_hash} anchored at {anchor_hash}")
+
         # --- Compute expected leaves and query each proof ---
         leaves = {
             d_idx: operator_claim_unlock_leaf(
@@ -181,7 +202,7 @@ class AsmProofReadinessTest(StrataTestBase):
 
         for d_idx, leaf in leaves.items():
             raw = asm_rpc.strata_asm_getExportEntryMMRProof(
-                target_block_hash, BRIDGE_V1_CONTAINER_ID, list(leaf)
+                anchor_hash, BRIDGE_V1_CONTAINER_ID, list(leaf)
             )
             assert raw is not None, (
                 f"strata_asm_getExportEntryMMRProof returned None for deposit_idx={d_idx}"
@@ -191,29 +212,11 @@ class AsmProofReadinessTest(StrataTestBase):
             self.logger.info(f"proof[d{d_idx}]: {len(proof_bytes)}B")
 
         # --- MohoState is produced for every processed block, query directly ---
-        moho_state = asm_rpc.strata_asm_getMohoState(target_block_hash)
-        assert moho_state is not None, (
-            f"strata_asm_getMohoState returned None for {target_block_hash}"
-        )
+        moho_state = asm_rpc.strata_asm_getMohoState(anchor_hash)
+        assert moho_state is not None, f"strata_asm_getMohoState returned None for {anchor_hash}"
         assert isinstance(moho_state, dict) and "inner_state" in moho_state, (
-            f"unexpected MohoState payload at {target_block_hash}: {moho_state!r}"
+            f"unexpected MohoState payload at {anchor_hash}: {moho_state!r}"
         )
-        self.logger.info(f"MohoState present at {target_block_hash}")
-
-        # --- MohoProof is recursive on top of the ASM proof; wait for it ---
-        def moho_proof_ready():
-            return asm_rpc.strata_asm_getMohoProof(target_block_hash) is not None
-
-        wait_until(
-            moho_proof_ready,
-            timeout=600,
-            step=2,
-            error_msg=f"MohoProof not generated for {target_block_hash}",
-        )
-        moho_proof = asm_rpc.strata_asm_getMohoProof(target_block_hash)
-        assert moho_proof is not None, (
-            f"strata_asm_getMohoProof returned None for {target_block_hash}"
-        )
-        self.logger.info(f"MohoProof present at {target_block_hash}")
+        self.logger.info(f"MohoState present at {anchor_hash}")
 
         return True

@@ -12445,6 +12445,7 @@ dependencies = [
  "strata-bridge-sm",
  "strata-bridge-test-utils",
  "strata-bridge-tx-graph",
+ "strata-btc-types 0.6.0",
  "strata-crypto 0.6.0",
  "strata-identifiers 0.6.0",
  "strata-mosaic-client-api",

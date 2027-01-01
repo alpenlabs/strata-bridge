@@ -259,7 +259,7 @@ pub enum GraphDuty {
         /// The index of the graph this duty is associated with.
         graph_idx: GraphIdx,
 
-        /// The Bitcoin block height the bridge proof is anchored at.
+        /// The lowest Bitcoin block height the bridge proof may be anchored at.
         anchor_height: BitcoinBlockHeight,
 
         /// The ID of the contest transaction to spend from.

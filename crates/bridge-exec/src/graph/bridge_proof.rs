@@ -25,6 +25,7 @@ use strata_bridge_tx_graph::transactions::{
     bridge_proof::{BridgeProofData, BridgeProofTx},
     prelude::ContestTx,
 };
+use strata_btc_types::L1BlockIdBitcoinExt;
 use strata_identifiers::Buf32;
 use tracing::{info, warn};
 use zkaleido::ZkVmError;
@@ -49,8 +50,8 @@ const WALLET_INPUT_INDEX: usize = 1;
 /// output [`BridgeProofTx::PROOF_DATA_VOUT`].
 const CHANGE_VOUT: u32 = 1;
 
-/// Generates the bridge proof anchored at the given block height and publishes the bridge proof
-/// transaction at the market fee.
+/// Generates the bridge proof anchored at or after the given block height and publishes the bridge
+/// proof transaction at the market fee.
 ///
 /// The funded transaction is:
 ///
@@ -377,7 +378,7 @@ fn attach_wallet_funding(tx: &mut BridgeProofTx, funding: &FundingInput, change:
     tx.push_output(change);
 }
 
-/// Fetches the prover inputs anchored at the given Bitcoin block height and
+/// Fetches the prover inputs anchored at or after the given Bitcoin block height and
 /// generates the bridge proof. Returns the raw proof bytes ready to embed
 /// in a bridge-proof transaction.
 ///
@@ -424,13 +425,13 @@ async fn generate_bridge_proof(
     Ok(payload)
 }
 
-/// Fetches the ASM RPC inputs anchored at the given Bitcoin block height and
+/// Fetches the ASM RPC inputs at the newest Moho proof that covers `anchor_height` and
 /// assembles them into a [`BridgeProofInput`] ready to feed into the bridge
 /// proof program.
 ///
 /// The Bitcoin client retries its own calls. Each ASM RPC call is made per `asm_fetch`, and one
-/// that has no value at the anchor block yet is retried too, because the next attempt of the duty
-/// is the proof retry interval away.
+/// that has no value yet is retried too, because the next attempt of the duty is the proof retry
+/// interval away.
 async fn fetch_bridge_proof_input(
     output_handles: &OutputHandles,
     asm_fetch: &AsmFetchConfig,
@@ -455,21 +456,29 @@ async fn fetch_bridge_proof_input(
     let leaf_hash = claim_unlock.compute_hash();
 
     let asm = &output_handles.asm_rpc_client;
+    let moho_entry = fetch_with_retry(
+        asm,
+        asm_fetch,
+        "get_latest_moho_proof_covering",
+        move |asm| async move {
+            asm.get_latest_moho_proof_covering(recent_block_hash)
+                .await?
+                .ok_or(AsmFetchError::Unavailable)
+        },
+    )
+    .await
+    .map_err(|e| {
+        ExecutorError::AsmRpcErr(format!("moho proof covering {recent_block_hash}: {e}"))
+    })?;
+    // The proof can be anchored at a later block, so the other inputs are read at its anchor.
+    let proof_anchor = moho_entry.anchor.blkid().to_block_hash();
     let moho_state = fetch_with_retry(asm, asm_fetch, "get_moho_state", move |asm| async move {
-        asm.get_moho_state(recent_block_hash)
+        asm.get_moho_state(proof_anchor)
             .await?
             .ok_or(AsmFetchError::Unavailable)
     })
     .await
-    .map_err(|e| ExecutorError::AsmRpcErr(format!("moho state at {recent_block_hash}: {e}")))?;
-    let raw_moho_proof =
-        fetch_with_retry(asm, asm_fetch, "get_moho_proof", move |asm| async move {
-            asm.get_moho_proof(recent_block_hash)
-                .await?
-                .ok_or(AsmFetchError::Unavailable)
-        })
-        .await
-        .map_err(|e| ExecutorError::AsmRpcErr(format!("moho proof at {recent_block_hash}: {e}")))?;
+    .map_err(|e| ExecutorError::AsmRpcErr(format!("moho state at {proof_anchor}: {e}")))?;
     #[expect(deprecated, reason = "not yet on getExportEntryProof")]
     let mmr_proof_bytes = fetch_with_retry(
         asm,
@@ -477,14 +486,14 @@ async fn fetch_bridge_proof_input(
         "get_export_entry_mmr_proof",
         move |asm| async move {
             Ok(asm
-                .get_export_entry_mmr_proof(recent_block_hash, BRIDGE_SUBPROTOCOL_ID, leaf_hash)
+                .get_export_entry_mmr_proof(proof_anchor, BRIDGE_SUBPROTOCOL_ID, leaf_hash)
                 .await?)
         },
     )
     .await
     .map_err(|e| {
         ExecutorError::AsmRpcErr(format!(
-            "get_export_entry_mmr_proof for leaf {leaf_hash:?} at {recent_block_hash}: {e}"
+            "get_export_entry_mmr_proof for leaf {leaf_hash:?} at {proof_anchor}: {e}"
         ))
     })?;
     info!(
@@ -495,7 +504,7 @@ async fn fetch_bridge_proof_input(
     let mmr_proof = MerkleProofB32::from_ssz_bytes(&mmr_proof_bytes)
         .map_err(|e| ExecutorError::AsmRpcErr(format!("decode mmr_proof ssz: {e:?}")))?;
 
-    let receipt = raw_moho_proof.0.receipt();
+    let receipt = moho_entry.proof.0.receipt();
     let moho_output = MohoRecursiveOutput::from_ssz_bytes(receipt.public_values().as_bytes())
         .map_err(|e| {
             ExecutorError::AsmRpcErr(format!("decode moho recursive output ssz: {e:?}"))
@@ -514,6 +523,7 @@ async fn fetch_bridge_proof_input(
     info!(
         %anchor_height,
         %recent_block_hash,
+        %proof_anchor,
         elapsed = ?fetch_start.elapsed(),
         "bridge proof inputs prepared",
     );

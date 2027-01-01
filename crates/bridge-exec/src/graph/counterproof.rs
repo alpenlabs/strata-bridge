@@ -2,7 +2,9 @@
 
 use std::num::NonZero;
 
-use bitcoin::{Amount, Network, ScriptBuf, Transaction, Txid, XOnlyPublicKey, consensus, relative};
+use bitcoin::{
+    Amount, BlockHash, Network, ScriptBuf, Transaction, Txid, XOnlyPublicKey, consensus, relative,
+};
 use bitcoind_async_client::{error::ClientError, traits::Reader};
 use btc_tracker::cpfp::DeadlineClass;
 use metrics::counter;
@@ -31,6 +33,7 @@ use strata_bridge_proof::{
 };
 use strata_bridge_sm::graph::config::GraphSMCfg;
 use strata_bridge_tx_graph::transactions::counterproof::CounterproofTx;
+use strata_btc_types::L1BlockIdBitcoinExt;
 use strata_identifiers::Buf32;
 use strata_mosaic_client_api::types::{G16ProofRaw, N_WITHDRAWAL_INPUT_WIRES, Role};
 use tracing::{info, warn};
@@ -100,23 +103,22 @@ pub(super) async fn evaluate_and_publish_counterproof(
         }
 
         // Give the canonical chain time to out-work the bridge proof before testing it.
-        let delay = u64::from(graph_cfg.counterproof_delay_blocks);
-        if delay > 0 {
-            let bridge_proof_height =
-                chain::tx_block_height(&output_handles.bitcoind_rpc_client, &bridge_proof_txid)
-                    .await?;
-            if bridge_proof_height.is_none_or(|height| last_block_height < height + delay) {
-                info!(%deposit_idx, %operator_idx, %game_index, "counterproof delay not elapsed; retrying later");
-                return Ok(());
-            }
-        }
+        let bridge_proof_height =
+            chain::tx_block_height(&output_handles.bitcoind_rpc_client, &bridge_proof_txid).await?;
+        let Some(min_height) = bridge_proof_height
+            .map(|height| height + u64::from(graph_cfg.counterproof_delay_blocks))
+            .filter(|min_height| *min_height <= last_block_height)
+        else {
+            info!(%deposit_idx, %operator_idx, %game_index, "counterproof delay not elapsed; retrying later");
+            return Ok(());
+        };
 
         let Some(heavier_chain_proof) = detect_heavier_chain(
             output_handles,
             &cfg.asm_fetch,
             deposit_idx,
             operator_idx,
-            last_block_height,
+            min_height,
             &proof,
             operator_pubkey,
         )
@@ -425,10 +427,9 @@ async fn fetch_counterproof_input(
 /// operator's bridge proof, returning the [`HeavierChainProof`] witness to counter with, or
 /// `None` when there is nothing to challenge.
 ///
-/// The ASM prover builds the Moho state and proof asynchronously, so neither is guaranteed to
-/// exist at `last_block_height` yet. That's fine: a missing one just errors out, and the duty
-/// keeps getting re-emitted on retry ticks until the ASM catches up. It is not waited for here,
-/// because every retry tick starts another attempt and the waiting attempts would pile up.
+/// The view is the newest one the ASM has proven that includes `min_height`. That height is the
+/// same on every retry tick, so a prover that lags the tip still reaches it. A missing proof errors
+/// out instead of being waited for, because the waiting attempts of the retry ticks would pile up.
 ///
 /// An ASM RPC call that fails transiently is retried per `asm_fetch`.
 async fn detect_heavier_chain(
@@ -436,7 +437,7 @@ async fn detect_heavier_chain(
     asm_fetch: &AsmFetchConfig,
     deposit_idx: DepositIdx,
     operator_idx: OperatorIdx,
-    last_block_height: BitcoinBlockHeight,
+    min_height: BitcoinBlockHeight,
     proof: &ProofReceipt,
     operator_pubkey: Buf32,
 ) -> Result<Option<HeavierChainProof>, ExecutorError> {
@@ -445,8 +446,9 @@ async fn detect_heavier_chain(
         ExecutorError::InvalidTxStructure(format!("decode bridge proof output ssz: {e:?}"))
     })?;
 
-    let (anchor_hash, moho_state) =
-        fetch_canonical_moho_state(output_handles, asm_fetch, last_block_height).await?;
+    let (anchor_hash, moho_proof) =
+        fetch_moho_proof_covering(output_handles, asm_fetch, min_height).await?;
+    let moho_state = fetch_moho_state(output_handles, asm_fetch, anchor_hash).await?;
 
     let container = moho_state
         .export_state()
@@ -495,7 +497,6 @@ async fn detect_heavier_chain(
         (leaf_hash, inclusion_proof)
     };
 
-    let moho_proof = fetch_moho_proof(output_handles, asm_fetch, anchor_hash).await?;
     Ok(Some(HeavierChainProof::new(
         moho_state,
         moho_proof,
@@ -504,18 +505,13 @@ async fn detect_heavier_chain(
     )))
 }
 
-/// Resolves the canonical block hash at the given anchor height and fetches the decoded
-/// [`MohoState`] at it.
-async fn fetch_canonical_moho_state(
+/// Fetches the decoded [`MohoState`] at `block_hash`.
+async fn fetch_moho_state(
     output_handles: &OutputHandles,
     asm_fetch: &AsmFetchConfig,
-    last_block_height: BitcoinBlockHeight,
-) -> Result<(bitcoin::BlockHash, MohoState), ExecutorError> {
-    let block_hash = output_handles
-        .bitcoind_rpc_client
-        .get_block_hash(last_block_height)
-        .await?;
-    let moho_state = fetch_with_retry(
+    block_hash: BlockHash,
+) -> Result<MohoState, ExecutorError> {
+    fetch_with_retry(
         &output_handles.asm_rpc_client,
         asm_fetch,
         "get_moho_state",
@@ -523,16 +519,14 @@ async fn fetch_canonical_moho_state(
     )
     .await
     .map_err(|e| ExecutorError::AsmRpcErr(format!("get_moho_state: {e}")))?
-    .ok_or_else(|| ExecutorError::AsmRpcErr(format!("moho state unavailable at {block_hash}")))?;
-
-    Ok((block_hash, moho_state))
+    .ok_or_else(|| ExecutorError::AsmRpcErr(format!("moho state unavailable at {block_hash}")))
 }
 
 /// Fetches the leaf hash at `mmr_idx` in the canonical bridge export MMR with its inclusion proof.
 async fn fetch_canonical_entry(
     output_handles: &OutputHandles,
     asm_fetch: &AsmFetchConfig,
-    anchor_hash: bitcoin::BlockHash,
+    anchor_hash: BlockHash,
     mmr_idx: u64,
 ) -> Result<([u8; 32], MerkleProofB32), ExecutorError> {
     let entry = fetch_with_retry(
@@ -556,31 +550,46 @@ async fn fetch_canonical_entry(
     ))
 }
 
-/// Fetches the recursive Moho proof for `block_hash` from the ASM and rebuilds the
-/// [`RecursiveMohoProof`] the same way the bridge proof assembles its input.
-async fn fetch_moho_proof(
+/// Fetches the newest recursive Moho proof that covers the block at `min_height`, with the block it
+/// is anchored at, and errors if the ASM has none yet. Rebuilds the [`RecursiveMohoProof`] the same
+/// way the bridge proof assembles its input.
+async fn fetch_moho_proof_covering(
     output_handles: &OutputHandles,
     asm_fetch: &AsmFetchConfig,
-    block_hash: bitcoin::BlockHash,
-) -> Result<RecursiveMohoProof, ExecutorError> {
-    let raw_moho_proof = fetch_with_retry(
+    min_height: BitcoinBlockHeight,
+) -> Result<(BlockHash, RecursiveMohoProof), ExecutorError> {
+    let block_hash = output_handles
+        .bitcoind_rpc_client
+        .get_block_hash(min_height)
+        .await?;
+    let entry = fetch_with_retry(
         &output_handles.asm_rpc_client,
         asm_fetch,
-        "get_moho_proof",
-        move |asm| async move { Ok(asm.get_moho_proof(block_hash).await?) },
+        "get_latest_moho_proof_covering",
+        move |asm| async move { Ok(asm.get_latest_moho_proof_covering(block_hash).await?) },
     )
     .await
-    .map_err(|e| ExecutorError::AsmRpcErr(format!("get_moho_proof: {e}")))?
-    .ok_or_else(|| ExecutorError::AsmRpcErr(format!("moho proof unavailable at {block_hash}")))?;
-    let receipt = raw_moho_proof.0.receipt();
+    .map_err(|e| {
+        ExecutorError::AsmRpcErr(format!(
+            "moho proof covering {block_hash} at height {min_height}: {e}"
+        ))
+    })?
+    .ok_or_else(|| {
+        ExecutorError::AsmRpcErr(format!(
+            "no moho proof covers {block_hash} at height {min_height} yet"
+        ))
+    })?;
+    let anchor_hash = entry.anchor.blkid().to_block_hash();
+    let receipt = entry.proof.0.receipt();
     let moho_output = MohoRecursiveOutput::from_ssz_bytes(receipt.public_values().as_bytes())
         .map_err(|e| {
             ExecutorError::AsmRpcErr(format!("decode moho recursive output ssz: {e:?}"))
         })?;
-    Ok(RecursiveMohoProof::new(
+    let moho_proof = RecursiveMohoProof::new(
         moho_output.attestation().clone(),
         receipt.proof().as_bytes().to_vec(),
-    ))
+    );
+    Ok((anchor_hash, moho_proof))
 }
 
 fn counterproof_operator_keys(
