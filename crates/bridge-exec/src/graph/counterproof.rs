@@ -33,7 +33,6 @@ use strata_bridge_proof::{
 };
 use strata_bridge_sm::graph::config::GraphSMCfg;
 use strata_bridge_tx_graph::transactions::counterproof::CounterproofTx;
-use strata_btc_types::L1BlockIdBitcoinExt;
 use strata_identifiers::Buf32;
 use strata_mosaic_client_api::types::{G16ProofRaw, N_WITHDRAWAL_INPUT_WIRES, Role};
 use tracing::{info, warn};
@@ -45,7 +44,10 @@ use crate::{
     chain::{self, CpfpKind, publish_signed_transaction},
     config::{AsmFetchConfig, ExecutionConfig},
     errors::ExecutorError,
-    graph::{asm_fetch::fetch_with_retry, proving::prove_with_retry},
+    graph::{
+        asm_fetch::{fetch_with_retry, verify_moho_anchor},
+        proving::prove_with_retry,
+    },
     output_handles::OutputHandles,
     retry::ProofRetryConfig,
 };
@@ -579,7 +581,12 @@ async fn fetch_moho_proof_covering(
             "no moho proof covers {block_hash} at height {min_height} yet"
         ))
     })?;
-    let anchor_hash = entry.anchor.blkid().to_block_hash();
+    let anchor_hash = verify_moho_anchor(
+        &output_handles.bitcoind_rpc_client,
+        &entry.anchor,
+        min_height,
+    )
+    .await?;
     let receipt = entry.proof.0.receipt();
     let moho_output = MohoRecursiveOutput::from_ssz_bytes(receipt.public_values().as_bytes())
         .map_err(|e| {
