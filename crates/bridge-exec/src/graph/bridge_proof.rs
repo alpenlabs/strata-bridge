@@ -25,7 +25,6 @@ use strata_bridge_tx_graph::transactions::{
     bridge_proof::{BridgeProofData, BridgeProofTx},
     prelude::ContestTx,
 };
-use strata_btc_types::L1BlockIdBitcoinExt;
 use strata_identifiers::Buf32;
 use tracing::{info, warn};
 use zkaleido::ZkVmError;
@@ -36,7 +35,7 @@ use crate::{
     errors::ExecutorError,
     fees::funding_fee_rate,
     graph::{
-        asm_fetch::{AsmFetchError, fetch_with_retry},
+        asm_fetch::{AsmFetchError, fetch_with_retry, verify_moho_anchor},
         proving::prove_with_retry,
     },
     output_handles::OutputHandles,
@@ -471,7 +470,12 @@ async fn fetch_bridge_proof_input(
         ExecutorError::AsmRpcErr(format!("moho proof covering {recent_block_hash}: {e}"))
     })?;
     // The proof can be anchored at a later block, so the other inputs are read at its anchor.
-    let proof_anchor = moho_entry.anchor.blkid().to_block_hash();
+    let proof_anchor = verify_moho_anchor(
+        &output_handles.bitcoind_rpc_client,
+        &moho_entry.anchor,
+        anchor_height,
+    )
+    .await?;
     let moho_state = fetch_with_retry(asm, asm_fetch, "get_moho_state", move |asm| async move {
         asm.get_moho_state(proof_anchor)
             .await?
